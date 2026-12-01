@@ -1,8 +1,17 @@
 //! The folders a terminal window's shells are in (Windows only).
 //!
-//! A terminal window (Windows Terminal) is one process; every tab runs a shell
-//! (PowerShell, cmd, ...) somewhere below it. The folder a shell is in is read
-//! from that process's own bookkeeping, the same place Process Explorer shows it.
+//! A Windows Terminal window has a shell (PowerShell, cmd, ...) in every tab.
+//! Which shells belong to which window is read from the **console window** each
+//! shell is attached to: Windows Terminal gives every tab a hidden
+//! `PseudoConsoleWindow` and makes the terminal's top-level window its owner.
+//! That works however the windows are hosted. (Windows Terminal normally keeps
+//! all its windows in **one process**, so looking for shells below the window's
+//! process, as the first version did, found every tab of every window and could
+//! not tell the windows apart.) For a terminal that doesn't do this, the shells
+//! below the window's own process are used.
+//!
+//! The folder a shell is in is read from that process's own bookkeeping, the
+//! same place Process Explorer shows it.
 //!
 //! This sees where a shell **was started**, and where `cmd` is now. PowerShell
 //! does not change the folder of its process when you `cd`, so for it this is
@@ -17,12 +26,15 @@ use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 
 use crate::processes::{snapshot, Entry as Proc};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, IsWow64Process, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_VM_READ,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindow, GetWindowThreadProcessId, GW_OWNER,
+};
 
 /// Programs that are a tab's shell. `wsl` and `bash` are left out on purpose:
 /// their process is in a Windows folder, which says nothing about where the
@@ -233,18 +245,101 @@ pub(crate) fn clean_reports() {
     }
 }
 
-/// The program that owns window `hwnd` and the folder of each shell running in
-/// it, oldest shell (first tab) first. Shells whose folder can't be read are
-/// left out.
-pub(crate) fn window_shell_folders(hwnd: isize) -> Option<(u32, Vec<String>)> {
+/// The class name of the hidden window every tab's console has.
+const PSEUDO_CONSOLE_CLASS: &str = "PseudoConsoleWindow";
+
+/// A tab's console window: the process it belongs to, and the terminal window
+/// that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConsoleWindow {
+    pub pid: u32,
+    pub owner: isize,
+}
+
+/// The processes whose console window is owned by terminal window `window`.
+pub(crate) fn owned_by(consoles: &[ConsoleWindow], window: isize) -> Vec<u32> {
+    let mut pids: Vec<u32> = consoles
+        .iter()
+        .filter(|c| c.owner == window)
+        .map(|c| c.pid)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+unsafe extern "system" fn collect_console(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let found = &mut *(lparam as *mut Vec<ConsoleWindow>);
+    let mut class = [0u16; 32];
+    let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+    if crate::text::from_wide(&class[..len]) == PSEUDO_CONSOLE_CLASS {
+        let owner = GetWindow(hwnd, GW_OWNER);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if !owner.is_null() && pid != 0 {
+            found.push(ConsoleWindow {
+                pid,
+                owner: owner as isize,
+            });
+        }
+    }
+    1
+}
+
+/// Every tab's console window on the desktop (hidden ones too, which is what
+/// they are).
+pub(crate) fn console_windows() -> Vec<ConsoleWindow> {
+    let mut found: Vec<ConsoleWindow> = Vec::new();
+    // SAFETY: the callback only reads window properties; `found` outlives the call.
+    unsafe {
+        EnumWindows(
+            Some(collect_console),
+            &mut found as *mut Vec<ConsoleWindow> as LPARAM,
+        );
+    }
+    found
+}
+
+/// The shell processes of terminal window `hwnd`, in the order they were
+/// started (the first tab first), and a key that tells this window from others
+/// (`window_shell_folders` explains it).
+fn shells_of_window(
+    hwnd: isize,
+    table: &[Proc],
+    consoles: &[ConsoleWindow],
+) -> Option<(u32, Vec<u32>)> {
+    let owned = owned_by(consoles, hwnd);
+    if !owned.is_empty() {
+        // Only real shells (a tab running `wsl` has nothing we can read).
+        let is_shell = |pid: &u32| {
+            table
+                .iter()
+                .any(|p| p.pid == *pid && SHELLS.iter().any(|s| p.name.eq_ignore_ascii_case(s)))
+        };
+        let mut shells: Vec<u32> = owned.into_iter().filter(is_shell).collect();
+        shells.sort_by_key(|&p| started_at(p));
+        // Windows handles fit in 32 bits, so the handle is the window's key.
+        return Some((hwnd as u32, shells));
+    }
+    // A terminal without per-tab console windows: the shells below its process.
     let mut pid = 0u32;
     // SAFETY: reads the owner of a window handle; a stale handle gives 0.
     unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
     if pid == 0 {
         return None;
     }
-    let mut shells = shells_under(&snapshot().unwrap_or_default(), pid);
+    let mut shells = shells_under(table, pid);
     shells.sort_by_key(|&p| started_at(p));
+    Some((pid, shells))
+}
+
+/// A key that is the same for windows that can't be told apart (the process
+/// they share) and different for windows that can (the window itself), and the
+/// folder of each shell in the window, oldest shell (first tab) first. Shells
+/// whose folder can't be read are left out.
+pub(crate) fn window_shell_folders(hwnd: isize) -> Option<(u32, Vec<String>)> {
+    let (key, shells) =
+        shells_of_window(hwnd, &snapshot().unwrap_or_default(), &console_windows())?;
     let reports = reports_dir();
     let folders = shells
         .into_iter()
@@ -257,7 +352,7 @@ pub(crate) fn window_shell_folders(hwnd: isize) -> Option<(u32, Vec<String>)> {
                 .or_else(|| process_cwd(p))
         })
         .collect();
-    Some((pid, folders))
+    Some((key, folders))
 }
 
 #[cfg(test)]
@@ -445,6 +540,46 @@ mod tests {
         );
         assert_eq!(reported_by(dir.path(), 43, 0), None, "too large");
         assert_eq!(reported_by(dir.path(), 44, 0), None, "no file");
+    }
+
+    #[test]
+    fn tabs_are_told_to_their_windows_by_the_console_window_that_owns_them() {
+        // One terminal process, two windows: window 100 has two tabs, 200 has one.
+        let consoles = [
+            ConsoleWindow {
+                pid: 11,
+                owner: 100,
+            },
+            ConsoleWindow {
+                pid: 12,
+                owner: 100,
+            },
+            ConsoleWindow {
+                pid: 13,
+                owner: 200,
+            },
+            // A console that isn't in a terminal window (no owner) never gets here.
+            ConsoleWindow {
+                pid: 12,
+                owner: 100,
+            },
+        ];
+        assert_eq!(owned_by(&consoles, 100), [11, 12]);
+        assert_eq!(owned_by(&consoles, 200), [13]);
+        assert!(owned_by(&consoles, 300).is_empty());
+    }
+
+    /// Against the terminal windows open right now; prints what it finds. Run
+    /// with `cargo test -p cf-windows real_terminal_windows -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads the real terminal windows"]
+    fn real_terminal_windows_are_separated_by_their_console_windows() {
+        let consoles = console_windows();
+        let owners: std::collections::BTreeSet<isize> = consoles.iter().map(|c| c.owner).collect();
+        for owner in owners {
+            let folders = window_shell_folders(owner);
+            println!("terminal window {owner}: {folders:?}");
+        }
     }
 
     #[test]

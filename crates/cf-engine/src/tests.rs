@@ -779,6 +779,40 @@ fn windows_saved_on_a_larger_display_keep_their_share_of_a_smaller_one() {
     assert_eq!((at(2).x, at(2).width), (960, 960), "{placed:?}");
 }
 
+#[test]
+fn two_windows_with_the_same_title_keep_their_own_places() {
+    // Two "Notes" windows saved left and right. They are open already, but the
+    // right-hand one is listed first (it is in front), as happens whenever the
+    // user clicked the other window last. Each must end up in its own place.
+    let payload = SnapshotPayload {
+        applications: vec![app("notes")],
+        windows: vec![
+            saved_window("notes", "Notes", r(0, 0, 900, 800), "M1"),
+            saved_window("notes", "Notes", r(1000, 0, 800, 700), "M1"),
+        ],
+        ..Default::default()
+    };
+    let mut left = open_window(1, "notes", "Notes");
+    left.rect = r(5, 3, 900, 800);
+    let mut right = open_window(2, "notes", "Notes");
+    right.rect = r(1010, 0, 800, 700);
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![right, left]),
+        ..Default::default()
+    };
+    run(&d, &payload, &fast());
+    let placed = d.placed.borrow();
+    assert!(
+        placed.contains(&(1, r(0, 0, 900, 800), DisplayState::Normal)),
+        "{placed:?}"
+    );
+    assert!(
+        placed.contains(&(2, r(1000, 0, 800, 700), DisplayState::Normal)),
+        "{placed:?}"
+    );
+}
+
 /// Collects the progress lines a restore logs.
 fn run_logged(d: &Fake, p: &SnapshotPayload, o: &RestoreOptions) -> (RestoreRun, Vec<String>) {
     let mut lines = Vec::new();

@@ -9,11 +9,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsZoomed,
-    MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos, HWND_TOP,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    WINDOWPLACEMENT,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    IsWindow, IsZoomed, MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
+    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOPMOST,
 };
 
 use cf_core::{DisplayState, Rect};
@@ -71,21 +71,34 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
 
 /// Put `hwnd` above the other windows without activating it. Raising a series
 /// of windows from the bottom of a saved stack to its top rebuilds that stack.
+///
+/// A plain "move to the top" (`HWND_TOP`) is quietly ignored by Windows for a
+/// window of another program that is not in front: it returns success and
+/// nothing moves, so an app that was already open stayed under a window
+/// (Steam's, say) it should have been above. Making the window top-most and
+/// at once ordinary again does move it to the top of the ordinary windows,
+/// with no activation and no flicker. A window that is top-most on purpose
+/// (an always-on-top tool) is left top-most: it is only moved to the top.
 pub fn raise_window(hwnd: isize) -> std::io::Result<()> {
-    // SAFETY: plain Win32 call; a stale handle just fails.
-    let done = unsafe {
-        SetWindowPos(
-            hwnd as HWND,
-            HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-    };
-    if done == 0 {
-        return Err(std::io::Error::last_os_error());
+    let window = hwnd as HWND;
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: plain Win32 calls; a stale handle just fails.
+    unsafe {
+        let top_most_on_purpose =
+            GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST as isize != 0;
+        if top_most_on_purpose {
+            if SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, flags) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(());
+        }
+        if SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, flags) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Back to an ordinary window: at the top of the ordinary ones.
+        if SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     Ok(())
 }

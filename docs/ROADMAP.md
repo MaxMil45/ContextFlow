@@ -2,23 +2,57 @@
 
 This is the one list of work still to do. The next coding tasks, ready to
 pick up one by one, are in [NEXT_TASKS.md](NEXT_TASKS.md). Other documents link here instead of
-keeping lists of their own. Written 16 November 2026; update it when an item is
-done or a decision changes.
+keeping lists of their own. Written 16 November 2026, re-evaluated 1 December 2026; update it when an
+item is done or a decision changes.
 
 How the project is built is in [ARCHITECTURE.md](ARCHITECTURE.md) (short) and
 [SOFTWARE_ARCHITECTURE.md](SOFTWARE_ARCHITECTURE.md) (full).
 
 ---
 
-## 1. Where the project stands
+## 1. Where the project stands, and the evaluation of 1 December 2026
 
-* The six-step plan of November 2026 is finished, and so is a list of fixes
-  made after it (see ARCHITECTURE.md, section 3).
+* The six-step plan of November 2026 is finished, and so are the fixes and
+  features made after it (see ARCHITECTURE.md, section 3).
 * `cargo fmt`, `cargo clippy -D warnings` and the test suite pass, and CI runs
-  them on every push.
+  them on every push. About 410 Rust tests, 12 interface tests and the
+  extension's tests.
 * Distribution is through GitHub for now: an unsigned installer attached to a
   Release, and a browser extension installed with Developer mode.
 * Version in the code is `0.1.0`. No release has been tagged yet.
+
+**The honest evaluation.**
+
+1. **The biggest risk is not missing features; it is that 12 features have
+   never been seen on a real desk** (section 3). Every one passes its tests,
+   but development never runs a real switch on the live desktop, so the first
+   real run will find problems that tests can't. Each new feature added before
+   that makes the first real run harder to untangle. **Nothing new should be
+   started before the owner has been through section 3**, except what the
+   owner asks for.
+2. **The roadmap's old "next" item was not supported by evidence.** "Telling
+   windows apart by more than their title" was listed as 3 days. A real
+   capture of the owner's desk found one window per program, so the problem
+   did not occur; and the worst case it described (two windows swapping
+   places) came from one cause that was cheap to fix: tied windows were paired
+   by stacking order, which changes whenever the user clicks. That is fixed
+   (windows are paired by title, then by nearest position; see
+   SOFTWARE_ARCHITECTURE.md, 8.3). The rest (editors whose title changed or
+   repeats) only costs a folder not being saved, which is reported, so it moved
+   to "Only with evidence".
+3. **The most useful next feature comes from the owner's own words:** "if I
+   removed the web pages and apps, that should mean it has been shut off".
+   Today the contents of a workspace can only be changed by capturing again;
+   there is no way to take one app, tab or folder out of what a workspace
+   brings back. That is task 9 in [NEXT_TASKS.md](NEXT_TASKS.md).
+4. **The rest of the old list is speculative** (environment variables,
+   Explorer tabs, more apps, virtual desktops): each is a guess about what
+   users want, and the project has one user so far. They stay, ordered, but
+   none is started without a reason from real use.
+
+**Order of work from here:** (a) the owner's real-desk pass and release
+(section 2 and 3); (b) task 9, editing what a workspace brings back; (c) fix
+whatever (a) finds; (d) only then anything from section 4.
 
 ---
 
@@ -60,6 +94,8 @@ against the live desktop.
 | Tab groups come back | Engine tests, the extension against a fake browser, and the capture and request data | Group tabs in Chrome (a title and a colour), capture, close the window, restore: the same tabs are grouped with the same title and colour. Needs the extension reloaded (0.4.0: it asks for a new permission, "tab groups") and the new build installed. |
 | Tabs reopen in their own browser profile | Resolver and engine tests; a real read-only capture found the right profile folder | Restore a window from each of two profiles: each opens in its own. |
 | Pinned tabs come back pinned | Engine tests, the extension against a fake browser, and the real helper program passing a request on | Restore a window with pinned tabs, once with Chrome closed and once with it open: the same tabs are pinned again. Needs the extension reloaded (version 0.3.0) and the new build installed. |
+| Two same-titled windows keep their own places | A pure pairing function with tests, and an engine test that fails on the old code | Check 14 in section O of TESTING.md. |
+| Leaving a workspace says nothing about not saving (and a save switch) | Interface tests and autosave tests | Check 13 in section O of TESTING.md. |
 | "Delete older versions" in the History tab | Typecheck and the storage tests behind it | The button appears with two or more versions and keeps the newest and the pinned one. |
 
 ---
@@ -72,17 +108,19 @@ Sizes are estimates. "Done when" is the test for finishing.
 
 | # | Improvement | Why | Size | Done when |
 |---|---|---|---|---|
-| 1 | **Telling windows apart by more than their title** | Two windows with the same title, or a title that changed, can be saved without a folder or paired with the wrong position. Combine title, position and the order the windows were created; for browsers, the extension's own window id. Never guess on a tie. | 3 days | Two same-named windows of one app come back in their own places. |
+| 1 | **Edit what a workspace brings back** (task 9 in NEXT_TASKS.md) | The owner asked for it: take an app, a tab or a folder out of a workspace, so what no longer belongs there isn't reopened or saved. | 1 to 2 days | Unticking Chess in a workspace's contents saves a new version without it, and the next switch doesn't open it. |
 
-### Good, but after the above
+### Good, but only after the owner's real-desk pass
+
+None of these has a real user asking for it yet.
 
 | # | Improvement | Why | Size |
 |---|---|---|---|
-| 5 | **Virtual desktops** | Windows on another virtual desktop are ignored, which can start a second copy. Needs a decision first: bring them to the current desktop, or leave them where they are. | 2 to 3 days |
-| 6 | **Environment variables per workspace** | For terminals and editors that ContextFlow starts (not ones already running, which keep theirs). Values may be secrets, so they must stay out of logs and exports. | 2 days |
-| 7 | **Every tab of an Explorer window** | Only the front tab is saved. Reopening tabs needs a reliable way to drive Explorer, which is not known yet. | Unknown |
-| 8 | **More apps** | `cf-detect` takes a new app as a table entry and a small module: Notepad++, Sublime Text, Office documents (from their recent lists). | About a day each |
-| 9 | **An updater** | People on an old build stay on it. Tauri has an updater; it needs signed update files. | 2 days, after signing |
+| 2 | **Virtual desktops** | Windows on another virtual desktop are ignored, which can start a second copy. **Needs a decision first.** Recommended: leave them where they are, and when a program already has a window on another desktop, don't start a second copy and say so. | 2 to 3 days |
+| 3 | **Environment variables per workspace** | For terminals and editors that ContextFlow starts (not ones already running, which keep theirs). Values may be secrets, so they must stay out of logs and exports. | 2 days |
+| 4 | **Every tab of an Explorer window** | Only the front tab is saved. Reopening tabs needs a reliable way to drive Explorer, which is not known yet. | Unknown |
+| 5 | **More apps** | `cf-detect` takes a new app as a table entry and a small module: Notepad++, Sublime Text, Office documents (from their recent lists). Pick by what the owner actually uses (this desk: Code, Chrome, Explorer, Discord, Docker Desktop, Claude); none of those needs a new module. | About a day each |
+| 6 | **An updater** | People on an old build stay on it. Tauri has an updater; it needs signed update files. | 2 days, after signing |
 
 ### Only with evidence
 
@@ -90,6 +128,7 @@ Do these when a measurement or a report shows the need, not before.
 
 | Improvement | The evidence to wait for |
 |---|---|
+| Telling editor windows apart by more than their title | A capture that warns "couldn't be worked out" for a window the owner cares about. (Two same-titled windows already keep their places at restore; this is about saving a folder for them.) |
 | Event-driven window detection instead of polling | A measured switch where polling is a real share of the time. The first poll is already at 25 ms. |
 | One database connection owned by the tray app | Database contention or slow start-up actually seen. |
 | Progress streamed to the plain command line | People using long restores from a terminal and asking. The on-screen card already shows progress for icon launches. |

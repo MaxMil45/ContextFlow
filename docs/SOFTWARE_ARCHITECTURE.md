@@ -825,10 +825,16 @@ for each window title:
 
 | Windows Terminal | whatever the shell last said (names no folder) | The terminal's own process: the shells running below the window, and the folder each is in | `wt.exe -w new -d <a> ; new-tab -d <b> …` |
 
-**Windows Terminal reads processes, not titles.** The window's process is
-asked which shells (PowerShell, cmd) run below it; the folder of each is read
-from that process, and the first tab's goes in the window's `path`, the others
-in `tabs`. Restore starts one new window per saved window with a tab per
+**Windows Terminal reads processes, not titles.** Each tab's shell
+(PowerShell, cmd) is attached to a hidden console window (class
+`PseudoConsoleWindow`) that the terminal makes a child of its own window, so the
+shells of one window are the ones whose console window it owns. (Windows
+Terminal keeps all its windows in **one process**, so looking below the
+window's process, as the first version did, found every tab of every window and
+could not tell the windows apart; for a terminal without these console windows
+that is still the fallback.) The folder of each shell is read from that
+process, and the first tab's goes in the window's `path`, the others in
+`tabs`. Restore starts one new window per saved window with a tab per
 folder, through the `wt.exe` alias (the Store app's own path can't be given
 arguments). Windows can't be told apart by title, so a running terminal with
 as many windows as were saved is taken to have them all.
@@ -838,8 +844,10 @@ as many windows as were saved is taken to have them all.
 > is the project folder for tabs opened by "Open in Terminal" or `wt -d`, and
 > the home folder otherwise. `cmd` is read live. WSL and `bash` tabs are not
 > saved (their Windows-side folder says nothing about the Linux folder), split
-> panes come back as tabs, and two windows hosted by one terminal process
-> can't be separated, so nothing is saved for them.
+> panes come back as tabs. Two windows that share a terminal process are
+> separated by their console windows; only a terminal that doesn't make those
+> (and shares one process between windows) can't be separated, and nothing is
+> saved for it.
 
 **The opt-in hook for PowerShell.** Windows Terminal keeps the folder a shell
 announces (OSC 9;9) to itself, with nothing another program can read, so the
@@ -948,7 +956,17 @@ most 100 characters, with no control characters.
 When an app's windows are ready, saved windows are paired with open ones:
 
 1. identical title first,
-2. then the remaining ones in order.
+2. then the rest by where they are.
+
+Within each step the **nearest** open window to the saved position is taken,
+the closest pairs first. So two windows with the same title (two terminals, two
+"Untitled" documents) keep their own places even when the stacking order is
+not what it was, and windows whose titles changed (an unsaved-file marker)
+find their own place by position. The same input always gives the same pairs
+(ties are settled by order), and it is a pure function (`cf-engine`
+`pairing.rs`) with its own tests. Before 1 December 2026 the rest were taken in
+stacking order, which changes whenever the user clicks another window, so two
+twins could swap places.
 
 Each pair is moved with one `SetWindowPlacement` call, which sets the
 rectangle and the maximized or minimized state together.
@@ -981,6 +999,17 @@ everything is in place, the engine raises the windows from the bottom of that
 stack to its top (a raise puts a window above the others without activating
 it) and then gives the focus to the top one. Minimized windows are left out,
 because raising one would bring it back up.
+
+> **A raise that does nothing.** The obvious way to raise a window
+> (`SetWindowPos` with `HWND_TOP`) is quietly ignored by Windows for a window
+> of another program that is not in front: it reports success and nothing moves.
+> On the owner's desk an already-open VS Code stayed under Steam, which is not
+> in the workspace, so the restored desk had a foreign window on top of it. A
+> window is therefore made top-most and ordinary again in two calls, which puts
+> it at the top of the ordinary windows with no activation; one that is top-most
+> on purpose (an always-on-top tool) is only moved to the top. The result is
+> that every window of the workspace ends up above windows that are not part of
+> it, in the saved order.
 
 > **Why at the end.** Placing a window can bring it to the front, and apps
 > that are still starting take the focus when their window appears. Left

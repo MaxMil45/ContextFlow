@@ -13,6 +13,7 @@
 mod browser;
 mod desktop;
 mod editors;
+mod pairing;
 mod resolve;
 mod window_open;
 
@@ -951,28 +952,17 @@ fn finish(
         return report(RestoreStatus::Success, None, how.into());
     }
 
-    // Pair saved windows with open ones: identical title first, then in order.
-    let mut used = vec![false; current.len()];
-    let mut pairs: Vec<(&WindowState, &DiscoveredWindow)> = Vec::new();
-    let mut unpaired: Vec<&WindowState> = Vec::new();
-    for s in &p.saved {
-        match (0..current.len()).find(|&i| !used[i] && current[i].title == s.title) {
-            Some(i) => {
-                used[i] = true;
-                pairs.push((s, current[i]));
-            }
-            None => unpaired.push(s),
-        }
-    }
-    for s in unpaired {
-        match (0..current.len()).find(|&i| !used[i]) {
-            Some(i) => {
-                used[i] = true;
-                pairs.push((s, current[i]));
-            }
-            None => break,
-        }
-    }
+    // Pair saved windows with open ones: the same title first, and where
+    // several fit (twins, or titles that changed) the nearest one.
+    let saved_windows: Vec<(&str, cf_core::Rect)> =
+        p.saved.iter().map(|w| (w.title.as_str(), w.rect)).collect();
+    let open_windows: Vec<(&str, cf_core::Rect)> =
+        current.iter().map(|w| (w.title.as_str(), w.rect)).collect();
+    let pairs: Vec<(&WindowState, &DiscoveredWindow)> =
+        pairing::pair(&saved_windows, &open_windows)
+            .into_iter()
+            .map(|(s, o)| (p.saved[s], current[o]))
+            .collect();
 
     let (mut placed, mut denied, mut failed) = (0usize, 0usize, 0usize);
     for (saved, win) in &pairs {

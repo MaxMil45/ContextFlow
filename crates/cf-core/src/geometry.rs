@@ -5,17 +5,23 @@ use crate::{MonitorInfo, Rect};
 
 impl Rect {
     pub fn right(&self) -> i32 {
-        self.x + self.width
+        self.x.saturating_add(self.width)
     }
 
     pub fn bottom(&self) -> i32 {
-        self.y + self.height
+        self.y.saturating_add(self.height)
     }
 
     pub fn intersection_area(&self, other: &Rect) -> i64 {
-        let w = (self.right().min(other.right()) - self.x.max(other.x)).max(0) as i64;
-        let h = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0) as i64;
-        w * h
+        let left = i64::from(self.x).max(i64::from(other.x));
+        let top = i64::from(self.y).max(i64::from(other.y));
+        let right = (i64::from(self.x) + i64::from(self.width))
+            .min(i64::from(other.x) + i64::from(other.width));
+        let bottom = (i64::from(self.y) + i64::from(self.height))
+            .min(i64::from(other.y) + i64::from(other.height));
+        let w = (right - left).max(0);
+        let h = (bottom - top).max(0);
+        w.saturating_mul(h)
     }
 
     /// Shrink and shift this rectangle so it lies entirely inside `area`.
@@ -23,11 +29,13 @@ impl Rect {
         if area.width <= 0 || area.height <= 0 {
             return *self;
         }
-        let width = self.width.min(area.width);
-        let height = self.height.min(area.height);
+        let width = self.width.clamp(0, area.width);
+        let height = self.height.clamp(0, area.height);
+        let max_x = area.x.saturating_add(area.width - width);
+        let max_y = area.y.saturating_add(area.height - height);
         Rect {
-            x: self.x.clamp(area.x, area.right() - width),
-            y: self.y.clamp(area.y, area.bottom() - height),
+            x: self.x.clamp(area.x, max_x),
+            y: self.y.clamp(area.y, max_y),
             width,
             height,
         }
@@ -81,17 +89,25 @@ pub fn scale_to_layout(
     if src.width <= 0 || src.height <= 0 || dst.width <= 0 || dst.height <= 0 {
         return *window;
     }
-    if src.width == dst.width && src.height == dst.height {
+    if src == dst {
         return *window;
     }
     let fx = f64::from(dst.width) / f64::from(src.width);
     let fy = f64::from(dst.height) / f64::from(src.height);
-    let scale = |v: i32, origin: i32, f: f64| ((f64::from(v - origin)) * f).round() as i32;
+    let scale_pos = |v: i32, src_origin: i32, dst_origin: i32, f: f64| -> i32 {
+        let delta = ((f64::from(v) - f64::from(src_origin)) * f).round();
+        let pos = (f64::from(dst_origin) + delta).clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+        pos as i32
+    };
+    let scale_dim = |d: i32, f: f64| -> i32 {
+        let scaled = (f64::from(d) * f).round().clamp(1.0, f64::from(i32::MAX));
+        scaled as i32
+    };
     Rect {
-        x: dst.x + scale(window.x, src.x, fx),
-        y: dst.y + scale(window.y, src.y, fy),
-        width: ((f64::from(window.width) * fx).round() as i32).max(1),
-        height: ((f64::from(window.height) * fy).round() as i32).max(1),
+        x: scale_pos(window.x, src.x, dst.x, fx),
+        y: scale_pos(window.y, src.y, dst.y, fy),
+        width: scale_dim(window.width, fx),
+        height: scale_dim(window.height, fy),
     }
 }
 
@@ -210,5 +226,32 @@ mod tests {
         assert_eq!(select_monitor(&w, None, &monitors).unwrap().id, "B");
         assert_eq!(select_monitor(&w, Some("gone"), &monitors).unwrap().id, "B");
         assert!(select_monitor(&w, None, &[]).is_none());
+    }
+
+    #[test]
+    fn same_size_disconnected_second_monitor_translates_to_primary() {
+        let saved = vec![
+            monitor("A", true, r(0, 0, 1920, 1080)),
+            monitor("B", false, r(1920, 0, 1920, 1080)),
+        ];
+        let now = vec![monitor("A", true, r(0, 0, 1920, 1080))];
+        // Window sat at x=200 on monitor B (global x=2120); disconnecting B
+        // should land it at x=200 on monitor A, not slammed against the right edge.
+        let w = r(1920 + 200, 100, 800, 600);
+        let placed = scale_to_layout(&w, Some("B"), &saved, &now);
+        assert_eq!(placed, r(200, 100, 800, 600));
+    }
+
+    #[test]
+    fn extreme_coordinates_do_not_overflow() {
+        let big = r(i32::MAX - 10, i32::MAX - 10, 500, 500);
+        assert_eq!(big.right(), i32::MAX);
+        assert_eq!(big.bottom(), i32::MAX);
+        let area = r(0, 0, 1920, 1080);
+        let fit = big.fit_within(&area);
+        assert_eq!(fit, r(1420, 580, 500, 500));
+        assert_eq!(big.intersection_area(&area), 0);
+        let neg = r(i32::MIN, i32::MIN, -10, -10);
+        assert_eq!(neg.fit_within(&area), r(0, 0, 0, 0));
     }
 }

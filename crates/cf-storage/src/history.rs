@@ -2,7 +2,7 @@
 //! row per application. Written after the fact; never read by the engine.
 
 use chrono::{DateTime, Utc};
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 
 use cf_core::SnapshotId;
 
@@ -61,7 +61,9 @@ impl Database {
         steps: &[RestoreStepRecord],
     ) -> Result<()> {
         let run_id = uuid::Uuid::new_v4().to_string();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO restore_runs (id, snapshot_id, started_at, completed_at, overall_status)
              VALUES (?1, ?2, ?3, ?4, ?5)",

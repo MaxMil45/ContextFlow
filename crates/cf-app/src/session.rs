@@ -429,6 +429,18 @@ pub fn leave_active_workspace(
     note: Option<&str>,
     log: &mut dyn FnMut(&str),
 ) -> Result<LeaveOutcome> {
+    if db.active_context()?.is_none() {
+        return Ok(LeaveOutcome {
+            workspace: None,
+            cleanup: None,
+            saved: Default::default(),
+            commands: Vec::new(),
+        });
+    }
+    let _restore_lock = match cf_windows::try_lock_instance(RESTORE_LOCK)? {
+        Some(lock) => lock,
+        None => return Err(RestoreBusy.into()),
+    };
     let Some(active) = db.active_context()? else {
         return Ok(LeaveOutcome {
             workspace: None,

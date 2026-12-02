@@ -22,7 +22,7 @@ import {
   Clock,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Pending } from "../App";
 import { CaptureReview } from "../components/CaptureReview";
@@ -147,13 +147,16 @@ export function WorkspaceView({ workspace, onChanged, onGone, showArchived, pend
     if (canRestore) setRestore({ dryRun, mode, version, key: Date.now() });
   };
 
+  const latestRestore = useRef(startRestore);
+  latestRestore.current = startRestore;
+
   // Keyboard: Ctrl+Enter restores, F2 renames.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('[aria-modal="true"]')) return;
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        startRestore(false);
+        latestRestore.current(false);
       } else if (e.key === "F2") {
         e.preventDefault();
         setDialog("rename");
@@ -161,7 +164,7 @@ export function WorkspaceView({ workspace, onChanged, onGone, showArchived, pend
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   // The tray or palette asked for a capture or a restore of this workspace.
   useEffect(() => {
@@ -434,6 +437,7 @@ export function WorkspaceView({ workspace, onChanged, onGone, showArchived, pend
                 label={name}
                 disabled={workspace.isArchived}
                 openKey={captureKey}
+                onOpenKeyHandled={() => setCaptureKey(undefined)}
                 onCaptured={() => {
                   setSelectedVersion(undefined);
                   refresh();
@@ -915,6 +919,7 @@ function CaptureCard({
   label,
   disabled,
   openKey,
+  onOpenKeyHandled,
   onCaptured,
 }: {
   workspace: string;
@@ -922,6 +927,7 @@ function CaptureCard({
   disabled: boolean;
   /** Changes to open the review (the tray's "Capture current…"). */
   openKey?: number;
+  onOpenKeyHandled: () => void;
   onCaptured: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -929,7 +935,11 @@ function CaptureCard({
   const hotkey = useCommand(() => api.getSettings(), []).data?.app.captureHotkey;
 
   useEffect(() => {
-    if (openKey !== undefined) setOpen(true);
+    if (openKey !== undefined) {
+      setOpen(true);
+      onOpenKeyHandled();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openKey]);
 
   return (

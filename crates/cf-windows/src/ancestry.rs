@@ -1,12 +1,9 @@
 //! Which programs started a process (Windows only).
 
-use std::collections::HashMap;
-use std::mem::{size_of, zeroed};
+use std::collections::{HashMap, HashSet};
+use std::mem::zeroed;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -42,41 +39,31 @@ unsafe fn process_info(pid: u32) -> ProcessInfo {
 }
 
 /// pid -> parent pid, for every process running now.
-unsafe fn parent_map() -> HashMap<u32, u32> {
-    let mut map = HashMap::new();
-    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if snap == INVALID_HANDLE_VALUE {
-        return map;
-    }
-    let mut entry: PROCESSENTRY32W = zeroed();
-    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    if Process32FirstW(snap, &mut entry) != 0 {
-        loop {
-            map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-            if Process32NextW(snap, &mut entry) == 0 {
-                break;
-            }
-        }
-    }
-    CloseHandle(snap);
-    map
+fn parent_map() -> HashMap<u32, u32> {
+    crate::processes::snapshot()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.pid, e.parent))
+        .collect()
 }
 
 /// Executable paths of the processes that started `pid`: its parent first,
 /// then the parent's parent, and so on. The chain stops at a process that has
-/// exited, can't be inspected, or started *after* its supposed child (its
-/// process id was reused by an unrelated program).
+/// exited, can't be inspected, was already visited, or started *after* its
+/// supposed child (its process id was reused by an unrelated program).
 pub fn process_ancestors(pid: u32) -> Vec<String> {
     let mut out = Vec::new();
+    let parents = parent_map();
+    let mut visited = HashSet::new();
+    visited.insert(pid);
     unsafe {
-        let parents = parent_map();
         let mut child = process_info(pid);
         let mut current = pid;
         for _ in 0..MAX_DEPTH {
             let Some(&parent) = parents.get(&current) else {
                 break;
             };
-            if parent == 0 || parent == current {
+            if parent == 0 || !visited.insert(parent) {
                 break;
             }
             let info = process_info(parent);

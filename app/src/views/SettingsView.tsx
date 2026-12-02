@@ -109,6 +109,10 @@ function NumberField({
   suffix?: string;
   onChange: (v: number | null) => void;
 }) {
+  const [raw, setRaw] = useState(value === null ? "" : String(value));
+  useEffect(() => {
+    setRaw(value === null ? "" : String(value));
+  }, [value]);
   return (
     <label className="field number-field">
       <span className="field-label">{label}</span>
@@ -117,12 +121,23 @@ function NumberField({
           type="number"
           min={min}
           max={max}
-          value={value ?? ""}
+          value={raw}
           placeholder={optional ? "not set" : undefined}
           onChange={(e) => {
-            const raw = e.target.value;
-            if (raw === "") return onChange(optional ? null : min);
-            onChange(Math.trunc(Number(raw)));
+            const next = e.target.value;
+            setRaw(next);
+            if (next === "") {
+              if (optional) onChange(null);
+              return;
+            }
+            const parsed = Math.trunc(Number(next));
+            if (Number.isFinite(parsed)) onChange(parsed);
+          }}
+          onBlur={() => {
+            if (raw === "" && !optional) {
+              setRaw(String(min));
+              onChange(min);
+            }
           }}
         />
         {suffix && <span className="muted small"> {suffix}</span>}
@@ -218,7 +233,13 @@ const NAV: Array<["general" | "capture" | "restore" | "data" | "advanced", strin
   ["advanced", "Advanced", Wrench],
 ];
 
-export function SettingsView({ info }: { info: AppInfo | undefined }) {
+export function SettingsView({
+  info,
+  onWorkspacesChanged,
+}: {
+  info: AppInfo | undefined;
+  onWorkspacesChanged?: () => void;
+}) {
   const loaded = useCommand(() => api.getSettings(), []);
   const browser = useCommand(() => api.getBrowserStatus(), []);
   const hotkeys = useCommand(() => api.getHotkeyStatus(), []);
@@ -731,13 +752,14 @@ export function SettingsView({ info }: { info: AppInfo | undefined }) {
       )}
       {dataDialog === "import" && (
         <ImportFlow
-          onDone={(r) =>
+          onDone={(r) => {
+            if (r.length > 0) onWorkspacesChanged?.();
             setNotice(
               r.length === 0
                 ? "Nothing imported."
                 : `Imported ${r.map((w) => `“${w.name}”`).join(", ")}. Imported workspaces must be approved before they can be restored.`,
-            )
-          }
+            );
+          }}
           onClose={() => setDataDialog(undefined)}
         />
       )}

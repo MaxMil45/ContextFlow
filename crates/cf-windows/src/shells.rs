@@ -46,6 +46,13 @@ const SHELLS: [&str; 4] = ["pwsh.exe", "powershell.exe", "cmd.exe", "nu.exe"];
 /// typed into PowerShell) is part of that tab, not another one.
 pub(crate) fn shells_under(table: &[Proc], root: u32) -> Vec<u32> {
     let is_shell = |p: &Proc| SHELLS.iter().any(|s| p.name.eq_ignore_ascii_case(s));
+    let mut children: std::collections::HashMap<u32, Vec<&Proc>> =
+        std::collections::HashMap::with_capacity(table.len());
+    for p in table {
+        if p.pid != p.parent {
+            children.entry(p.parent).or_default().push(p);
+        }
+    }
     let mut out = Vec::new();
     // (process, whether a shell is already above it)
     let mut work: Vec<(u32, bool)> = vec![(root, false)];
@@ -54,12 +61,14 @@ pub(crate) fn shells_under(table: &[Proc], root: u32) -> Vec<u32> {
         if !seen.insert(pid) {
             continue; // process ids are reused: never loop
         }
-        for child in table.iter().filter(|p| p.parent == pid && p.pid != pid) {
-            let shell = is_shell(child);
-            if shell && !under_shell {
-                out.push(child.pid);
+        if let Some(kids) = children.get(&pid) {
+            for child in kids {
+                let shell = is_shell(child);
+                if shell && !under_shell {
+                    out.push(child.pid);
+                }
+                work.push((child.pid, under_shell || shell));
             }
-            work.push((child.pid, under_shell || shell));
         }
     }
     out
@@ -210,8 +219,32 @@ pub(crate) fn reported_folder(text: &str, written: u64, process_started: u64) ->
     if written < process_started {
         return None;
     }
-    let line = text.lines().next()?.trim();
+    let line = text
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(text)
+        .lines()
+        .next()?
+        .trim();
     (!line.is_empty() && line.len() <= 1024).then(|| line.to_string())
+}
+
+fn decode_report(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(rest).into_owned()
 }
 
 /// What shell `pid` reported, from `dir`, if it reported anything believable.
@@ -221,7 +254,7 @@ fn reported_by(dir: &std::path::Path, pid: u32, process_started: u64) -> Option<
     if meta.len() > 4096 {
         return None;
     }
-    let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+    let text = decode_report(&std::fs::read(&path).ok()?);
     reported_folder(&text, filetime(meta.modified().ok()?), process_started)
 }
 
@@ -307,7 +340,7 @@ fn shells_of_window(
     hwnd: isize,
     table: &[Proc],
     consoles: &[ConsoleWindow],
-) -> Option<(u32, Vec<u32>)> {
+) -> Option<(u64, Vec<u32>)> {
     let owned = owned_by(consoles, hwnd);
     if !owned.is_empty() {
         // Only real shells (a tab running `wsl` has nothing we can read).
@@ -318,8 +351,9 @@ fn shells_of_window(
         };
         let mut shells: Vec<u32> = owned.into_iter().filter(is_shell).collect();
         shells.sort_by_key(|&p| started_at(p));
-        // Windows handles fit in 32 bits, so the handle is the window's key.
-        return Some((hwnd as u32, shells));
+        // Tag bit 63 distinguishes window handles from fallback process IDs.
+        let key = (1u64 << 63) | ((hwnd as u64) & 0x7FFF_FFFF_FFFF_FFFF);
+        return Some((key, shells));
     }
     // A terminal without per-tab console windows: the shells below its process.
     let mut pid = 0u32;
@@ -328,16 +362,23 @@ fn shells_of_window(
     if pid == 0 {
         return None;
     }
-    let mut shells = shells_under(table, pid);
+    let root_started = started_at(pid);
+    let mut shells: Vec<u32> = shells_under(table, pid)
+        .into_iter()
+        .filter(|&s| {
+            let t = started_at(s);
+            t == 0 || root_started == 0 || t >= root_started
+        })
+        .collect();
     shells.sort_by_key(|&p| started_at(p));
-    Some((pid, shells))
+    Some((u64::from(pid), shells))
 }
 
 /// A key that is the same for windows that can't be told apart (the process
 /// they share) and different for windows that can (the window itself), and the
 /// folder of each shell in the window, oldest shell (first tab) first. Shells
 /// whose folder can't be read are left out.
-pub(crate) fn window_shell_folders(hwnd: isize) -> Option<(u32, Vec<String>)> {
+pub(crate) fn window_shell_folders(hwnd: isize) -> Option<(u64, Vec<String>)> {
     let (key, shells) =
         shells_of_window(hwnd, &snapshot().unwrap_or_default(), &console_windows())?;
     let reports = reports_dir();

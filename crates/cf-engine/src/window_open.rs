@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cf_core::geometry::placement_for;
 use cf_core::{MonitorInfo, WindowState};
 
-use crate::{window_app_id, Desktop, PlaceError};
+use crate::{window_app_id, Budget, Desktop, PlaceError};
 
 /// Move `hwnd` to where `saved` was, falling back to an available monitor if
 /// the original one is gone.
@@ -78,11 +78,15 @@ pub(crate) fn wait_for_new_window(
     app_id: &str,
     known: &HashSet<isize>,
     wait: Duration,
+    budget: &Budget,
     meanwhile: &mut dyn FnMut(),
 ) -> Option<isize> {
     let deadline = Instant::now() + wait;
     let mut poll = Duration::from_millis(25);
     loop {
+        if budget.cancelled() {
+            return None;
+        }
         let found = desktop.windows().ok().and_then(|ws| {
             ws.iter()
                 .find(|w| window_app_id(w).as_deref() == Some(app_id) && !known.contains(&w.hwnd))
@@ -91,11 +95,19 @@ pub(crate) fn wait_for_new_window(
         if found.is_some() {
             return found;
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline || budget.cancelled() {
             return None;
         }
         meanwhile();
-        std::thread::sleep(poll);
+        if budget.cancelled() {
+            return None;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        std::thread::sleep(poll.min(remaining));
         poll = (poll * 2).min(Duration::from_millis(500));
     }
 }

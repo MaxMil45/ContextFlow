@@ -58,15 +58,15 @@ pub fn detect(windows: &[OpenWindow<'_>], sources: &Sources) -> Option<State> {
         .then(|| detect_with(windows, &cf_windows::window_shell_folders, &is_dir))
 }
 
-type Shells<'a> = &'a dyn Fn(isize) -> Option<(u32, Vec<String>)>;
+type Shells<'a> = &'a dyn Fn(isize) -> Option<(u64, Vec<String>)>;
 
 fn detect_with(
     windows: &[OpenWindow<'_>],
     shells: Shells<'_>,
     exists: &dyn Fn(&str) -> bool,
 ) -> State {
-    let found: Vec<Option<(u32, Vec<String>)>> = windows.iter().map(|w| shells(w.handle)).collect();
-    let mut per_process: HashMap<u32, usize> = HashMap::new();
+    let found: Vec<Option<(u64, Vec<String>)>> = windows.iter().map(|w| shells(w.handle)).collect();
+    let mut per_process: HashMap<u64, usize> = HashMap::new();
     for (pid, _) in found.iter().flatten() {
         *per_process.entry(*pid).or_default() += 1;
     }

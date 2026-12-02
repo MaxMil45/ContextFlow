@@ -31,6 +31,7 @@ export function useCommand<T>(load: () => Promise<T>, deps: unknown[]): AsyncSta
       })
       .catch((e) => {
         if (id !== seq.current) return;
+        setData(undefined);
         setError(toCommandError(e));
       })
       .finally(() => {

@@ -55,6 +55,27 @@ pub enum Decision {
     NothingTracked,
 }
 
+/// Remove volatile window/tab titles from `adapter_state` so title changes
+/// (like an unread-count badge or edited-file dot) never trigger auto-saves.
+fn strip_adapter_titles(state: &Value) -> Value {
+    let mut out = state.clone();
+    if let Some(windows) = out.get_mut("windows").and_then(Value::as_array_mut) {
+        for w in windows {
+            if let Some(obj) = w.as_object_mut() {
+                obj.remove("window_title");
+                if let Some(tabs) = obj.get_mut("tabs").and_then(Value::as_array_mut) {
+                    for t in tabs {
+                        if let Some(tobj) = t.as_object_mut() {
+                            tobj.remove("title");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The parts of a payload that matter for restoring it. Window titles change
 /// constantly (a new tab, an unsaved-file marker), and capture metadata always
 /// differs, so neither counts as a change.
@@ -67,7 +88,7 @@ fn layout(p: &SnapshotPayload) -> Value {
                 a.application_id,
                 a.executable_path,
                 a.launch_arguments,
-                a.adapter_state
+                strip_adapter_titles(&a.adapter_state)
             ])
         })
         .collect();
@@ -293,13 +314,31 @@ mod tests {
 
     #[test]
     fn title_and_metadata_changes_are_not_a_new_layout() {
-        let before = payload(&["code"], vec![window("code", 0, "main.rs - ContextFlow")]);
+        let mut before = payload(&["code"], vec![window("code", 0, "main.rs - ContextFlow")]);
+        before.applications[0].adapter_state = serde_json::json!({
+            "windows": [{
+                "window_title": "Inbox (1) - Chrome",
+                "tabs": [{"url": "https://mail.example.com", "title": "Inbox (1)"}]
+            }]
+        });
         let mut now = payload(
             &["code"],
             vec![window("code", 0, "● main.rs - ContextFlow")],
         );
+        now.applications[0].adapter_state = serde_json::json!({
+            "windows": [{
+                "window_title": "Inbox (2) - Chrome",
+                "tabs": [{"url": "https://mail.example.com", "title": "Inbox (2)"}]
+            }]
+        });
         now.metadata.insert("capture_ms".into(), Value::from(123));
         assert_eq!(decide(Some(&before), &now), Decision::Unchanged);
+
+        // Changing a tab URL still triggers an auto-save.
+        let mut changed_url = now.clone();
+        changed_url.applications[0].adapter_state["windows"][0]["tabs"][0]["url"] =
+            Value::from("https://docs.example.com");
+        assert_eq!(decide(Some(&before), &changed_url), Decision::Save);
     }
 
     #[test]

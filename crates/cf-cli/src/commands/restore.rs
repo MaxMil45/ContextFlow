@@ -95,6 +95,13 @@ fn print_summary(summary: &RestoreSummary) -> Result<()> {
     for cleanup in &summary.cleanups {
         super::cleanup::print_cleanup(cleanup);
     }
+    for cmd in &summary.commands {
+        let mark = if cmd.ok { "ok" } else { "FAILED" };
+        println!(
+            "  [{mark}] {} command ({}): {} — {}",
+            cmd.phase, cmd.workspace, cmd.command, cmd.message
+        );
+    }
     if let Some(note) = &summary.note {
         println!("Your note: {note}");
     }

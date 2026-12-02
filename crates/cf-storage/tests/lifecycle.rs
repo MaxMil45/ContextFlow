@@ -579,3 +579,51 @@ fn workspaces_save_their_changes_unless_told_otherwise() {
     let listed = db.list_overview(false).unwrap();
     assert_eq!(listed[0].save_mode, SaveMode::Fixed);
 }
+
+#[test]
+fn recent_auto_saves_survive_max_age_rule() {
+    let (mut db, id) = db_with_versions(1);
+    for i in 0..(AUTO_SAVES_KEPT as u32) {
+        db.create_snapshot_as(
+            id,
+            payload(200 + i),
+            CaptureStatus::Complete,
+            SnapshotOrigin::Auto,
+        )
+        .unwrap();
+    }
+    // 30 days later, with a 7-day max_age rule, the newest AUTO_SAVES_KEPT
+    // auto-saves must all still survive.
+    let policy = RetentionPolicy {
+        keep_last: None,
+        max_age: Some(chrono::Duration::days(7)),
+    };
+    let future = Utc::now() + chrono::Duration::days(30);
+    let pruned = db.prune(id, &policy, future).unwrap();
+    assert!(
+        !pruned.iter().any(|v| *v >= 2),
+        "auto-saves within the cap must not be pruned by max_age: {pruned:?}"
+    );
+    assert_eq!(db.auto_versions(id).unwrap().len(), AUTO_SAVES_KEPT);
+}
+
+#[test]
+fn concurrent_open_and_migration_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("concurrent.db");
+    let handles: Vec<_> = (0..6)
+        .map(|_| {
+            let p = path.clone();
+            std::thread::spawn(move || {
+                let db = Database::open(&p).unwrap();
+                assert_eq!(
+                    db.schema_version().unwrap(),
+                    Database::latest_schema_version()
+                );
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+}

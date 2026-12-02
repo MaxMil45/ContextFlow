@@ -199,8 +199,32 @@ impl RawSnapshot {
 pub(crate) fn is_unique_violation(e: &rusqlite::Error) -> bool {
     matches!(
         e,
-        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                || f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
     )
+}
+
+/// Run `f` inside a `BEGIN IMMEDIATE` transaction on a shared `&Connection`,
+/// rolling back automatically on error or panic.
+pub(crate) fn with_immediate_tx<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    struct RollbackOnDrop<'a>(&'a Connection, bool);
+    impl Drop for RollbackOnDrop<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = self.0.execute_batch("ROLLBACK");
+            }
+        }
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let mut guard = RollbackOnDrop(conn, true);
+    let out = f(conn)?;
+    conn.execute_batch("COMMIT")?;
+    guard.1 = false;
+    Ok(out)
 }
 
 /// Before a newer ContextFlow changes the schema of an existing database, keep
@@ -209,7 +233,7 @@ pub(crate) fn is_unique_violation(e: &rusqlite::Error) -> bool {
 fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let latest = migrations::latest_version();
-    if current == 0 || current >= latest {
+    if current <= 0 || current >= latest {
         return Ok(());
     }
     let name = path
@@ -220,8 +244,39 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
     if dest.exists() {
         return Ok(());
     }
-    conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
-    tracing::info!(from = current, to = latest, backup = %dest.display(), "database copied before updating its schema");
+    // Write to a unique sibling temp file first so a crash or concurrent opener
+    // can never leave a half-written `.bak` file in place.
+    let tmp = path.with_file_name(format!(
+        "{name}.before-schema-{latest}.{}.tmp",
+        uuid::Uuid::new_v4()
+    ));
+    let vacuum_res = conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]);
+    if let Err(e) = vacuum_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if dest.exists() {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(());
+    }
+    match std::fs::rename(&tmp, &dest) {
+        Ok(()) => {
+            tracing::info!(
+                from = current,
+                to = latest,
+                backup = %cf_core::redact::home(&dest.display().to_string()),
+                "database copied before updating its schema"
+            );
+        }
+        Err(_) if dest.exists() => {
+            // Another process won the race to write the same pre-migration backup.
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
     Ok(())
 }
 
@@ -234,6 +289,9 @@ impl Database {
             }
         }
         let conn = Connection::open(path)?;
+        // Set busy_timeout before backup_before_migrating so VACUUM INTO waits
+        // on concurrent openers instead of failing immediately with SQLITE_BUSY.
+        conn.busy_timeout(Duration::from_secs(5))?;
         backup_before_migrating(&conn, path)?;
         Self::init(conn)
     }
@@ -244,11 +302,28 @@ impl Database {
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
-        // journal_mode returns a row, so it must be queried rather than executed.
-        let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        // Switching a brand-new database into WAL mode requires an exclusive
+        // lock and SQLite can return SQLITE_BUSY immediately if two processes
+        // open it at the exact same instant; retry briefly on busy/locked.
+        let mut attempts = 0;
+        loop {
+            match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
+                Ok(_) => break,
+                Err(rusqlite::Error::SqliteFailure(f, _))
+                    if matches!(
+                        f.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) && attempts < 20 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.busy_timeout(Duration::from_secs(5))?;
         // Cheap when the schema is current (one pragma read), and it refuses a
         // database written by a newer version.
         migrations::run(&mut conn)?;
@@ -631,29 +706,30 @@ impl Database {
 
     /// Pin restore to `version`, or go back to "latest" with `None`.
     pub fn set_pinned_version(&self, id: ContextId, version: Option<u32>) -> Result<()> {
-        if let Some(v) = version {
-            let exists: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT 1 FROM context_snapshots WHERE context_id = ?1 AND version_number = ?2",
-                    params![id.to_string(), v],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if exists.is_none() {
-                return Err(StorageError::NotFound(format!(
-                    "snapshot version {v} does not exist"
-                )));
+        with_immediate_tx(&self.conn, |conn| {
+            if let Some(v) = version {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM context_snapshots WHERE context_id = ?1 AND version_number = ?2",
+                        params![id.to_string(), v],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(StorageError::NotFound(format!(
+                        "snapshot version {v} does not exist"
+                    )));
+                }
             }
-        }
-        let n = self.conn.execute(
-            "UPDATE contexts SET pinned_version = ?1 WHERE id = ?2",
-            params![version, id.to_string()],
-        )?;
-        if n == 0 {
-            return Err(StorageError::NotFound(format!("no workspace with id {id}")));
-        }
-        Ok(())
+            let n = conn.execute(
+                "UPDATE contexts SET pinned_version = ?1 WHERE id = ?2",
+                params![version, id.to_string()],
+            )?;
+            if n == 0 {
+                return Err(StorageError::NotFound(format!("no workspace with id {id}")));
+            }
+            Ok(())
+        })
     }
 
     // ---------------------------------------------------------------- snapshots
@@ -718,7 +794,9 @@ impl Database {
             }
             Some((_, v)) => v,
         };
-        let version = last_version + 1;
+        let version = last_version
+            .checked_add(1)
+            .ok_or_else(|| StorageError::Conflict("snapshot version limit reached".into()))?;
 
         insert_snapshot_row(
             &tx,
@@ -820,20 +898,30 @@ impl Database {
     /// Permanently delete one snapshot and its restore history. Version numbers
     /// are never reused afterwards.
     pub fn delete_snapshot(&self, context_id: ContextId, version: u32) -> Result<()> {
-        if self.pinned_version(context_id)? == Some(version) {
-            return Err(StorageError::Conflict(format!(
-                "v{version} is pinned; run `contextflow unpin` first"
-            )));
-        }
-        let n = self.conn.execute(
-            "DELETE FROM context_snapshots WHERE context_id = ?1 AND version_number = ?2",
-            params![context_id.to_string(), version],
-        )?;
-        if n == 0 {
-            return Err(StorageError::NotFound(format!(
-                "snapshot version {version} does not exist"
-            )));
-        }
+        with_immediate_tx(&self.conn, |conn| {
+            let pinned: Option<Option<u32>> = conn
+                .query_row(
+                    "SELECT pinned_version FROM contexts WHERE id = ?1",
+                    [context_id.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if pinned.flatten() == Some(version) {
+                return Err(StorageError::Conflict(format!(
+                    "v{version} is pinned; unpin it first"
+                )));
+            }
+            let n = conn.execute(
+                "DELETE FROM context_snapshots WHERE context_id = ?1 AND version_number = ?2",
+                params![context_id.to_string(), version],
+            )?;
+            if n == 0 {
+                return Err(StorageError::NotFound(format!(
+                    "snapshot version {version} does not exist"
+                )));
+            }
+            Ok(())
+        })?;
         tracing::info!(%context_id, version, "snapshot deleted");
         Ok(())
     }
@@ -879,10 +967,12 @@ impl Database {
             if i == 0 || Some(s.version) == pinned {
                 continue;
             }
+            // Auto-saves are capped strictly by count: the newest
+            // AUTO_SAVES_KEPT auto-saves survive regardless of `max_age`, and
+            // older auto-saves beyond the cap are pruned even without rules.
+            // (Latest and pinned auto-saves still occupy their rank slot.)
             let prune = if is_auto {
-                let over_allowance = this_rank >= AUTO_SAVES_KEPT;
-                let too_old = policy.max_age.map(|age| s.created_at < now - age);
-                over_allowance || too_old == Some(true)
+                this_rank >= AUTO_SAVES_KEPT
             } else {
                 if policy.keep_last.is_none() && policy.max_age.is_none() {
                     continue;
@@ -906,19 +996,20 @@ impl Database {
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
     ) -> Result<Vec<u32>> {
-        let versions: Vec<u32> = self
-            .retention_candidates(context_id, policy, now)?
-            .into_iter()
-            .map(|s| s.version)
-            .collect();
-        let tx = self.conn.transaction()?;
-        for v in &versions {
-            tx.execute(
-                "DELETE FROM context_snapshots WHERE context_id = ?1 AND version_number = ?2",
-                params![context_id.to_string(), v],
-            )?;
-        }
-        tx.commit()?;
+        let versions = with_immediate_tx(&self.conn, |conn| {
+            let versions: Vec<u32> = self
+                .retention_candidates(context_id, policy, now)?
+                .into_iter()
+                .map(|s| s.version)
+                .collect();
+            for v in &versions {
+                conn.execute(
+                    "DELETE FROM context_snapshots WHERE context_id = ?1 AND version_number = ?2",
+                    params![context_id.to_string(), v],
+                )?;
+            }
+            Ok(versions)
+        })?;
         if !versions.is_empty() {
             tracing::info!(%context_id, ?versions, "pruned snapshots");
         }

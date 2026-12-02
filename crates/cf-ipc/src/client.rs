@@ -40,6 +40,9 @@ impl Client {
                 CallError::Unavailable(match e {
                     OpenError::NotFound => "not running".into(),
                     OpenError::Busy => "busy".into(),
+                    OpenError::AccessDenied => {
+                        "the running agent is elevated (administrator); run this command as administrator or close the elevated agent".into()
+                    }
                     OpenError::Io(e) => e.to_string(),
                 })
             })?;

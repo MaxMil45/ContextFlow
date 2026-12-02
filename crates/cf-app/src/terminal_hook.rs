@@ -52,9 +52,13 @@ if (-not $global:__cf_prompt_wrapped) {{
     )
 }
 
+fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{FEFF}').unwrap_or(s)
+}
+
 /// Whether `profile` already has the block.
 pub fn has_block(profile: &str) -> bool {
-    profile.lines().any(|l| l.trim() == BEGIN)
+    strip_bom(profile).lines().any(|l| l.trim() == BEGIN)
 }
 
 /// `profile` with the block added at the end (nothing changes if it is
@@ -80,7 +84,7 @@ pub fn add_block(profile: &str) -> (String, bool) {
 /// whether it changed. A block with no end line is left alone: it can't be
 /// said where it stops.
 pub fn remove_block(profile: &str) -> (String, bool) {
-    let lines: Vec<&str> = profile.split_inclusive('\n').collect();
+    let lines: Vec<&str> = strip_bom(profile).split_inclusive('\n').collect();
     let Some(start) = lines.iter().position(|l| l.trim() == BEGIN) else {
         return (profile.to_string(), false);
     };
@@ -109,24 +113,88 @@ pub enum Outcome {
     NotThere,
 }
 
-fn read(path: &Path) -> std::io::Result<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Utf8,
+    Utf8Bom,
+    Utf16LeBom,
+    Utf16BeBom,
+}
+
+fn decode_profile(bytes: &[u8]) -> (String, Encoding) {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return (String::from_utf16_lossy(&units), Encoding::Utf16LeBom);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return (String::from_utf16_lossy(&units), Encoding::Utf16BeBom);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return (
+            String::from_utf8_lossy(rest).into_owned(),
+            Encoding::Utf8Bom,
+        );
+    }
+    (String::from_utf8_lossy(bytes).into_owned(), Encoding::Utf8)
+}
+
+fn encode_profile(text: &str, enc: Encoding) -> Vec<u8> {
+    let text = strip_bom(text);
+    match enc {
+        Encoding::Utf8 => text.as_bytes().to_vec(),
+        Encoding::Utf8Bom => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        Encoding::Utf16LeBom => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out
+        }
+        Encoding::Utf16BeBom => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+            out
+        }
+    }
+}
+
+fn read(path: &Path) -> std::io::Result<(String, Encoding)> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(bytes) => Ok(decode_profile(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), Encoding::Utf8)),
         Err(e) => Err(e),
     }
 }
 
 /// Add the hook to the profile file at `path` (created if missing).
+/// Preserves the existing file's encoding and BOM (PowerShell 5.1 writes
+/// UTF-16 LE or UTF-8 with BOM and reads BOM-less files as ANSI).
 pub fn install_into(path: &Path) -> std::io::Result<Outcome> {
-    let (text, changed) = add_block(&read(path)?);
+    let (existing, enc) = read(path)?;
+    let (text, changed) = add_block(&existing);
     if !changed {
         return Ok(Outcome::AlreadyThere);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, text)?;
+    std::fs::write(path, encode_profile(&text, enc))?;
     Ok(Outcome::Added)
 }
 
@@ -136,21 +204,22 @@ pub fn uninstall_from(path: &Path) -> std::io::Result<Outcome> {
     if !path.exists() {
         return Ok(Outcome::NotThere);
     }
-    let (text, changed) = remove_block(&read(path)?);
+    let (existing, enc) = read(path)?;
+    let (text, changed) = remove_block(&existing);
     if !changed {
         return Ok(Outcome::NotThere);
     }
     if text.trim().is_empty() {
         std::fs::remove_file(path)?;
     } else {
-        std::fs::write(path, text)?;
+        std::fs::write(path, encode_profile(&text, enc))?;
     }
     Ok(Outcome::Removed)
 }
 
 /// Whether the profile file at `path` has the hook.
 pub fn is_installed(path: &Path) -> bool {
-    read(path).is_ok_and(|t| has_block(&t))
+    read(path).is_ok_and(|(t, _)| has_block(&t))
 }
 
 /// The all-hosts profile files of the PowerShells installed here (Windows
@@ -303,5 +372,42 @@ mod tests {
         // The folder is written as the shell reports it; compare the real folders.
         let real = |p: &str| std::fs::canonicalize(p.trim()).unwrap();
         assert_eq!(real(parts[2]), real(&target.to_string_lossy()), "{said}");
+    }
+
+    #[test]
+    fn utf16_le_and_utf8_bom_profiles_round_trip_without_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let utf16_path = dir.path().join("utf16.ps1");
+        let orig = "function prompt { 'café> ' }\r\n";
+        let mut utf16_bytes = vec![0xFF, 0xFE];
+        for u in orig.encode_utf16() {
+            utf16_bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16_path, &utf16_bytes).unwrap();
+
+        assert_eq!(install_into(&utf16_path).unwrap(), Outcome::Added);
+        assert_eq!(install_into(&utf16_path).unwrap(), Outcome::AlreadyThere);
+        let after_install = std::fs::read(&utf16_path).unwrap();
+        assert!(
+            after_install.starts_with(&[0xFF, 0xFE]),
+            "must preserve UTF-16 LE BOM"
+        );
+        assert!(is_installed(&utf16_path));
+
+        assert_eq!(uninstall_from(&utf16_path).unwrap(), Outcome::Removed);
+        assert_eq!(std::fs::read(&utf16_path).unwrap(), utf16_bytes);
+
+        let utf8_bom_path = dir.path().join("utf8bom.ps1");
+        let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+        bom_bytes.extend_from_slice(orig.as_bytes());
+        std::fs::write(&utf8_bom_path, &bom_bytes).unwrap();
+
+        assert_eq!(install_into(&utf8_bom_path).unwrap(), Outcome::Added);
+        assert_eq!(install_into(&utf8_bom_path).unwrap(), Outcome::AlreadyThere);
+        assert!(std::fs::read(&utf8_bom_path)
+            .unwrap()
+            .starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(uninstall_from(&utf8_bom_path).unwrap(), Outcome::Removed);
+        assert_eq!(std::fs::read(&utf8_bom_path).unwrap(), bom_bytes);
     }
 }

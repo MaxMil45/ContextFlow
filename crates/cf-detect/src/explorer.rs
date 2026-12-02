@@ -51,19 +51,30 @@ pub struct OpenFolder {
     pub handle: isize,
 }
 
+/// Longest time to wait for Windows Shell COM to list Explorer windows before
+/// giving up so a frozen `explorer.exe` cannot hang capture indefinitely.
+#[cfg(windows)]
+const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The folders open in Explorer right now, from Windows' Shell. Empty when the
-/// Shell can't be asked (it is never an error to have none).
+/// Shell can't be asked or doesn't respond in time (it is never an error to
+/// have none).
 pub fn open_folders() -> Vec<OpenFolder> {
     // COM state belongs to a thread. A short-lived thread of our own means the
-    // caller's thread (the app's UI thread, say) is never touched.
+    // caller's thread (the app's UI thread, say) is never touched, and a
+    // bounded wait ensures a hung explorer.exe cannot wedge capture.
     #[cfg(windows)]
     {
-        std::thread::Builder::new()
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
             .name("explorer-folders".into())
-            .spawn(shell::open_folders)
-            .ok()
-            .and_then(|t| t.join().ok())
-            .unwrap_or_default()
+            .spawn(move || {
+                let _ = tx.send(shell::open_folders());
+            });
+        if spawned.is_err() {
+            return Vec::new();
+        }
+        rx.recv_timeout(SHELL_TIMEOUT).unwrap_or_default()
     }
     #[cfg(not(windows))]
     {

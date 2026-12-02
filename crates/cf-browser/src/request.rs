@@ -154,6 +154,9 @@ pub fn write_request(
     Ok(Some(request))
 }
 
+/// Tolerance for minor backward system clock adjustments (e.g. NTP).
+const CLOCK_SKEW_MS: i64 = 5_000;
+
 /// The requests in `dir` not passed on yet (by this host: `sent` remembers),
 /// oldest first. Expired, oversized or invalid files are deleted.
 pub fn pending_requests(
@@ -166,31 +169,43 @@ pub fn pending_requests(
     };
     let ttl = REQUEST_TTL.as_millis() as i64;
     let mut out = Vec::new();
+    let mut on_disk = HashSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.starts_with(PREFIX) && name.ends_with(".json")) {
+        let Some(stem) = name
+            .strip_prefix(PREFIX)
+            .and_then(|s| s.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            // Transient I/O error (e.g. antivirus scan or concurrent rename):
+            // leave the file alone and retry on the next poll.
+            continue;
+        };
+        if meta.len() > MAX_REQUEST_BYTES {
+            let _ = std::fs::remove_file(&path);
             continue;
         }
-        let too_big = entry
-            .metadata()
-            .map_or(true, |m| m.len() > MAX_REQUEST_BYTES);
-        let request: Option<PinRequest> = (!too_big)
-            .then(|| std::fs::read(&path).ok())
-            .flatten()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        let Some(mut request) = request else {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(_) => continue, // transient read/lock error: keep the file
+        };
+        let Ok(mut request) = serde_json::from_slice::<PinRequest>(&bytes) else {
             let _ = std::fs::remove_file(&path);
             continue;
         };
-        let age = now.timestamp_millis() - request.created_at;
+        let age = now.timestamp_millis().saturating_sub(request.created_at);
         let valid = is_valid_id(&request.id)
             && crate::is_browser(&request.browser)
-            && (0..=ttl).contains(&age);
+            && (-CLOCK_SKEW_MS..=ttl).contains(&age);
         if !valid {
             let _ = std::fs::remove_file(&path);
             continue;
         }
+        on_disk.insert(request.id.clone());
+        on_disk.insert(stem.to_string());
         if !sent.insert(request.id.clone()) {
             continue;
         }
@@ -200,6 +215,9 @@ pub fn pending_requests(
             out.push(request);
         }
     }
+    // Keep `sent` bounded to request IDs that still exist on disk so a
+    // long-running browser session does not grow memory without bound.
+    sent.retain(|id| on_disk.contains(id));
     out.sort_by_key(|r| r.created_at);
     out
 }

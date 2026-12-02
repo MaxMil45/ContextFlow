@@ -172,5 +172,22 @@ vm.runInContext(src, ctx);
   assert.deepStrictEqual(updates, [[41, true]]);
   assert.deepStrictEqual(grouped, [[[42], null]]);
 
+  // Overlapping applyPins calls are serialized and never create duplicate groups.
+  tabs.length = 0;
+  tabs.push(
+    { id: 51, windowId: 1, url: "https://race1.example/", pinned: false, groupId: -1 },
+    { id: 52, windowId: 1, url: "https://race2.example/", pinned: false, groupId: -1 },
+  );
+  grouped.length = 0;
+  portListener({
+    type: "pin",
+    id: "g-race",
+    browser: "chrome",
+    urls: [],
+    groups: [{ title: "Race", color: "purple", urls: ["https://race1.example/", "https://race2.example/"] }],
+  });
+  await Promise.all([vm.runInContext("applyPins()", ctx), vm.runInContext("applyPins()", ctx)]);
+  assert.deepStrictEqual(grouped, [[[51], null], [[52], 102]], JSON.stringify(grouped));
+
   console.log("extension pinning and groups: all checks passed");
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -1,12 +1,17 @@
 //! Process-wide state shared by every command.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use cf_app::session::{self, Paths};
 use cf_config::Config;
+
+const IMPORT_TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_IMPORT_TOKENS: usize = 16;
 
 /// Commands open their own database connection each time: SQLite in WAL mode
 /// allows readers alongside one writer, so a long restore never blocks the
@@ -18,6 +23,11 @@ pub struct AppState {
     pub restore_cancel: Mutex<Option<Arc<AtomicBool>>>,
     /// Which global shortcuts are working (Settings shows the ones that aren't).
     pub hotkeys: Mutex<crate::hotkey::HotkeyStatus>,
+    /// Server-side map from opaque token -> native-dialog-picked import file
+    /// path, so passphrase retries never accept an arbitrary path from the UI.
+    pending_imports: Mutex<HashMap<String, (PathBuf, Instant)>>,
+    /// Stop handle for the named-pipe server, signalled on app exit.
+    pub pipe_stop: Mutex<Option<cf_ipc::StopHandle>>,
     /// Keeps the log file writer alive for the life of the process.
     _log_guard: Option<cf_app::logging::WorkerGuard>,
 }
@@ -40,8 +50,53 @@ impl AppState {
             config: RwLock::new(config),
             restore_cancel: Mutex::new(None),
             hotkeys: Mutex::new(Default::default()),
+            pending_imports: Mutex::new(HashMap::new()),
+            pipe_stop: Mutex::new(None),
             _log_guard: log_guard,
         })
+    }
+
+    /// Store a native-dialog-picked path behind an opaque short-lived token.
+    pub fn store_import_token(&self, path: PathBuf) -> String {
+        let mut map = self
+            .pending_imports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        map.retain(|_, (_, at)| now.duration_since(*at) < IMPORT_TOKEN_TTL);
+        if map.len() >= MAX_IMPORT_TOKENS {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        let token = cf_core::ContextId::new().to_string();
+        map.insert(token.clone(), (path, now));
+        token
+    }
+
+    /// Look up a previously picked import file by token without consuming it
+    /// yet (so a wrong passphrase can retry until success or expiry).
+    pub fn peek_import_token(&self, token: &str) -> Option<PathBuf> {
+        let mut map = self
+            .pending_imports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        map.retain(|_, (_, at)| now.duration_since(*at) < IMPORT_TOKEN_TTL);
+        map.get(token).map(|(p, _)| p.clone())
+    }
+
+    /// Remove a pending import token after a successful import.
+    pub fn remove_import_token(&self, token: &str) {
+        let mut map = self
+            .pending_imports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        map.remove(token);
     }
 
     /// A copy of the current settings. Settings can change while the app runs
@@ -51,10 +106,12 @@ impl AppState {
     }
 
     /// Write `config` to `config.toml` and use it from now on. The file is
-    /// written to a temporary name first, so a failure never leaves a
-    /// half-written config.
+    /// written to a temporary name first under the config write lock, so
+    /// concurrent saves never collide and a failure never leaves a half-written
+    /// config.
     pub fn save_config(&self, config: Config) -> Result<()> {
         config.validate()?;
+        let mut guard = self.config.write().expect("config lock poisoned");
         let path = &self.paths.config;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
@@ -63,10 +120,13 @@ impl AppState {
             "# Written by the ContextFlow app's Settings. Comments are not kept.\n{}",
             config.to_toml()
         );
-        let tmp = path.with_extension("toml.partial");
+        let tmp = path.with_extension(format!("toml.{}.partial", cf_core::ContextId::new()));
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-        *self.config.write().expect("config lock poisoned") = config;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("writing {}", path.display()));
+        }
+        *guard = config;
         Ok(())
     }
 }

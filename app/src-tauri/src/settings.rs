@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt as _;
 
@@ -384,14 +384,24 @@ pub async fn export_workspaces(
 pub async fn import_workspaces(
     app: AppHandle,
     state: State<'_, AppState>,
-    path: Option<String>,
+    token: Option<String>,
     passphrase: Option<String>,
 ) -> CmdResult<Option<ImportOutcome>> {
     let db_path = state.paths.db.clone();
     blocking(move || {
-        // A second try (with the passphrase) names the file it already picked.
-        let file = match path {
-            Some(p) => PathBuf::from(p),
+        // A second try (with the passphrase) passes back the opaque token issued
+        // after the native file picker ran; the UI can never supply a raw path.
+        let state = app.state::<AppState>();
+        let (file, active_token) = match token {
+            Some(tok) => {
+                let Some(path) = state.peek_import_token(&tok) else {
+                    return Err(CommandError::new(
+                        ErrorCode::Conflict,
+                        "That import session expired; choose the file again.",
+                    ));
+                };
+                (path, Some(tok))
+            }
             None => {
                 let Some(file) = app
                     .dialog()
@@ -402,26 +412,34 @@ pub async fn import_workspaces(
                 else {
                     return Ok(None);
                 };
-                picked(file)?
+                (picked(file)?, None)
             }
         };
         let mut db = open(&db_path)?;
         match maintenance::import_file(&mut db, &file, None, passphrase.as_deref()) {
-            Err(e) if e.is::<cf_app::seal::PassphraseRequired>() => Ok(Some(ImportOutcome {
-                imported: Vec::new(),
-                needs_passphrase: Some(file.display().to_string()),
-            })),
+            Err(e) if e.is::<cf_app::seal::PassphraseRequired>() => {
+                let tok = active_token.unwrap_or_else(|| state.store_import_token(file));
+                Ok(Some(ImportOutcome {
+                    imported: Vec::new(),
+                    needs_passphrase: Some(tok),
+                }))
+            }
             Err(e) => Err(e.into()),
-            Ok(imported) => Ok(Some(ImportOutcome {
-                imported: imported
-                    .into_iter()
-                    .map(|w| ImportedWorkspace {
-                        name: w.name,
-                        snapshots: w.snapshots as u32,
-                    })
-                    .collect(),
-                needs_passphrase: None,
-            })),
+            Ok(imported) => {
+                if let Some(tok) = active_token {
+                    state.remove_import_token(&tok);
+                }
+                Ok(Some(ImportOutcome {
+                    imported: imported
+                        .into_iter()
+                        .map(|w| ImportedWorkspace {
+                            name: w.name,
+                            snapshots: w.snapshots as u32,
+                        })
+                        .collect(),
+                    needs_passphrase: None,
+                }))
+            }
         }
     })
     .await

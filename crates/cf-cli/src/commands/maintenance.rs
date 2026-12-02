@@ -11,7 +11,7 @@ use cf_config::Config;
 use cf_core::Context;
 use cf_storage::Database;
 
-use super::util::{fmt_versions, policy_from, require_yes};
+use super::util::{fmt_versions, policy_from, require_yes, short_hash};
 
 pub(crate) fn delete_snapshot(
     db: &Database,
@@ -169,8 +169,8 @@ pub(crate) fn verify(db: &Database, workspace: Option<&str>, version: Option<u32
                 println!(
                     "{} v{v}: CORRUPT (stored {}, computed {}, payload readable: {})",
                     ctx.name,
-                    &r.stored_hash[..12.min(r.stored_hash.len())],
-                    &r.computed_hash[..12],
+                    short_hash(&r.stored_hash, 12),
+                    short_hash(&r.computed_hash, 12),
                     r.payload_parses
                 );
             }

@@ -10,7 +10,12 @@
 ; can't read a 64-bit program's path through Get-Process (it comes back empty).
 ; WMI (Get-CimInstance) reports the path either way, so match on that.
 !macro CF_STOP_BROWSER_HOST
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'contextflow-browser-host.exe' -and $$_.ExecutablePath -like '$INSTDIR\*' } | Invoke-CimMethod -MethodName Terminate | Out-Null; Start-Sleep -Milliseconds 500"`
+  ; Pass $INSTDIR via an environment variable so usernames containing apostrophes
+  ; or wildcard characters (e.g. O'Connor, [1]) can never break or inject into
+  ; the PowerShell command, and require a trailing backslash so sibling folders
+  ; like `ContextFlow2` never match.
+  System::Call 'Kernel32::SetEnvironmentVariable(t "CF_INSTDIR", t "$INSTDIR")'
+  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'contextflow-browser-host.exe' -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [System.StringComparison]::OrdinalIgnoreCase) } | Invoke-CimMethod -MethodName Terminate | Out-Null; Start-Sleep -Milliseconds 500"`
   Pop $0
 !macroend
 

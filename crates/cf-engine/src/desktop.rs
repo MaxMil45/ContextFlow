@@ -88,17 +88,35 @@ impl<'a> Timed<'a> {
     }
 
     /// Put the windows that were placed back in their saved stacking order,
-    /// bottom to top, and give the top one the focus. Minimized windows are
-    /// left alone: raising one would bring it back up.
+    /// bottom to top, and give the top live one the focus. Minimized windows
+    /// are left alone: raising one would bring it back up.
     pub(crate) fn restore_stack(&self) {
         let mut stack = self.stack.borrow().clone();
-        // Highest number = lowest in the stack = raised first.
-        stack.sort_by_key(|&(rank, _)| std::cmp::Reverse(rank));
-        stack.dedup_by_key(|&mut (_, hwnd)| hwnd);
+        // Lowest rank = topmost in the saved stack. Keep each handle at its
+        // highest-priority rank (handling non-adjacent duplicates from early
+        // placement + settle/recheck), then raise bottom to top.
+        stack.sort_by_key(|&(rank, _)| rank);
+        let mut seen = std::collections::HashSet::with_capacity(stack.len());
+        stack.retain(|&(_, hwnd)| seen.insert(hwnd));
+        stack.reverse();
         for &(_, hwnd) in &stack {
             self.raise(hwnd);
         }
-        if let Some(&(_, top)) = stack.last() {
+        let live: Option<std::collections::HashSet<isize>> = self
+            .inner
+            .windows()
+            .ok()
+            .map(|ws| ws.into_iter().map(|w| w.hwnd).collect());
+        let top = match live {
+            Some(ref alive) => stack
+                .iter()
+                .rev()
+                .map(|&(_, h)| h)
+                .find(|h| alive.contains(h))
+                .or_else(|| stack.last().map(|&(_, h)| h)),
+            None => stack.last().map(|&(_, h)| h),
+        };
+        if let Some(top) = top {
             self.focus(top);
         }
     }
@@ -191,7 +209,14 @@ impl Desktop for Timed<'_> {
         if saved.display_state == DisplayState::Minimized {
             return;
         }
-        if let Some(rank) = self.stack_order.iter().position(|w| std::ptr::eq(w, saved)) {
+        // Prefer exact pointer match (distinguishes identical windows), falling
+        // back to value match for cloned `WindowState`s inside `Recheck`s.
+        let rank = self
+            .stack_order
+            .iter()
+            .position(|w| std::ptr::eq(w, saved))
+            .or_else(|| self.stack_order.iter().position(|w| w == saved));
+        if let Some(rank) = rank {
             self.stack.borrow_mut().push((rank, hwnd));
         }
     }

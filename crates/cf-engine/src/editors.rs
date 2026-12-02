@@ -153,6 +153,9 @@ pub(crate) fn restore_windows(
             .find(|&i| !used_saved[i] && saved[i].title == window.window_title)
             .inspect(|&i| used_saved[i] = true);
 
+        if budget.cancelled() {
+            break;
+        }
         if budget.expired() {
             out.failures
                 .push("not opened: the restore ran out of time".into());
@@ -185,6 +188,7 @@ pub(crate) fn restore_windows(
             &app.application_id,
             &mut known,
             wait,
+            budget,
             geometry.map(|i| (i, saved[i])),
             monitors,
             opts.settle,

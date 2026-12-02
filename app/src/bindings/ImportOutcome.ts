@@ -3,6 +3,6 @@ import type { ImportedWorkspace } from "./ImportedWorkspace";
 
 export type ImportOutcome = { imported: Array<ImportedWorkspace>, 
 /**
- * Set when the file is passphrase-protected: ask, then import it again with this path.
+ * Set when the file is passphrase-protected: ask, then import it again with this token.
  */
 needsPassphrase: string | null, };

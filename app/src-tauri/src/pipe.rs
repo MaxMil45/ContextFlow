@@ -5,13 +5,36 @@
 //! A switch handed over this way shows the same on-screen card as one started
 //! from the switcher: what is coming back as it happens, then the result.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cf_app::session::Paths;
 use cf_ipc::{RequestBody, ResponseBody, RestoreSummary};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
+
+use crate::state::AppState;
+
+/// Stop serving the named pipe if it is running. Non-blocking / bounded so app
+/// exit can never hang.
+pub fn stop(app: &AppHandle) {
+    let handle = app
+        .state::<AppState>()
+        .pipe_stop
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(h) = handle {
+        std::thread::spawn(move || h.stop());
+    }
+}
+
+struct RestoreCounterGuard(Arc<AtomicUsize>);
+impl Drop for RestoreCounterGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Start serving in the background. Not when the app runs on a custom
 /// database or config (`CONTEXTFLOW_DB` / `CONTEXTFLOW_CONFIG`): clients only
@@ -30,22 +53,28 @@ pub fn serve(app: &AppHandle, paths: &Paths) {
             // Fails if the pipe already exists: an old `contextflow-agent` is
             // still running. The icon and CLI then keep using that one.
             let server = cf_ipc::Server::bind(&name)?;
+            if let Ok(mut slot) = app.state::<AppState>().pipe_stop.lock() {
+                *slot = Some(server.stop_handle());
+            }
             let db = cf_storage::Database::open(&db_path)?;
             tracing::info!("serving the desktop icon and the CLI over the pipe");
-            // Only a switch shows the card; a `leave` from the CLI doesn't.
-            let switching = Arc::new(AtomicBool::new(false));
-            let (card_app, card_on) = (app.clone(), switching.clone());
+            // Only a switch shows the card; a `leave` or `hello` never clears
+            // an active restore's card.
+            let active_restores = Arc::new(AtomicUsize::new(0));
+            let (card_app, card_on) = (app.clone(), active_restores.clone());
             let service = cf_app::service::Service::new(config, db).with_progress(move |m| {
-                if card_on.load(Ordering::SeqCst) {
+                if card_on.load(Ordering::SeqCst) > 0 {
                     crate::overlay::show(&card_app, "saving", "Switching…", m);
                 }
             });
             server.run(move |request: RequestBody| {
                 let restore = matches!(request, RequestBody::Restore(_));
-                switching.store(restore, Ordering::SeqCst);
+                let _guard = restore.then(|| {
+                    active_restores.fetch_add(1, Ordering::SeqCst);
+                    RestoreCounterGuard(active_restores.clone())
+                });
                 let began = Instant::now();
                 let reply = service.handle(request);
-                switching.store(false, Ordering::SeqCst);
                 if restore {
                     show_result(&app, &reply, began.elapsed());
                 }

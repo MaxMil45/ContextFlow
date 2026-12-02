@@ -229,7 +229,7 @@ function Shell() {
           onPalette={() => setPalette(true)}
         />
         {view === "settings" ? (
-          <SettingsView info={info.data} />
+          <SettingsView info={info.data} onWorkspacesChanged={() => workspaces.reload()} />
         ) : view === "timeline" ? (
           <TimelineView onGoTo={(id) => open(id)} />
         ) : workspaces.error ? (

@@ -168,7 +168,7 @@ describe("Removing an app from a workspace", () => {
     await user.click(within(dialog).getByRole("checkbox", { name: "Mail" }));
     await user.click(within(dialog).getByRole("checkbox", { name: "Calendar" }));
     await user.click(within(dialog).getByText("2 folders"));
-    await user.click(within(dialog).getByRole("checkbox", { name: "C:\work\docs" }));
+    await user.click(within(dialog).getByRole("checkbox", { name: "C:\\work\\docs" }));
     await user.click(within(dialog).getByRole("button", { name: "Save without 3" }));
 
     await screen.findByText(/Saved version 5 of “Spider”/);
@@ -182,5 +182,16 @@ describe("Removing an app from a workspace", () => {
   it("puts a remove button on every app row", async () => {
     await open("Chess");
     expect(await screen.findAllByRole("button", { name: /^Remove .* from this workspace$/ })).toHaveLength(5);
+  });
+});
+
+describe("Safety and modal polish", () => {
+  it("does not auto-focus the destructive button in a delete confirmation", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: /History/ }));
+    await user.click(await screen.findByRole("button", { name: /Delete older/ }));
+    const dialog = await screen.findByRole("dialog");
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
   });
 });

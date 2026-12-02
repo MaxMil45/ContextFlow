@@ -24,9 +24,16 @@ pub enum GitError {
     Timeout { args: String, timeout: Duration },
 }
 
+/// Maximum bytes retained from a single git command's stdout or stderr so a
+/// huge repository with millions of untracked files cannot exhaust memory.
+const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
 fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitError> {
     let mut cmd = Command::new("git");
-    cmd.arg("--no-optional-locks")
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("--no-optional-locks")
+        .arg("-c")
+        .arg("core.fsmonitor=false")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -41,14 +48,30 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitEr
     }
     let mut child = cmd.spawn().map_err(GitError::Spawn)?;
 
-    // Drain both pipes on threads so a chatty git cannot block on a full pipe.
+    // Drain both pipes simultaneously so a chatty git never blocks on a full
+    // pipe, while capping retained bytes so huge repos cannot OOM the process.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
+            let mut truncated = false;
             if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match p.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let room = MAX_OUTPUT_BYTES.saturating_sub(buf.len());
+                            if room > 0 {
+                                buf.extend_from_slice(&chunk[..n.min(room)]);
+                            }
+                            if n > room {
+                                truncated = true;
+                            }
+                        }
+                    }
+                }
             }
-            buf
+            (buf, truncated)
         })
     };
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
@@ -69,13 +92,23 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitEr
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    let (mut stdout, stdout_truncated) = out.join().unwrap_or_default();
+    let (stderr, _) = err.join().unwrap_or_default();
     if !status.success() {
         return Err(GitError::Command {
             args: args.join(" "),
             stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
         });
+    }
+    if stdout_truncated {
+        if let Some(last_nl) = stdout.iter().rposition(|&b| b == b'\n') {
+            stdout.truncate(last_nl + 1);
+        }
+        tracing::warn!(
+            args = %args.join(" "),
+            limit = MAX_OUTPUT_BYTES,
+            "git output exceeded cap and was truncated at the last complete line"
+        );
     }
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
@@ -85,11 +118,19 @@ pub fn inspect(path: &Path) -> Result<GitState, GitError> {
     inspect_with_timeout(path, DEFAULT_TIMEOUT)
 }
 
-/// Inspect the repository containing `path`; each git command is stopped if it
+/// Inspect the repository containing `path`; the inspection is stopped if it
 /// runs longer than `timeout`.
 pub fn inspect_with_timeout(path: &Path, timeout: Duration) -> Result<GitState, GitError> {
+    let deadline = Instant::now() + timeout;
     let toplevel = run_git(path, &["rev-parse", "--show-toplevel"], timeout)?;
-    let status = run_git(path, &["status", "--porcelain=v2", "--branch"], timeout)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(GitError::Timeout {
+            args: "status --porcelain=v2 --branch".into(),
+            timeout,
+        });
+    }
+    let status = run_git(path, &["status", "--porcelain=v2", "--branch"], remaining)?;
     let mut state = parse_status_v2(&status);
     state.repository_path = native_path(toplevel.trim());
     tracing::debug!(

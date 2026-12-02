@@ -174,6 +174,9 @@ pub struct RestoreSummary {
     /// Cleanups that ran first.
     #[serde(default)]
     pub cleanups: Vec<Cleanup>,
+    /// Start/stop commands that ran during the switch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandOutcome>,
     /// The note saved with the snapshot.
     #[serde(default)]
     pub note: Option<String>,
@@ -181,6 +184,16 @@ pub struct RestoreSummary {
     /// shown live instead).
     #[serde(default)]
     pub log: Vec<String>,
+}
+
+/// Outcome of one workspace start or stop command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandOutcome {
+    pub phase: String,
+    pub workspace: String,
+    pub command: String,
+    pub ok: bool,
+    pub message: String,
 }
 
 /// One application's restore.
@@ -254,6 +267,9 @@ pub struct LeaveSummary {
     /// `None` when it has no "when leaving" rules.
     #[serde(default)]
     pub cleanup: Option<Cleanup>,
+    /// Stop commands that ran when leaving.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandOutcome>,
     #[serde(default)]
     pub log: Vec<String>,
 }
@@ -498,6 +514,13 @@ mod tests {
                     }],
                 }],
                 note: Some("n".into()),
+                commands: vec![CommandOutcome {
+                    phase: "start".into(),
+                    workspace: "A".into(),
+                    command: "npm run dev".into(),
+                    ok: true,
+                    message: "started".into(),
+                }],
                 log: vec!["saving".into()],
             }),
             ResponseBody::Left(LeaveSummary::default()),

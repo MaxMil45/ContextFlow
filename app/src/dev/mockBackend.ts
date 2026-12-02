@@ -77,8 +77,8 @@ const sampleTabs = ["Docs", "Issue tracker", "Pull request", "Search", "Mail", "
 const sampleFolders = (a: string) =>
   a === "code"
     ? [
-        { window: 0, name: "spider", path: "C:\work\spider" },
-        { window: 1, name: "docs", path: "C:\work\docs" },
+        { window: 0, name: "spider", path: "C:\\work\\spider" },
+        { window: 1, name: "docs", path: "C:\\work\\docs" },
       ]
     : [];
 
@@ -111,7 +111,7 @@ const detail = (id: string, version?: number): SnapshotDetail => {
     ].filter((a) => !goneApps.has(a.applicationId)),
     repositories: gone.some((r) => r.kind === "repo")
       ? []
-      : [{ path: "C:\work\spider", branch: "retry-fix", staged: 1, modified: 3, untracked: 0 }],
+      : [{ path: "C:\\work\\spider", branch: "retry-fix", staged: 1, modified: 3, untracked: 0 }],
   };
 };
 

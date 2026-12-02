@@ -39,7 +39,9 @@ export function Modal({
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const el = box.current;
-    (el?.querySelector<HTMLElement>("input:not([type=checkbox]), button.primary, button.danger-fill") ??
+    // Never auto-focus destructive `.danger-fill` buttons so pressing Enter or
+    // Space immediately after opening a confirmation cannot delete data.
+    (el?.querySelector<HTMLElement>("input:not([type=checkbox]), button.primary") ??
       el?.querySelector<HTMLElement>(FOCUSABLE))?.focus();
     return () => opener?.focus?.();
   }, []);

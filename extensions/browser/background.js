@@ -22,13 +22,24 @@ const NO_GROUP = -1; // chrome.tabs.TAB_GROUP_ID_NONE
 
 let port = null;
 let debounce = null;
+let profileIdPromise = null;
+let pushing = false;
+let pushAgain = false;
 
 async function profileId() {
-  const stored = await chrome.storage.local.get("profileId");
-  if (stored.profileId) return stored.profileId;
-  const id = crypto.randomUUID();
-  await chrome.storage.local.set({ profileId: id });
-  return id;
+  if (!profileIdPromise) {
+    profileIdPromise = (async () => {
+      const stored = await chrome.storage.local.get("profileId");
+      if (stored.profileId) return stored.profileId;
+      const id = crypto.randomUUID();
+      await chrome.storage.local.set({ profileId: id });
+      return id;
+    })().catch((e) => {
+      profileIdPromise = null;
+      throw e;
+    });
+  }
+  return profileIdPromise;
 }
 
 // The title and colour of each group the tabs are in (one lookup per group).
@@ -54,10 +65,11 @@ async function collect() {
     populate: true,
     windowTypes: ["normal"],
   });
-  const groups = await groupsOf(windows);
-  return windows
-    .filter((w) => !w.incognito)
-    .map((w) => ({
+  // Filter incognito windows before querying tabGroups so private groups are
+  // never touched.
+  const visible = windows.filter((w) => !w.incognito);
+  const groups = await groupsOf(visible);
+  return visible.map((w) => ({
       focused: !!w.focused,
       state: w.state || "normal",
       // Position and size in CSS pixels; lets ContextFlow tell apart two
@@ -81,16 +93,27 @@ async function collect() {
 
 async function push() {
   if (!port) return;
+  if (pushing) {
+    pushAgain = true;
+    return;
+  }
+  pushing = true;
   try {
-    port.postMessage({
-      type: "state",
-      browser: BROWSER,
-      profile_id: await profileId(),
-      sent_at: Date.now(),
-      windows: await collect(),
-    });
+    do {
+      pushAgain = false;
+      if (!port) return;
+      port.postMessage({
+        type: "state",
+        browser: BROWSER,
+        profile_id: await profileId(),
+        sent_at: Date.now(),
+        windows: await collect(),
+      });
+    } while (pushAgain);
   } catch (e) {
     // The port closed between the check and the send; onDisconnect handles it.
+  } finally {
+    pushing = false;
   }
 }
 
@@ -100,7 +123,62 @@ async function push() {
 // Each group: { title, color, urls (still to place), windowId, groupId }.
 let pinRequests = [];
 const seenRequests = new Set();
+const MAX_SEEN_REQUESTS = 200;
 let pinTimer = null;
+// Promise-chain mutex so overlapping tab events never run applyPins() at the
+// same time and race on group creation or request.urls mutation.
+let pinChain = Promise.resolve();
+let restoredSession = false;
+
+function hasSessionStorage() {
+  return Boolean(chrome.storage && chrome.storage.session && typeof chrome.storage.session.get === "function");
+}
+
+async function loadPinSession() {
+  if (restoredSession || !hasSessionStorage()) {
+    restoredSession = true;
+    return;
+  }
+  restoredSession = true;
+  try {
+    const stored = await chrome.storage.session.get(["pinRequests", "seenRequests"]);
+    if (Array.isArray(stored.pinRequests)) {
+      const now = Date.now();
+      const existingIds = new Set(pinRequests.map((r) => r.id));
+      const restored = stored.pinRequests.filter(
+        (r) => r && r.until > now && typeof r.id === "string" && !existingIds.has(r.id),
+      );
+      if (restored.length) {
+        pinRequests = [...restored, ...pinRequests];
+      }
+    }
+    if (Array.isArray(stored.seenRequests)) {
+      for (const id of stored.seenRequests) seenRequests.add(id);
+    }
+  } catch (e) {
+    // Ignore storage errors; in-memory state still works for this wakeup.
+  }
+}
+
+async function savePinSession() {
+  if (!hasSessionStorage()) return;
+  try {
+    await chrome.storage.session.set({
+      pinRequests,
+      seenRequests: Array.from(seenRequests).slice(-MAX_SEEN_REQUESTS),
+    });
+  } catch (e) {
+    // Ignore quota/storage errors.
+  }
+}
+
+function rememberRequest(id) {
+  seenRequests.add(id);
+  while (seenRequests.size > MAX_SEEN_REQUESTS) {
+    const oldest = seenRequests.values().next().value;
+    seenRequests.delete(oldest);
+  }
+}
 
 // The same normalisation ContextFlow uses (`cf_browser::normalize_url`), so an
 // address matches however the browser spells it: no fragment, lower-case
@@ -122,7 +200,7 @@ function normalizeUrl(url) {
 function acceptPinRequest(msg) {
   if (!msg || msg.type !== "pin" || msg.browser !== BROWSER) return;
   if (typeof msg.id !== "string" || seenRequests.has(msg.id) || !Array.isArray(msg.urls)) return;
-  seenRequests.add(msg.id);
+  rememberRequest(msg.id);
   const web = (list) =>
     (Array.isArray(list) ? list : [])
       .filter((u) => typeof u === "string" && /^https?:\/\//i.test(u))
@@ -143,6 +221,7 @@ function acceptPinRequest(msg) {
   if (urls.length || groups.length) {
     pinRequests.push({ id: msg.id, urls, groups, until: Date.now() + PIN_FOR_MS });
   }
+  void savePinSession();
   schedulePins();
 }
 
@@ -185,11 +264,15 @@ async function applyGroup(group, tabs, taken) {
 // Only addresses ContextFlow has just opened are ever asked for (it reopens
 // only the tabs that were not open), so an unpinned tab with that address is
 // the one it opened.
-async function applyPins() {
+async function applyPinsOnce() {
+  await loadPinSession();
   pinRequests = pinRequests.filter(
     (r) => (r.urls.length || r.groups.some((g) => g.urls.length)) && r.until > Date.now(),
   );
-  if (!pinRequests.length) return;
+  if (!pinRequests.length) {
+    await savePinSession();
+    return;
+  }
   let windows;
   try {
     windows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
@@ -221,6 +304,12 @@ async function applyPins() {
       if (group.urls.length) await applyGroup(group, tabs, taken);
     }
   }
+  await savePinSession();
+}
+
+function applyPins() {
+  pinChain = pinChain.then(applyPinsOnce, applyPinsOnce);
+  return pinChain;
 }
 
 function schedulePins() {
@@ -283,8 +372,15 @@ chrome.tabs.onUpdated.addListener((_id, change) => {
 // host's copy fresh even when nothing changes, so it can tell "stale" from "idle".
 setInterval(push, HEARTBEAT_MS);
 
-// Reconnect if the host was missing or went away.
-chrome.alarms.create("reconnect", { periodInMinutes: 1 });
+// Reconnect if the host was missing or went away. Check first so service-worker
+// wakeups don't reset the 1-minute alarm timer.
+if (chrome.alarms && typeof chrome.alarms.get === "function") {
+  chrome.alarms.get("reconnect", (existing) => {
+    if (!existing) chrome.alarms.create("reconnect", { periodInMinutes: 1 });
+  });
+} else {
+  chrome.alarms.create("reconnect", { periodInMinutes: 1 });
+}
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);

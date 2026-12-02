@@ -140,7 +140,6 @@ impl Database {
         let name = validate::context_name(name_override.unwrap_or(&ws.name))?;
 
         let mut seen = BTreeSet::new();
-        let mut payloads: Vec<SnapshotPayload> = Vec::with_capacity(ws.snapshots.len());
         for s in &ws.snapshots {
             if s.version == 0 || !seen.insert(s.version) {
                 return Err(StorageError::Integrity(format!(
@@ -161,7 +160,6 @@ impl Database {
                 ))
             })?;
             validate::payload(&payload)?;
-            payloads.push(payload);
         }
         let last_version = ws.last_version.max(seen.last().copied().unwrap_or(0));
 

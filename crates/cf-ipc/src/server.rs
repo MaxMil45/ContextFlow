@@ -2,7 +2,6 @@
 //! answer their requests in order, one thread per connection.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
@@ -25,44 +24,72 @@ where
     }
 }
 
+#[derive(Default)]
+struct StopState {
+    stopped: bool,
+    active: usize,
+}
+
 /// Stops a running [`Server`] from another thread.
 #[derive(Clone)]
 pub struct StopHandle {
     name: String,
-    stop: Arc<AtomicBool>,
-    /// Requests being answered right now.
-    active: Arc<Mutex<usize>>,
+    state: Arc<Mutex<StopState>>,
 }
 
 impl StopHandle {
     /// Stop taking new work. The server exits once the requests it is
     /// answering have finished; until then it still answers `hello`.
     pub fn stop(&self) {
-        if !self.stop.swap(true, Ordering::SeqCst) {
+        let should_wake = {
+            let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let was = s.stopped;
+            s.stopped = true;
+            !was || s.active == 0
+        };
+        if should_wake {
             self.wake();
         }
     }
 
-    /// Wake the accept loop with a connection that sends nothing.
+    /// Wake the accept loop with a connection that sends nothing. Retries
+    /// briefly in case the accept loop is between `ConnectNamedPipe` and
+    /// creating the next instance.
     fn wake(&self) {
         #[cfg(windows)]
-        let _ = crate::pipe::open(&self.name, std::time::Duration::from_secs(1));
+        {
+            for _ in 0..10 {
+                match crate::pipe::open(&self.name, std::time::Duration::from_millis(100)) {
+                    Ok(_) => return,
+                    Err(crate::pipe::OpenError::NotFound | crate::pipe::OpenError::Busy) => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => return,
+                }
+            }
+        }
     }
 
-    fn active(&self) -> usize {
-        *self.active.lock().unwrap_or_else(|p| p.into_inner())
+    fn is_done(&self) -> bool {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.stopped && s.active == 0
     }
 
-    /// Count a request as in flight until the guard is dropped (also when the
-    /// handler panics).
+    /// Atomically check `stopped` and count a request as in flight until the
+    /// guard is dropped (also when the handler panics). Returns `None` if the
+    /// server is already stopping and `allow_when_stopping` is `false`.
     #[cfg(windows)]
-    fn begin(&self) -> InFlight<'_> {
-        *self.active.lock().unwrap_or_else(|p| p.into_inner()) += 1;
-        InFlight(self)
+    fn try_begin(&self, allow_when_stopping: bool) -> Option<InFlight<'_>> {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.stopped && !allow_when_stopping {
+            return None;
+        }
+        s.active += 1;
+        Some(InFlight(self))
     }
 
     pub fn is_stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).stopped
     }
 }
 
@@ -72,13 +99,13 @@ struct InFlight<'a>(&'a StopHandle);
 #[cfg(windows)]
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        let left = {
-            let mut n = self.0.active.lock().unwrap_or_else(|p| p.into_inner());
-            *n -= 1;
-            *n
+        let wake = {
+            let mut s = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+            s.active = s.active.saturating_sub(1);
+            s.stopped && s.active == 0
         };
         // The last request of a stopping server: let the accept loop see it.
-        if left == 0 && self.0.is_stopped() {
+        if wake {
             self.0.wake();
         }
     }
@@ -99,15 +126,15 @@ impl Server {
         let own = Identity::current()?;
         #[cfg(windows)]
         {
-            let listener = crate::pipe::Listener::bind(name, &own)?;
+            let own_elevated = crate::is_elevated()?;
+            let listener = crate::pipe::Listener::bind(name, &own, own_elevated)?;
             Ok(Self {
                 listener,
-                own_elevated: crate::is_elevated()?,
+                own_elevated,
                 own,
                 control: StopHandle {
                     name: name.to_owned(),
-                    stop: Arc::default(),
-                    active: Arc::default(),
+                    state: Arc::default(),
                 },
             })
         }
@@ -138,7 +165,7 @@ impl Server {
             let handler: Arc<dyn Handler> = Arc::new(handler);
             let own = Arc::new(own);
             loop {
-                if control.is_stopped() && control.active() == 0 {
+                if control.is_done() {
                     break;
                 }
                 let pipe = match listener.accept() {
@@ -150,7 +177,7 @@ impl Server {
                         continue;
                     }
                 };
-                if control.is_stopped() && control.active() == 0 {
+                if control.is_done() {
                     break;
                 }
                 // Connections are not joined: an idle client holding one open
@@ -207,18 +234,16 @@ fn serve_connection(
         }
         let response = match decode_request(&frame) {
             // A stopping server finishes what it has but starts nothing new.
-            Ok(req)
-                if control.is_stopped()
-                    && !matches!(req.body, RequestBody::Hello { .. } | RequestBody::Shutdown) =>
-            {
-                Response::new(
-                    req.id,
-                    ResponseBody::error(ErrorCode::ShuttingDown, "the agent is shutting down"),
-                )
-            }
             Ok(req) => {
-                let _in_flight = control.begin();
-                Response::new(req.id, handler.handle(req.body))
+                let allow_when_stopping =
+                    matches!(req.body, RequestBody::Hello { .. } | RequestBody::Shutdown);
+                match control.try_begin(allow_when_stopping) {
+                    Some(_in_flight) => Response::new(req.id, handler.handle(req.body)),
+                    None => Response::new(
+                        req.id,
+                        ResponseBody::error(ErrorCode::ShuttingDown, "the agent is shutting down"),
+                    ),
+                }
             }
             Err(reply) => *reply,
         };

@@ -8,8 +8,8 @@
 //! with no framework, which asks for the current card as soon as it loads.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{
@@ -42,6 +42,87 @@ pub struct Message {
 
 /// The card being shown, for a card window that has only just loaded.
 static CURRENT: Mutex<Option<Message>> = Mutex::new(None);
+
+struct Work {
+    app: AppHandle,
+    message: Message,
+    generation: u64,
+}
+
+fn worker() -> &'static mpsc::Sender<Work> {
+    static TX: OnceLock<mpsc::Sender<Work>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Work>();
+        std::thread::Builder::new()
+            .name("toast-overlay".into())
+            .spawn(move || run_worker(rx))
+            .expect("could not start toast worker");
+        tx
+    })
+}
+
+fn run_worker(rx: mpsc::Receiver<Work>) {
+    let mut active_window: Option<WebviewWindow> = None;
+    let mut close_at: Option<(Instant, u64)> = None;
+
+    loop {
+        let next = match close_at {
+            Some((deadline, gen)) => {
+                let wait = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
+                    Ok(w) => Some(w),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if GENERATION.load(Ordering::SeqCst) == gen {
+                            if let Ok(mut c) = CURRENT.lock() {
+                                c.take();
+                            }
+                            if let Some(w) = active_window.take() {
+                                // Closed, not hidden: a hidden web view still holds its memory.
+                                let _ = w.close();
+                            }
+                        }
+                        close_at = None;
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match rx.recv() {
+                Ok(w) => Some(w),
+                Err(_) => break,
+            },
+        };
+        let Some(work) = next else { continue };
+        // Skip messages already superseded while queued.
+        if GENERATION.load(Ordering::SeqCst) != work.generation {
+            continue;
+        }
+        let window = match crate::ui::find_or_build(&work.app, LABEL, build) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("could not show the on-screen card: {e}");
+                if work.message.kind != "saving" {
+                    crate::shell::toast(&work.app, &work.message.title, &work.message.body);
+                }
+                continue;
+            }
+        };
+        place(&work.app, &window);
+        let _ = window.show();
+        let _ = work.app.emit_to(LABEL, EVENT, work.message.clone());
+        active_window = Some(window);
+        close_at = if work.message.kind != "saving" {
+            let linger = if work.message.kind == "error" {
+                LINGER_PROBLEM
+            } else {
+                LINGER
+            };
+            Some((Instant::now() + linger, work.generation))
+        } else {
+            None
+        };
+    }
+}
 
 fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("toast.html".into()))
@@ -87,9 +168,9 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-/// Show `kind` ("saving", "saved" or "error") on screen. The window is built
-/// if needed (on its own thread, so this never blocks a shortcut handler).
-/// `saved` and `error` fade away by themselves, and then the window is closed.
+/// Show `kind` ("saving", "saved" or "error") on screen. Messages are
+/// processed in strict order by a single background worker so an older
+/// `"saving"` progress line can never overwrite a newer `"saved"` card.
 pub fn show(app: &AppHandle, kind: &'static str, title: &str, body: &str) -> bool {
     let message = Message {
         kind,
@@ -100,38 +181,11 @@ pub fn show(app: &AppHandle, kind: &'static str, title: &str, body: &str) -> boo
         *c = Some(message.clone());
     }
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let app = app.clone();
-    std::thread::spawn(move || {
-        // Progress lines arrive close together, each on its own thread: only
-        // one of them may build the card.
-        let window = match crate::ui::find_or_build(&app, LABEL, build) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("could not show the on-screen card: {e}");
-                if kind != "saving" {
-                    crate::shell::toast(&app, &message.title, &message.body);
-                }
-                return;
-            }
-        };
-        place(&app, &window);
-        let _ = window.show();
-        let _ = app.emit_to(LABEL, EVENT, message);
-        if kind != "saving" {
-            let linger = if kind == "error" {
-                LINGER_PROBLEM
-            } else {
-                LINGER
-            };
-            std::thread::sleep(linger);
-            if GENERATION.load(Ordering::SeqCst) == generation {
-                if let Ok(mut c) = CURRENT.lock() {
-                    c.take();
-                }
-                // Closed, not hidden: a hidden web view still holds its memory.
-                let _ = window.close();
-            }
-        }
-    });
-    true
+    worker()
+        .send(Work {
+            app: app.clone(),
+            message,
+            generation,
+        })
+        .is_ok()
 }

@@ -141,29 +141,37 @@ fn saved_message(report: &crate::dto::CaptureReport, workspace: &str) -> (String
     (format!("Saved “{workspace}” v{}", s.entry.version), body)
 }
 
+struct ClearOnDrop(&'static AtomicBool);
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Save the active workspace now. Runs in the background and reports with a
 /// notification; never opens a window.
 pub fn quick_capture(app: AppHandle) {
     if BUSY.swap(true, Ordering::SeqCst) {
         return; // one is already running
     }
+    let guard = ClearOnDrop(&BUSY);
     if LAST_DONE
         .lock()
         .ok()
         .and_then(|t| *t)
         .is_some_and(|t| t.elapsed() < REPEAT_GUARD)
     {
-        BUSY.store(false, Ordering::SeqCst);
         return;
     }
     // Answer the key press at once; the capture itself takes a moment.
     crate::overlay::show(&app, "saving", "Saving your workspace…", "");
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
         let outcome = run(&app);
         if let Ok(mut last) = LAST_DONE.lock() {
             *last = Some(Instant::now());
         }
-        BUSY.store(false, Ordering::SeqCst);
+        drop(_guard);
         match outcome {
             Ok((workspace, report)) => {
                 let (title, body) = saved_message(&report, &workspace);

@@ -18,8 +18,11 @@ impl Processes for WindowsProcesses {
         cf_windows::request_close(pid)
     }
 
-    fn terminate(&self, pid: u32) -> Result<(), String> {
-        cf_windows::terminate_process(pid).map_err(|e| e.to_string())
+    fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), String> {
+        let Some(started) = expected_started_at else {
+            return Err("refused to terminate without a verified process start time".into());
+        };
+        cf_windows::terminate_process_checked(pid, started).map_err(|e| e.to_string())
     }
 
     fn has_open_prompt(&self, pid: u32) -> bool {
@@ -32,16 +35,37 @@ impl Processes for WindowsProcesses {
 
     /// This program and every program that started it (the shell, a terminal,
     /// the app that launched it): closing one would end this very run.
+    /// Stops if a supposed parent started *after* its child (PID reuse).
     fn protected_pids(&self) -> HashSet<u32> {
-        let parents: HashMap<u32, u32> =
-            self.list().iter().map(|p| (p.pid, p.parent_pid)).collect();
+        let list = self.list();
+        let by_pid: HashMap<u32, (u32, Option<u64>)> = list
+            .iter()
+            .map(|p| (p.pid, (p.parent_pid, p.started_at_100ns)))
+            .collect();
         let mut out = HashSet::new();
         let mut pid = std::process::id();
+        let mut child_started = by_pid
+            .get(&pid)
+            .and_then(|&(_, s)| s)
+            .or_else(|| cf_windows::process_started_at(pid));
         while out.insert(pid) {
-            match parents.get(&pid) {
-                Some(&parent) if parent != 0 => pid = parent,
-                _ => break,
+            let Some(&(parent, _)) = by_pid.get(&pid) else {
+                break;
+            };
+            if parent == 0 {
+                break;
             }
+            let parent_started = by_pid
+                .get(&parent)
+                .and_then(|&(_, s)| s)
+                .or_else(|| cf_windows::process_started_at(parent));
+            if let (Some(c), Some(p)) = (child_started, parent_started) {
+                if p > c {
+                    break;
+                }
+            }
+            pid = parent;
+            child_started = parent_started;
         }
         out
     }
@@ -57,7 +81,7 @@ impl Processes for WindowsProcesses {
     /// One system snapshot of ids, without opening any process: about a third
     /// of the cost of a full listing (measured: 5 ms against 15 ms for 338
     /// processes), and it runs every quarter second while programs close.
-    fn pids(&self) -> HashSet<u32> {
-        cf_windows::running_pids()
+    fn pids(&self) -> Result<HashSet<u32>, String> {
+        cf_windows::running_pids().map_err(|e| e.to_string())
     }
 }

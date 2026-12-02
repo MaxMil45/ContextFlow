@@ -135,7 +135,7 @@ pub struct FileResult {
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct ImportOutcome {
     pub imported: Vec<ImportedWorkspace>,
-    /// Set when the file is passphrase-protected: ask, then import it again with this path.
+    /// Set when the file is passphrase-protected: ask, then import it again with this token.
     pub needs_passphrase: Option<String>,
 }
 

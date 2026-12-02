@@ -9,7 +9,7 @@ use cf_cli::capture;
 use cf_config::Config;
 use cf_storage::Database;
 
-use super::util::{fmt_versions, latest, normalize_app_names, policy_from};
+use super::util::{fmt_versions, latest, normalize_app_names, policy_from, short_hash};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_cmd(
@@ -103,7 +103,7 @@ pub(crate) fn capture_cmd(
     tracing::info!(
         workspace = %ctx.name,
         version = snap.version,
-        hash = %&snap.hash[..12],
+        hash = %short_hash(&snap.hash, 12),
         status = snap.capture_status.as_str(),
         "snapshot saved"
     );
@@ -112,7 +112,7 @@ pub(crate) fn capture_cmd(
         ctx.name,
         snap.version,
         snap.capture_status.as_str(),
-        &snap.hash[..12],
+        short_hash(&snap.hash, 12),
         if identical {
             " (identical to the previous version)"
         } else {

@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{Result, StorageError};
 
@@ -17,8 +17,33 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 pub fn run(conn: &mut Connection) -> Result<()> {
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let supported = MIGRATIONS.len() as i64;
+    // Fast read-only check when the schema is already current.
+    let initial: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if initial < 0 {
+        return Err(StorageError::Integrity(format!(
+            "negative database schema version: {initial}"
+        )));
+    }
+    if initial > supported {
+        return Err(StorageError::UnsupportedSchema {
+            found: initial,
+            supported,
+        });
+    }
+    if initial == supported {
+        return Ok(());
+    }
+
+    // Re-read user_version inside an IMMEDIATE transaction so concurrent
+    // openers serialize and never apply the same migration twice.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current < 0 {
+        return Err(StorageError::Integrity(format!(
+            "negative database schema version: {current}"
+        )));
+    }
     if current > supported {
         return Err(StorageError::UnsupportedSchema {
             found: current,
@@ -28,11 +53,10 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let target = index as i64 + 1;
         tracing::info!(target, "applying database migration");
-        let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", target)?;
-        tx.commit()?;
     }
+    tx.commit()?;
     Ok(())
 }
 

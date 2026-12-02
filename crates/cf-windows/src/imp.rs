@@ -16,9 +16,9 @@ use windows_sys::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, GW_OWNER,
-    WINDOWPLACEMENT,
+    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    IsZoomed, GWL_EXSTYLE, GW_OWNER, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
 };
 
 use cf_core::{DisplayState, MonitorInfo, Rect};
@@ -139,11 +139,13 @@ pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
             } else {
                 DisplayState::Normal
             };
-            let monitor_id = monitor_device_name(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
-                .map(|(name, _)| name);
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let monitor = monitor_device_name(mon);
+            let monitor_id = monitor.as_ref().map(|(name, _)| name.clone());
 
-            // For maximized/minimized windows store the *restored* rectangle, so
-            // restoring can place the window and then maximize it correctly.
+            // For maximized/minimized windows store the *restored* rectangle in
+            // screen coordinates, so restoring can place the window and then
+            // maximize/minimize it correctly even with a top or left taskbar.
             let mut rect = rect_from(&r);
             if display_state != DisplayState::Normal {
                 let mut wp: WINDOWPLACEMENT = zeroed();
@@ -151,7 +153,18 @@ pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
                 if GetWindowPlacement(hwnd, &mut wp) != 0 {
                     let normal = rect_from(&wp.rcNormalPosition);
                     if normal.width > 0 && normal.height > 0 {
-                        rect = normal;
+                        let is_tool =
+                            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0;
+                        rect = if is_tool {
+                            normal
+                        } else if let Some((_, mi)) = &monitor {
+                            crate::control::workspace_to_screen(
+                                normal,
+                                crate::control::monitor_workspace_offset(mi),
+                            )
+                        } else {
+                            normal
+                        };
                     }
                 }
             }

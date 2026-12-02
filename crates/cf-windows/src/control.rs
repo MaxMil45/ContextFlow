@@ -5,7 +5,7 @@ use std::mem::{size_of, zeroed};
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    MonitorFromRect, MonitorFromWindow, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -13,12 +13,58 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindow, IsZoomed, MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
     GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
     MB_SETFOREGROUND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOPMOST,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use cf_core::{DisplayState, Rect};
 
-/// Move/resize `hwnd` and apply its show state. `rect` is the *restored*
+/// Offset from a monitor's screen coordinates to its workspace coordinates
+/// (`SetWindowPlacement` / `GetWindowPlacement` use workspace coordinates for
+/// ordinary windows, shifted by a top or left taskbar; a bottom taskbar is 0,0).
+pub(crate) fn monitor_workspace_offset(mi: &MONITORINFO) -> (i32, i32) {
+    (
+        mi.rcWork.left.saturating_sub(mi.rcMonitor.left),
+        mi.rcWork.top.saturating_sub(mi.rcMonitor.top),
+    )
+}
+
+pub(crate) fn workspace_to_screen(rect: Rect, offset: (i32, i32)) -> Rect {
+    Rect {
+        x: rect.x.saturating_add(offset.0),
+        y: rect.y.saturating_add(offset.1),
+        ..rect
+    }
+}
+
+pub(crate) fn screen_to_workspace(rect: Rect, offset: (i32, i32)) -> Rect {
+    Rect {
+        x: rect.x.saturating_sub(offset.0),
+        y: rect.y.saturating_sub(offset.1),
+        ..rect
+    }
+}
+
+unsafe fn target_workspace_rect(hwnd: HWND, rect: Rect, screen_target: &RECT) -> RECT {
+    let is_tool = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0;
+    let placed = if is_tool {
+        rect
+    } else {
+        let mon = MonitorFromRect(screen_target, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) != 0 {
+            screen_to_workspace(rect, monitor_workspace_offset(&mi))
+        } else {
+            rect
+        }
+    };
+    RECT {
+        left: placed.x,
+        top: placed.y,
+        right: placed.x.saturating_add(placed.width),
+        bottom: placed.y.saturating_add(placed.height),
+    }
+}
 /// rectangle (the one the window returns to when un-maximized).
 ///
 /// A window that is already maximized or minimized can't be moved to another
@@ -37,12 +83,13 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
                 "the window no longer exists",
             ));
         }
-        let target = RECT {
+        let screen_target = RECT {
             left: rect.x,
             top: rect.y,
-            right: rect.x + rect.width,
-            bottom: rect.y + rect.height,
+            right: rect.x.saturating_add(rect.width),
+            bottom: rect.y.saturating_add(rect.height),
         };
+        let target = target_workspace_rect(hwnd, rect, &screen_target);
         let final_cmd = match state {
             DisplayState::Normal => SW_SHOWNORMAL,
             DisplayState::Maximized => SW_SHOWMAXIMIZED,
@@ -51,7 +98,7 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
 
         let not_normal = IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0;
         let other_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
-            != MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
+            != MonitorFromRect(&screen_target, MONITOR_DEFAULTTONEAREST);
         if not_normal && (other_monitor || state == DisplayState::Normal) {
             // Restore it onto the target monitor first; twice, because crossing
             // to a monitor with another DPI makes the window rescale itself.

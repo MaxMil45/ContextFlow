@@ -61,6 +61,11 @@ struct Details {
     path: Option<String>,
     ram_bytes: u64,
     cpu_time_100ns: u64,
+    started_at_100ns: Option<u64>,
+}
+
+fn filetime_u64(f: FILETIME) -> u64 {
+    (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
 }
 
 unsafe fn details(pid: u32) -> Details {
@@ -71,6 +76,7 @@ unsafe fn details(pid: u32) -> Details {
             path: None,
             ram_bytes: 0,
             cpu_time_100ns: 0,
+            started_at_100ns: None,
         };
     }
     let mut buf = vec![0u16; 32_768];
@@ -89,18 +95,39 @@ unsafe fn details(pid: u32) -> Details {
 
     let (mut created, mut exited, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) =
         (zeroed(), zeroed(), zeroed(), zeroed());
-    let cpu_time_100ns =
+    let (cpu_time_100ns, started_at_100ns) =
         if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
-            let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
-            t(kernel) + t(user)
+            (
+                filetime_u64(kernel).saturating_add(filetime_u64(user)),
+                Some(filetime_u64(created)),
+            )
         } else {
-            0
+            (0, None)
         };
     CloseHandle(handle);
     Details {
         path,
         ram_bytes,
         cpu_time_100ns,
+        started_at_100ns,
+    }
+}
+
+pub fn process_started_at(pid: u32) -> Option<u64> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let (mut created, mut exited, mut kernel, mut user): (
+            FILETIME,
+            FILETIME,
+            FILETIME,
+            FILETIME,
+        ) = (zeroed(), zeroed(), zeroed(), zeroed());
+        let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(handle);
+        ok.then(|| filetime_u64(created))
     }
 }
 
@@ -122,6 +149,7 @@ pub fn list_processes() -> std::io::Result<Vec<ProcessInfo>> {
                 session_id,
                 ram_bytes: d.ram_bytes,
                 cpu_time_100ns: d.cpu_time_100ns,
+                started_at_100ns: d.started_at_100ns,
             }
         })
         .collect())
@@ -130,10 +158,8 @@ pub fn list_processes() -> std::io::Result<Vec<ProcessInfo>> {
 /// The ids of every running process, and nothing else: one system snapshot,
 /// without opening any process. Much cheaper than [`list_processes`], which
 /// opens each one for its path, memory and CPU time.
-pub fn running_pids() -> std::collections::HashSet<u32> {
-    snapshot()
-        .map(|list| list.into_iter().map(|e| e.pid).collect())
-        .unwrap_or_default()
+pub fn running_pids() -> std::io::Result<std::collections::HashSet<u32>> {
+    Ok(snapshot()?.into_iter().map(|e| e.pid).collect())
 }
 
 /// The session this program runs in; only processes in it are ever touched.
@@ -222,6 +248,50 @@ pub fn terminate_process(pid: u32) -> std::io::Result<()> {
         let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if handle.is_null() {
             return Err(std::io::Error::last_os_error());
+        }
+        let ok = TerminateProcess(handle, 1);
+        let err = std::io::Error::last_os_error();
+        CloseHandle(handle);
+        if ok == 0 {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+/// End `pid` only if its creation time still matches `expected_started_at`.
+/// Opening one handle with both `PROCESS_QUERY_LIMITED_INFORMATION` and
+/// `PROCESS_TERMINATE` eliminates the PID-reuse race between check and kill.
+pub fn terminate_process_checked(pid: u32, expected_started_at: u64) -> std::io::Result<()> {
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            let err = std::io::Error::last_os_error();
+            // ERROR_INVALID_PARAMETER (87) means the process already exited.
+            if err.raw_os_error() == Some(87) {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        let (mut created, mut exited, mut kernel, mut user): (
+            FILETIME,
+            FILETIME,
+            FILETIME,
+            FILETIME,
+        ) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+            let err = std::io::Error::last_os_error();
+            CloseHandle(handle);
+            return Err(err);
+        }
+        if filetime_u64(created) != expected_started_at {
+            // The original process exited and Windows reused its PID.
+            CloseHandle(handle);
+            return Ok(());
         }
         let ok = TerminateProcess(handle, 1);
         let err = std::io::Error::last_os_error();

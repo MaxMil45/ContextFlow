@@ -10,6 +10,7 @@
 //! ordinary auto-save: skipped when nothing changed, never for a workspace set
 //! to "keep it as I captured it", and never while a restore is running.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
@@ -17,6 +18,7 @@ use tauri::{AppHandle, Manager};
 use crate::state::AppState;
 
 const SESSION_KEY: &str = "session_open";
+static QUIT_DONE: AtomicBool = AtomicBool::new(false);
 
 fn open(app: &AppHandle) -> Option<cf_storage::Database> {
     cf_storage::Database::open(&app.state::<AppState>().paths.db).ok()
@@ -57,8 +59,12 @@ fn resumable(db: &cf_storage::Database) -> Option<String> {
     ok.then(|| ctx.id.to_string())
 }
 
-/// Call when the user quits: the session ended cleanly.
+/// Call when the user quits: the session ended cleanly. Idempotent so both the
+/// tray Quit item and `RunEvent::Exit` can invoke it safely.
 pub fn on_quit(app: &AppHandle) {
+    if QUIT_DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
     if let Some(db) = open(app) {
         let _ = db.set_state_value(SESSION_KEY, None);
     }

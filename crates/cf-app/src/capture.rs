@@ -221,14 +221,14 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
 
     // Private titles: the window is kept (so it comes back), its title isn't.
     // Done last, because the adapters above match windows by their titles.
-    let mut hidden = 0;
+    // Also redact background browser tab titles in `adapter_state`, even when
+    // the browser window's active title itself did not match.
     for w in &mut payload.windows {
         if opts.rules.title_is_hidden(&w.title) {
             w.title = HIDDEN_TITLE.into();
-            hidden += 1;
         }
     }
-    if hidden > 0 {
+    if !opts.rules.hidden_title_patterns.is_empty() {
         for a in &mut payload.applications {
             if let Some(windows) = a
                 .adapter_state
@@ -242,6 +242,17 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                         .is_some_and(|t| opts.rules.title_is_hidden(t));
                     if private {
                         w["window_title"] = HIDDEN_TITLE.into();
+                    }
+                    if let Some(tabs) = w.get_mut("tabs").and_then(|t| t.as_array_mut()) {
+                        for tab in tabs {
+                            let tab_private = tab
+                                .get("title")
+                                .and_then(|t| t.as_str())
+                                .is_some_and(|t| opts.rules.title_is_hidden(t));
+                            if tab_private {
+                                tab["title"] = HIDDEN_TITLE.into();
+                            }
+                        }
                     }
                 }
             }

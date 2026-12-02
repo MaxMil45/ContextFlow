@@ -11,6 +11,7 @@ fn proc(pid: u32, name: &str, ram_mb: u64) -> ProcessInfo {
         session_id: Some(1),
         ram_bytes: ram_mb * 1024 * 1024,
         cpu_time_100ns: 0,
+        started_at_100ns: Some(100),
     }
 }
 
@@ -39,6 +40,8 @@ struct Fake {
     cpu_per_sleep: HashMap<u32, u64>,
     /// How many full listings were asked for.
     listings: std::cell::Cell<usize>,
+    /// Simulate a failing process snapshot when set.
+    pids_error: Option<String>,
 }
 
 impl Fake {
@@ -55,8 +58,11 @@ impl Processes for Fake {
         self.listings.set(self.listings.get() + 1);
         self.procs.borrow().clone()
     }
-    fn pids(&self) -> HashSet<u32> {
-        self.procs.borrow().iter().map(|p| p.pid).collect()
+    fn pids(&self) -> Result<HashSet<u32>, String> {
+        if let Some(e) = &self.pids_error {
+            return Err(e.clone());
+        }
+        Ok(self.procs.borrow().iter().map(|p| p.pid).collect())
     }
     fn request_close(&self, pid: u32) -> usize {
         self.asked.borrow_mut().push(pid);
@@ -77,7 +83,7 @@ impl Processes for Fake {
         }
         1
     }
-    fn terminate(&self, pid: u32) -> Result<(), String> {
+    fn terminate(&self, pid: u32, _expected_started_at: Option<u64>) -> Result<(), String> {
         if self.unkillable.contains(&pid) {
             return Err("access is denied".into());
         }
@@ -564,6 +570,43 @@ fn every_program_is_asked_before_any_is_ended_and_results_keep_their_order() {
     // All three that were running were asked, and only the force-mode one ended.
     assert_eq!(*d.asked.borrow(), vec![10, 11, 12]);
     assert_eq!(*d.terminated.borrow(), vec![10]);
+}
+
+#[test]
+fn run_protects_windows_folder_programs_and_uninspectable_processes() {
+    let mut notepad = proc(20, "notepad.exe", 10);
+    notepad.path = Some(r"C:\Windows\System32\notepad.exe".into());
+    let mut no_start = proc(21, "elevated.exe", 10);
+    no_start.started_at_100ns = None;
+
+    let d = Fake::with(vec![notepad, no_start]);
+    let r = run(
+        &d,
+        &[
+            target("notepad", CloseMode::Force),
+            target("elevated", CloseMode::Force),
+        ],
+        &HashSet::new(),
+        &fast(),
+    );
+    assert_eq!(r[0].outcome, Outcome::Protected);
+    assert_eq!(r[1].outcome, Outcome::Protected);
+    assert!(d.asked.borrow().is_empty());
+    assert!(d.terminated.borrow().is_empty());
+}
+
+#[test]
+fn run_reports_failed_not_closed_when_process_snapshot_fails() {
+    let mut d = Fake::with(vec![proc(30, "discord.exe", 100)]);
+    d.pids_error = Some("snapshot failed".into());
+    let r = run(
+        &d,
+        &[target("discord", CloseMode::Graceful)],
+        &HashSet::new(),
+        &fast(),
+    );
+    assert_eq!(r[0].outcome, Outcome::Failed);
+    assert!(r[0].message.contains("snapshot failed"));
 }
 
 /// The real check against a real dialog: a message box is opened in another

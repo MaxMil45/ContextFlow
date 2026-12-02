@@ -117,7 +117,17 @@ pub fn remove(payload: &SnapshotPayload, what: &[Removal]) -> Result<SnapshotPay
         w.name = None;
         w.path = None;
         w.tabs.clear();
-        a.adapter_state = state.to_value();
+        // Preserve unrelated keys on `adapter_state` (such as `"aumid"` for
+        // Microsoft Store apps like Windows Terminal) when updating `state`.
+        let mut updated = state.to_value();
+        if let (Some(old_map), Some(new_map)) =
+            (a.adapter_state.as_object(), updated.as_object_mut())
+        {
+            for (k, v) in old_map {
+                new_map.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        a.adapter_state = updated;
         notes.push(format!("Removed the folder '{name}' from {app}"));
     }
 
@@ -501,5 +511,34 @@ mod tests {
         db.set_trusted(ctx.id, false).unwrap();
         assert!(remove_from_workspace(&mut db, ctx.id, None, &r).is_err());
         assert_eq!(db.list_snapshots(ctx.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn removing_a_folder_preserves_aumid_on_store_apps() {
+        let mut p = payload();
+        let code = p
+            .applications
+            .iter_mut()
+            .find(|a| a.application_id == "code")
+            .unwrap();
+        code.adapter_state["aumid"] =
+            serde_json::json!("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App");
+        let out = remove(
+            &p,
+            &[Removal::Folder {
+                app: "code".into(),
+                window: 0,
+            }],
+        )
+        .unwrap();
+        let code = out
+            .applications
+            .iter()
+            .find(|a| a.application_id == "code")
+            .unwrap();
+        assert_eq!(
+            code.adapter_state.get("aumid").and_then(|v| v.as_str()),
+            Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
+        );
     }
 }

@@ -37,13 +37,22 @@ pub fn is_sealed(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
 }
 
+/// Pinned Argon2id parameters for `CFXSEAL1` (matching `argon2` 0.5.3
+/// defaults). Pinning literal numbers ensures future crate upgrades never
+/// break decryption of existing sealed exports.
+const ARGON2_M_COST_KIB: u32 = 19_456;
+const ARGON2_T_COST: u32 = 2;
+const ARGON2_P_COST: u32 = 1;
+
 /// The encryption key for `passphrase`. It is wiped from memory when dropped,
 /// so it doesn't linger in the process after the export is written or read.
 /// (The passphrase itself comes in as ordinary text from the interface, with
 /// copies this program can't reach, so only the key is wiped here.)
 fn key(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let params = argon2::Params::new(ARGON2_M_COST_KIB, ARGON2_T_COST, ARGON2_P_COST, Some(32))
+        .map_err(|e| anyhow!("invalid key derivation parameters: {e}"))?;
     let mut key = Zeroizing::new([0u8; 32]);
-    argon2::Argon2::default()
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
         .hash_password_into(passphrase.as_bytes(), salt, &mut *key)
         .map_err(|e| anyhow!("couldn't derive a key from the passphrase: {e}"))?;
     Ok(key)
@@ -116,5 +125,27 @@ mod tests {
             seal(b"x", "long enough").unwrap(),
             seal(b"x", "long enough").unwrap()
         );
+    }
+
+    #[test]
+    fn pinned_params_match_legacy_default_sealed_files() {
+        // Seal a payload using `Argon2::default()` as earlier builds did, and
+        // verify our pinned `open()` decrypts it cleanly.
+        let salt = [7u8; SALT_LEN];
+        let nonce = [9u8; NONCE_LEN];
+        let mut legacy_key = [0u8; 32];
+        argon2::Argon2::default()
+            .hash_password_into(b"correct horse", &salt, &mut legacy_key)
+            .unwrap();
+        let cipher = Aes256Gcm::new_from_slice(&legacy_key).unwrap();
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce), b"legacy-payload".as_ref())
+            .unwrap();
+        let mut legacy = Vec::new();
+        legacy.extend_from_slice(MAGIC);
+        legacy.extend_from_slice(&salt);
+        legacy.extend_from_slice(&nonce);
+        legacy.extend_from_slice(&ct);
+        assert_eq!(open(&legacy, "correct horse").unwrap(), b"legacy-payload");
     }
 }

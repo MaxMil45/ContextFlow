@@ -35,15 +35,53 @@ pub fn home_with(path: &str, home: Option<&str>) -> String {
     let Some(home) = home.filter(|h| !h.is_empty()) else {
         return path.to_string();
     };
-    let normalise = |s: &str| s.replace('\\', "/").to_lowercase();
-    let (p, h) = (
-        normalise(path),
-        normalise(home.trim_end_matches(['\\', '/'])),
-    );
-    if p == h || p.starts_with(&format!("{h}/")) {
-        format!("~{}", &path[h.len()..])
+    let candidate = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix("//?/"))
+        .unwrap_or(path);
+    let trimmed_home = home
+        .strip_prefix(r"\\?\")
+        .or_else(|| home.strip_prefix("//?/"))
+        .unwrap_or(home)
+        .trim_end_matches(['\\', '/']);
+    if trimmed_home.is_empty() {
+        return path.to_string();
+    }
+    let home_segs: Vec<String> = trimmed_home
+        .split(['\\', '/'])
+        .map(str::to_lowercase)
+        .collect();
+    if let Some(end) = prefix_end_by_segments(candidate, &home_segs) {
+        format!("~{}", &candidate[end..])
     } else {
         path.to_string()
+    }
+}
+
+/// If `path` starts with `want_segs` (case-insensitively, treating `\` and `/`
+/// alike), return the byte offset in `path` immediately after the matched
+/// prefix (guaranteed to be a UTF-8 char boundary and followed by end-of-string
+/// or a path separator).
+fn prefix_end_by_segments(path: &str, want_segs: &[String]) -> Option<usize> {
+    let mut pos = 0;
+    for (i, want) in want_segs.iter().enumerate() {
+        if i > 0 {
+            let sep = path.get(pos..)?.chars().next()?;
+            if sep != '\\' && sep != '/' {
+                return None;
+            }
+            pos += sep.len_utf8();
+        }
+        let rest = path.get(pos..)?;
+        let seg_len = rest.find(['\\', '/']).unwrap_or(rest.len());
+        if rest[..seg_len].to_lowercase() != *want {
+            return None;
+        }
+        pos += seg_len;
+    }
+    match path.get(pos..).and_then(|s| s.chars().next()) {
+        None | Some('\\') | Some('/') => Some(pos),
+        Some(_) => None,
     }
 }
 
@@ -77,5 +115,16 @@ mod tests {
         );
         assert_eq!(home_with(r"D:\work", home), r"D:\work");
         assert_eq!(home_with(r"D:\work", None), r"D:\work");
+    }
+
+    #[test]
+    fn handles_non_ascii_case_folding_and_extended_length_paths() {
+        // Turkish capital 'İ' (2 bytes) lowercases to "i\u{307}" (3 bytes);
+        // slicing by the lowercased byte length used to panic.
+        let home = Some(r"C:\Users\İsmail");
+        assert_eq!(home_with(r"C:\Users\İsmail\docs", home), r"~\docs");
+        assert_eq!(home_with(r"C:\Users\İsmail", home), "~");
+        assert_eq!(home_with(r"\\?\C:\Users\İsmail\docs", home), r"~\docs");
+        assert_eq!(home_with(r"\\?\D:\other", home), r"\\?\D:\other");
     }
 }

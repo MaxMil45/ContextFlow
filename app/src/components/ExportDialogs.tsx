@@ -1,8 +1,9 @@
 import { Lock } from "lucide-react";
 import { useState } from "react";
 
-import { api, type FileResult, type ImportedWorkspace } from "../ipc/client";
-import { ConfirmDialog } from "./dialogs";
+import { api, toCommandError, type CommandError, type FileResult, type ImportedWorkspace } from "../ipc/client";
+import { ConfirmDialog, Modal } from "./dialogs";
+import { ErrorBanner } from "./ui";
 
 const MIN = 8;
 
@@ -76,37 +77,60 @@ export function ImportFlow({
   onDone: (imported: ImportedWorkspace[]) => void;
   onClose: () => void;
 }) {
-  const [path, setPath] = useState<string>();
+  const [token, setToken] = useState<string>();
   const [pass, setPass] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<CommandError>();
+
+  async function pickFile() {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api.importWorkspaces();
+      if (!r) {
+        onClose();
+        return;
+      }
+      if (r.needsPassphrase) {
+        setToken(r.needsPassphrase);
+        setBusy(false);
+        return;
+      }
+      onDone(r.imported);
+      onClose();
+    } catch (e) {
+      setError(toCommandError(e));
+      setBusy(false);
+    }
+  }
 
   // First step: pick the file (the Windows dialog opens straight away).
-  if (!path) {
+  if (!token) {
     return (
-      <ConfirmDialog
-        title="Import workspaces"
-        confirmLabel="Choose a file…"
-        action={async () => {
-          const r = await api.importWorkspaces();
-          if (!r) return;
-          if (r.needsPassphrase) {
-            setPath(r.needsPassphrase);
-            throw { code: "conflict", message: "This file is protected: enter its passphrase." };
-          }
-          onDone(r.imported);
-        }}
-        onClose={onClose}
-      >
-        <p>Imported workspaces arrive unapproved: review the programs they would start before restoring them.</p>
-      </ConfirmDialog>
+      <Modal key="pick" title="Import workspaces" onClose={onClose} busy={busy}>
+        <div className="modal-body">
+          <p>Imported workspaces arrive unapproved: review the programs they would start before restoring them.</p>
+        </div>
+        {error && <ErrorBanner error={error} />}
+        <div className="modal-actions">
+          <button onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button className="primary" disabled={busy} onClick={() => void pickFile()}>
+            {busy ? "Working…" : "Choose a file…"}
+          </button>
+        </div>
+      </Modal>
     );
   }
   return (
     <ConfirmDialog
+      key="passphrase"
       title="This export is protected"
       confirmLabel="Import"
       disabled={!pass}
       action={async () => {
-        const r = await api.importWorkspaces(path, pass);
+        const r = await api.importWorkspaces(token, pass);
         if (r) onDone(r.imported);
       }}
       onClose={onClose}

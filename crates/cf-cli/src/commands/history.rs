@@ -8,7 +8,7 @@ use cf_cli::capture;
 use cf_config::Config;
 use cf_storage::Database;
 
-use super::util::latest;
+use super::util::{latest, short_hash};
 
 pub(crate) fn snapshots(db: &Database, workspace: &str) -> Result<()> {
     let ctx = db.find_context(workspace)?;
@@ -23,7 +23,7 @@ pub(crate) fn snapshots(db: &Database, workspace: &str) -> Result<()> {
             s.version,
             s.created_at.format("%Y-%m-%d %H:%M:%S"),
             s.capture_status.as_str(),
-            &s.hash[..12],
+            short_hash(&s.hash, 12),
             if pinned == Some(s.version) {
                 "  (pinned)"
             } else {
@@ -140,7 +140,7 @@ pub(crate) fn show(db: &Database, workspace: &str, version: Option<u32>, json: b
                 g.branch.as_deref().unwrap_or("detached"),
                 g.head_commit
                     .as_deref()
-                    .map(|h| &h[..10])
+                    .map(|h| short_hash(h, 10))
                     .unwrap_or("(no commits)"),
                 g.staged,
                 g.modified,

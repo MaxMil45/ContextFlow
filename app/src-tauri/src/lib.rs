@@ -149,10 +149,20 @@ pub fn run() {
             // "Close to tray": closing the window really closes it (freeing its
             // web view), and ContextFlow carries on in the tray. Quit in the tray
             // menu still exits, because that asks with an exit code.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                if code.is_none() && app.state::<state::AppState>().config().app.close_to_tray {
-                    api.prevent_exit();
+            match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() && app.state::<state::AppState>().config().app.close_to_tray {
+                        api.prevent_exit();
+                    } else {
+                        recovery::on_quit(app);
+                        pipe::stop(app);
+                    }
                 }
+                tauri::RunEvent::Exit => {
+                    recovery::on_quit(app);
+                    pipe::stop(app);
+                }
+                _ => {}
             }
         });
 }

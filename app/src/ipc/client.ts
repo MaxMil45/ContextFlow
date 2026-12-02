@@ -220,9 +220,9 @@ export const api = {
   /** Optionally protected with a passphrase; `null` = cancelled. */
   exportWorkspaces: (workspaces?: string[], passphrase?: string) =>
     call<FileResult | null>("export_workspaces", { workspaces: workspaces ?? null, passphrase: passphrase ?? null }),
-  /** Pick a file (or retry `path` with its passphrase); `null` = cancelled. */
-  importWorkspaces: (path?: string, passphrase?: string) =>
-    call<ImportOutcome | null>("import_workspaces", { path: path ?? null, passphrase: passphrase ?? null }),
+  /** Pick a file (or retry `token` with its passphrase); `null` = cancelled. */
+  importWorkspaces: (token?: string, passphrase?: string) =>
+    call<ImportOutcome | null>("import_workspaces", { token: token ?? null, passphrase: passphrase ?? null }),
   verifyData: () => call<VerifyResult>("verify_data"),
   /** What commonly stops ContextFlow from working, and how to fix it. */
   healthCheck: () => call<HealthCheck[]>("health_check"),

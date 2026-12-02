@@ -155,16 +155,23 @@ pub fn current_identity() -> io::Result<Identity> {
 }
 
 /// The security descriptor every pipe instance gets: owned by the user, a
-/// protected DACL granting only the user access.
-pub fn sddl_for(sid: &str) -> String {
-    format!("O:{sid}D:P(A;;GA;;;{sid})")
+/// protected DACL granting only the user access. When the server runs
+/// elevated, a High-Integrity mandatory label (`NWNR`) also prevents medium/low
+/// processes of the same user from creating instances, altering the DACL, or
+/// connecting/squatting on the pipe.
+pub fn sddl_for(sid: &str, elevated: bool) -> String {
+    if elevated {
+        format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;HI)")
+    } else {
+        format!("O:{sid}D:P(A;;GA;;;{sid})")
+    }
 }
 
 struct SecurityDescriptor(LocalBox);
 
 impl SecurityDescriptor {
-    fn for_user(sid: &str) -> io::Result<Self> {
-        let sddl = wide(&sddl_for(sid));
+    fn for_user(sid: &str, elevated: bool) -> io::Result<Self> {
+        let sddl = wide(&sddl_for(sid, elevated));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: `sddl` is NUL-terminated; `sd` is LocalAlloced by the API.
         if unsafe {
@@ -196,10 +203,10 @@ unsafe impl Send for Listener {}
 impl Listener {
     /// Create the first instance of `name`. Fails with `AddrInUse` if the name
     /// already exists, whoever made it.
-    pub fn bind(name: &str, own: &Identity) -> io::Result<Self> {
+    pub fn bind(name: &str, own: &Identity, elevated: bool) -> io::Result<Self> {
         let mut listener = Self {
             name: wide(name),
-            sd: SecurityDescriptor::for_user(&own.sid)?,
+            sd: SecurityDescriptor::for_user(&own.sid, elevated)?,
             pending: None,
         };
         listener.pending = Some(listener.instance(true).map_err(|e| {
@@ -336,11 +343,15 @@ pub enum OpenError {
     NotFound,
     /// Every instance stayed busy for the whole wait.
     Busy,
+    /// Refused by the pipe's security descriptor (e.g. an elevated agent when
+    /// this client is not elevated).
+    AccessDenied,
     Io(io::Error),
 }
 
 /// Open the client end, waiting up to `wait` if every instance is busy.
 pub fn open(name: &str, wait: Duration) -> Result<File, OpenError> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
     let deadline = std::time::Instant::now() + wait;
     loop {
         match OpenOptions::new()
@@ -354,6 +365,9 @@ pub fn open(name: &str, wait: Duration) -> Result<File, OpenError> {
             Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => {
                 return Err(OpenError::NotFound)
             }
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                return Err(OpenError::AccessDenied)
+            }
             // Every instance is taken: wait for one, then race for it again
             // (another client may win it), until the deadline.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
@@ -361,7 +375,8 @@ pub fn open(name: &str, wait: Duration) -> Result<File, OpenError> {
                 if left.is_zero() {
                     return Err(OpenError::Busy);
                 }
-                let ms = left.as_millis().clamp(1, u32::MAX as u128) as u32;
+                // Clamp below u32::MAX (0xFFFF_FFFF = NMPWAIT_WAIT_FOREVER).
+                let ms = left.as_millis().clamp(1, (u32::MAX - 1) as u128) as u32;
                 let w = wide(name);
                 // SAFETY: `w` is NUL-terminated. A timeout just loops to the
                 // deadline check; a vanished pipe shows up as NotFound.
@@ -458,7 +473,7 @@ mod tests {
     #[test]
     fn dacl_grants_only_the_user() {
         let me = current_identity().unwrap();
-        let listener = Listener::bind(&unique_name(), &me).unwrap();
+        let listener = Listener::bind(&unique_name(), &me, false).unwrap();
         let (protected, entries) = dacl_entries(listener.pending.as_ref().unwrap()).unwrap();
         // Protected (nothing inherited), and exactly one entry: allow, for us.
         assert!(protected, "the DACL must not inherit entries");
@@ -469,7 +484,7 @@ mod tests {
     #[test]
     fn every_instance_is_locked_down() {
         let me = current_identity().unwrap();
-        let listener = Listener::bind(&unique_name(), &me).unwrap();
+        let listener = Listener::bind(&unique_name(), &me, false).unwrap();
         let second = listener.instance(false).unwrap();
         let (protected, entries) = dacl_entries(&second).unwrap();
         assert!(protected);
@@ -480,7 +495,7 @@ mod tests {
     fn owner_is_the_user_even_when_elevated() {
         let me = current_identity().unwrap();
         let name = unique_name();
-        let _listener = Listener::bind(&name, &me).unwrap();
+        let _listener = Listener::bind(&name, &me, false).unwrap();
         let client = match open(&name, Duration::from_secs(1)) {
             Ok(f) => f,
             Err(_) => panic!("could not open our own pipe"),
@@ -491,8 +506,92 @@ mod tests {
     #[test]
     fn sddl_shape() {
         assert_eq!(
-            sddl_for("S-1-5-21-1"),
+            sddl_for("S-1-5-21-1", false),
             "O:S-1-5-21-1D:P(A;;GA;;;S-1-5-21-1)"
         );
+        assert_eq!(
+            sddl_for("S-1-5-21-1", true),
+            "O:S-1-5-21-1D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NWNR;;;HI)"
+        );
+    }
+
+    #[test]
+    fn sacl_mandatory_label_round_trips_from_kernel() {
+        use windows_sys::Win32::Security::{
+            AclSizeInformation, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACL,
+            ACL_SIZE_INFORMATION, LABEL_SECURITY_INFORMATION,
+        };
+        const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+
+        let me = current_identity().unwrap();
+        let elevated = crate::is_elevated().unwrap_or(false);
+        let (label_sddl, expected_sid) = if elevated {
+            ("HI", "S-1-16-12288")
+        } else {
+            // A medium-integrity process can set a medium label without extra privilege.
+            ("ME", "S-1-16-8192")
+        };
+        let sddl = wide(&format!(
+            "O:{}D:P(A;;GA;;;{})S:(ML;;NWNR;;;{label_sddl})",
+            me.sid, me.sid
+        ));
+        let mut sd_raw: PSECURITY_DESCRIPTOR = null_mut();
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd_raw,
+                    null_mut(),
+                )
+            },
+            0
+        );
+        let listener = Listener {
+            name: wide(&unique_name()),
+            sd: SecurityDescriptor(LocalBox(sd_raw)),
+            pending: None,
+        };
+        let pipe = listener.instance(true).unwrap();
+
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let mut sacl: *mut ACL = null_mut();
+        let err = unsafe {
+            GetSecurityInfo(
+                pipe.as_raw_handle() as HANDLE,
+                SE_KERNEL_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sacl,
+                &mut sd,
+            )
+        };
+        assert_eq!(err, 0);
+        let _sd = LocalBox(sd);
+        assert!(!sacl.is_null(), "expected a mandatory label SACL");
+        let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+        assert_ne!(
+            unsafe {
+                GetAclInformation(
+                    sacl,
+                    (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+                    size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                )
+            },
+            0
+        );
+        assert_eq!(info.AceCount, 1);
+        let mut ace: *mut c_void = null_mut();
+        assert_ne!(unsafe { GetAce(sacl, 0, &mut ace) }, 0);
+        let ace = ace as *mut ACCESS_ALLOWED_ACE;
+        assert_eq!(
+            unsafe { (*ace).Header.AceType },
+            SYSTEM_MANDATORY_LABEL_ACE_TYPE
+        );
+        let sid = unsafe { std::ptr::addr_of_mut!((*ace).SidStart) } as PSID;
+        assert_eq!(sid_to_string(sid).unwrap(), expected_sid);
     }
 }

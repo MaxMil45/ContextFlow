@@ -5,7 +5,7 @@ use rusqlite::{params, OptionalExtension};
 
 use cf_core::{ContextId, CoreError, WorkspaceCommands};
 
-use crate::repo::{now, ts};
+use crate::repo::{now, ts, with_immediate_tx};
 use crate::{Database, Result, StorageError};
 
 /// Entries kept in the timeline.
@@ -71,24 +71,26 @@ impl Database {
         version: Option<u32>,
         note: Option<&str>,
     ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO context_events (at, kind, context_id, from_context_id, version, note)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                ts(&now()),
-                kind.as_str(),
-                workspace.map(|w| w.to_string()),
-                from.map(|f| f.to_string()),
-                version,
-                note
-            ],
-        )?;
-        self.conn.execute(
-            "DELETE FROM context_events WHERE id NOT IN
-               (SELECT id FROM context_events ORDER BY id DESC LIMIT ?1)",
-            [MAX_EVENTS],
-        )?;
-        Ok(())
+        with_immediate_tx(&self.conn, |conn| {
+            conn.execute(
+                "INSERT INTO context_events (at, kind, context_id, from_context_id, version, note)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    ts(&now()),
+                    kind.as_str(),
+                    workspace.map(|w| w.to_string()),
+                    from.map(|f| f.to_string()),
+                    version,
+                    note
+                ],
+            )?;
+            conn.execute(
+                "DELETE FROM context_events WHERE id NOT IN
+                   (SELECT id FROM context_events ORDER BY id DESC LIMIT ?1)",
+                [MAX_EVENTS],
+            )?;
+            Ok(())
+        })
     }
 
     /// The most recent timeline entries, newest first.
@@ -170,5 +172,85 @@ impl Database {
             return Err(StorageError::NotFound(format!("no workspace with id {id}")));
         }
         Ok(commands)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cf_core::CommandSpec;
+
+    #[test]
+    fn timeline_records_and_lists_events_newest_first() {
+        let db = Database::open_in_memory().unwrap();
+        let a = db.create_context("Alpha", None).unwrap();
+        let b = db.create_context("Beta", None).unwrap();
+
+        db.record_event(EventKind::Restore, Some(a.id), None, Some(1), None)
+            .unwrap();
+        db.record_event(
+            EventKind::Switch,
+            Some(b.id),
+            Some(a.id),
+            Some(2),
+            Some("picking up PR review"),
+        )
+        .unwrap();
+        db.record_event(EventKind::Park, Some(b.id), None, None, Some("lunch"))
+            .unwrap();
+
+        let all = db.recent_events(10).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].kind, EventKind::Park);
+        assert_eq!(all[0].workspace.as_deref(), Some("Beta"));
+        assert_eq!(all[0].note.as_deref(), Some("lunch"));
+
+        assert_eq!(all[1].kind, EventKind::Switch);
+        assert_eq!(all[1].workspace.as_deref(), Some("Beta"));
+        assert_eq!(all[1].from.as_deref(), Some("Alpha"));
+        assert_eq!(all[1].version, Some(2));
+        assert_eq!(all[1].note.as_deref(), Some("picking up PR review"));
+
+        assert_eq!(all[2].kind, EventKind::Restore);
+        assert_eq!(all[2].workspace.as_deref(), Some("Alpha"));
+        assert_eq!(all[2].from, None);
+
+        let top_one = db.recent_events(1).unwrap();
+        assert_eq!(top_one.len(), 1);
+        assert_eq!(top_one[0].kind, EventKind::Park);
+    }
+
+    #[test]
+    fn workspace_commands_round_trip_and_clear() {
+        let db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Dev", None).unwrap();
+        assert!(db.workspace_commands(ctx.id).unwrap().is_empty());
+
+        let cmds = WorkspaceCommands {
+            on_enter: vec![CommandSpec {
+                program: " npm ".into(),
+                args: vec!["run".into(), "dev".into()],
+                folder: Some(r"C:\work\app".into()),
+                wait: false,
+            }],
+            on_leave: vec![CommandSpec {
+                program: "docker".into(),
+                args: vec!["compose".into(), "stop".into()],
+                folder: None,
+                wait: true,
+            }],
+        };
+        let saved = db.set_workspace_commands(ctx.id, cmds).unwrap();
+        assert_eq!(saved.on_enter[0].program, "npm");
+        assert_eq!(db.workspace_commands(ctx.id).unwrap(), saved);
+
+        db.set_workspace_commands(ctx.id, WorkspaceCommands::default())
+            .unwrap();
+        assert!(db.workspace_commands(ctx.id).unwrap().is_empty());
+
+        assert!(matches!(
+            db.workspace_commands(ContextId::new()),
+            Err(StorageError::NotFound(_))
+        ));
     }
 }

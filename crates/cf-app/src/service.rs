@@ -56,9 +56,16 @@ impl Service {
         if matches!(request, RequestBody::Hello { .. } | RequestBody::Shutdown) {
             return answer_without_db(request);
         }
-        // A poisoned lock only means an earlier request panicked; the
-        // connection itself is still usable.
-        let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        // Try to lock the DB without blocking: if another restore/leave is
+        // already running on this service, answer Busy right away instead of
+        // queueing a second switch behind it. Cross-process concurrency is
+        // enforced by `RESTORE_LOCK` inside `restore_workspace` /
+        // `leave_active_workspace`.
+        let mut db = match self.db.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return ResponseBody::Busy,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        };
         let mut lines = Vec::new();
         let mut reply = handle(&mut db, &self.config_path, request, &mut |m| {
             tracing::info!("{m}");
@@ -185,6 +192,16 @@ fn cleanup_summary(report: &CleanupReport) -> Cleanup {
     }
 }
 
+fn command_summary(c: &crate::commands::CommandResult) -> cf_ipc::CommandOutcome {
+    cf_ipc::CommandOutcome {
+        phase: c.phase.to_owned(),
+        workspace: c.workspace.clone(),
+        command: c.command.clone(),
+        ok: c.ok,
+        message: c.message.clone(),
+    }
+}
+
 /// What a front end needs to tell the user about a restore.
 pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
     let mut problems: Vec<Problem> = outcome
@@ -201,6 +218,12 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
             subject: format!("{} (cleanup)", r.process),
             message: r.message.clone(),
         }));
+    }
+    for cmd in outcome.commands.iter().filter(|c| !c.ok) {
+        problems.push(Problem {
+            subject: format!("{} ({} command)", cmd.command, cmd.phase),
+            message: cmd.message.clone(),
+        });
     }
     RestoreSummary {
         workspace: outcome.context.name.clone(),
@@ -224,6 +247,7 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
             not_saved: outcome.left.note.clone(),
         }),
         cleanups: outcome.cleanups.iter().map(cleanup_summary).collect(),
+        commands: outcome.commands.iter().map(command_summary).collect(),
         note: outcome.snapshot.payload.notes.last().cloned(),
         log: Vec::new(),
     }
@@ -238,6 +262,7 @@ fn summarize_leave(outcome: LeaveOutcome) -> LeaveSummary {
         },
         workspace: outcome.workspace,
         cleanup: outcome.cleanup.as_ref().map(cleanup_summary),
+        commands: outcome.commands.iter().map(command_summary).collect(),
         log: Vec::new(),
     }
 }

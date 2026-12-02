@@ -147,10 +147,17 @@ pub async fn quick_switch(
             dry_run: Some(false),
             leave_note: note,
         };
+        struct SwitchingGuard;
+        impl Drop for SwitchingGuard {
+            fn drop(&mut self) {
+                SWITCHING.store(false, Ordering::SeqCst);
+            }
+        }
         let state = app.state::<AppState>();
         SWITCHING.store(true, Ordering::SeqCst);
+        let _switching_guard = SwitchingGuard;
         let result = run_restore(app.clone(), &state, request, Feedback::Card).await;
-        SWITCHING.store(false, Ordering::SeqCst);
+        drop(_switching_guard);
         match result {
             Ok(report) => {
                 let secs = report.duration_ms as f64 / 1000.0;

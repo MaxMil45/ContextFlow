@@ -174,7 +174,7 @@ export function invalidateWorkspaceIcon(id: string) {
 }
 
 export function useWorkspaceIcon(id: string): string | null {
-  const [, bump] = useState(0);
+  const [version, bump] = useState(0);
   useEffect(() => {
     const l = () => bump((n) => n + 1);
     iconListeners.add(l);
@@ -186,9 +186,12 @@ export function useWorkspaceIcon(id: string): string | null {
       .getWorkspaceIcon(id)
       .then((i) => void iconCache.set(id, i.custom ? i.dataUrl : null))
       .catch(() => void iconCache.set(id, null))
-      .finally(() => iconListeners.forEach((l) => l()));
+      .finally(() => {
+        iconWaiters.delete(id);
+        iconListeners.forEach((l) => l());
+      });
     iconWaiters.set(id, p);
-  }, [id]);
+  }, [id, version]);
   return iconCache.get(id) ?? null;
 }
 

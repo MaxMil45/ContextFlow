@@ -26,7 +26,9 @@ pub trait Processes {
     fn list(&self) -> Vec<ProcessInfo>;
     /// Ask a process to close; returns how many windows were asked.
     fn request_close(&self, pid: u32) -> usize;
-    fn terminate(&self, pid: u32) -> Result<(), String>;
+    /// End `pid`, verifying its creation time when provided so a reused PID
+    /// cannot kill an unrelated newly spawned process.
+    fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), String>;
     /// Whether the process is showing a dialog box (most likely "save your
     /// changes?"). Ending it then would throw that work away.
     fn has_open_prompt(&self, pid: u32) -> bool;
@@ -36,10 +38,10 @@ pub trait Processes {
     fn protected_pids(&self) -> HashSet<u32>;
     fn logical_cpus(&self) -> usize;
     fn sleep(&self, d: Duration);
-    /// The ids of every running process. The default lists everything; the
-    /// real system has a much cheaper way, used while waiting for programs.
-    fn pids(&self) -> HashSet<u32> {
-        self.list().iter().map(|p| p.pid).collect()
+    /// The ids of every running process. Returns `Err` when the OS snapshot
+    /// itself failed, so cleanup never mistakes a snapshot error for "exited".
+    fn pids(&self) -> Result<HashSet<u32>, String> {
+        Ok(self.list().iter().map(|p| p.pid).collect())
     }
 }
 
@@ -197,21 +199,22 @@ impl CleanupPlan {
 /// Preview `targets`. `keep` holds the programs the workspace itself uses
 /// (never closed, even if listed). `apps` comes from [`running_apps`].
 pub fn plan(targets: &[CleanupTarget], keep: &HashSet<String>, apps: &[RunningApp]) -> CleanupPlan {
+    let keep_norm: HashSet<String> = keep.iter().map(|k| stem(k)).collect();
     let by_name: HashMap<&str, &RunningApp> =
         apps.iter().map(|a| (a.process.as_str(), a)).collect();
     let mut items = Vec::new();
     let (mut ram, mut cpu) = (0u64, 0f32);
     for t in targets {
-        let running = by_name.get(t.process.as_str());
-        let display_name =
-            running.map_or_else(|| format!("{}.exe", t.process), |a| a.display_name.clone());
+        let key = stem(&t.process);
+        let running = by_name.get(key.as_str());
+        let display_name = running.map_or_else(|| format!("{key}.exe"), |a| a.display_name.clone());
         // Protection is by name too, so a protected program is refused even
         // when it isn't running or can't be inspected.
-        let action = if let Some(reason) = protected_reason(&format!("{}.exe", t.process), None) {
+        let action = if let Some(reason) = protected_reason(&format!("{key}.exe"), None) {
             PlannedAction::Protected {
                 reason: reason.into(),
             }
-        } else if keep.contains(&t.process) {
+        } else if keep_norm.contains(&key) {
             PlannedAction::KeptByWorkspace
         } else {
             match running {
@@ -311,11 +314,15 @@ impl System {
         }
     }
 
-    fn pids_of(&self, process: &str) -> Vec<u32> {
+    fn matching(&self, process: &str) -> Vec<&ProcessInfo> {
         self.list
             .iter()
-            .filter(|p| eligible(p, self.own_session, &self.protected) && stem(&p.name) == process)
-            .map(|p| p.pid)
+            .filter(|p| {
+                p.pid > 4
+                    && !self.protected.contains(&p.pid)
+                    && (self.own_session.is_none() || p.session_id == self.own_session)
+                    && stem(&p.name) == process
+            })
             .collect()
     }
 }
@@ -334,8 +341,8 @@ struct Asked<'a> {
     target: &'a CleanupTarget,
     /// Windows that were asked to close.
     asked: usize,
-    /// Its processes that are still running.
-    remaining: Vec<u32>,
+    /// Its processes that are still running, paired with their creation times.
+    remaining: Vec<(u32, u64)>,
     /// Why some of them could not be ended, if they could not.
     errors: Vec<String>,
     /// Processes that were left running because they are showing a dialog.
@@ -350,36 +357,58 @@ impl Asked<'_> {
     }
 }
 
-/// Why a program must not be touched, or the processes to close.
+/// Why a program must not be touched, or the `(pid, started_at)` pairs to close.
 fn check(
     system: &System,
     t: &CleanupTarget,
     keep: &HashSet<String>,
-) -> Result<Vec<u32>, TargetResult> {
-    if let Some(reason) = protected_reason(&format!("{}.exe", t.process), None) {
+) -> Result<Vec<(u32, u64)>, TargetResult> {
+    let key = stem(&t.process);
+    if let Some(reason) = protected_reason(&format!("{key}.exe"), None) {
         return Err(result(
             t,
             Outcome::Protected,
             format!("not closed: {reason}"),
         ));
     }
-    if keep.contains(&t.process) {
+    if keep.contains(&key) {
         return Err(result(
             t,
             Outcome::KeptByWorkspace,
             "left open: the workspace you're entering uses it",
         ));
     }
-    if system.hosts.contains(&t.process) {
+    if system.hosts.contains(&key) {
         return Err(result(
             t,
             Outcome::Protected,
             format!("not closed: {HOST_REASON}"),
         ));
     }
-    let pids = system.pids_of(&t.process);
-    if pids.is_empty() {
+    let matched = system.matching(&key);
+    if matched.is_empty() {
         return Err(result(t, Outcome::NotRunning, "not running"));
+    }
+    // Check path-based protection (e.g. C:\Windows\...) and refuse to touch
+    // any process whose executable path or start time could not be inspected
+    // (elevated/protected processes).
+    let mut pids = Vec::with_capacity(matched.len());
+    for p in matched {
+        if let Some(reason) = protected_reason(&p.name, p.path.as_deref()) {
+            return Err(result(
+                t,
+                Outcome::Protected,
+                format!("not closed: {reason}"),
+            ));
+        }
+        let (Some(_path), Some(started)) = (p.path.as_deref(), p.started_at_100ns) else {
+            return Err(result(
+                t,
+                Outcome::Protected,
+                "not closed: could not inspect its executable or start time (it may be elevated or protected)",
+            ));
+        };
+        pids.push((p.pid, started));
     }
     Ok(pids)
 }
@@ -398,13 +427,14 @@ pub fn run(
     keep: &HashSet<String>,
     opts: &RunOptions,
 ) -> Vec<TargetResult> {
+    let keep_norm: HashSet<String> = keep.iter().map(|k| stem(k)).collect();
     // 1. Ask nicely, everything at once.
     let system = System::read(procs);
     let mut steps: Vec<Result<Asked, TargetResult>> = targets
         .iter()
         .map(|t| {
-            let pids = check(&system, t, keep)?;
-            let asked = pids.iter().map(|&p| procs.request_close(p)).sum();
+            let pids = check(&system, t, &keep_norm)?;
+            let asked = pids.iter().map(|&(p, _)| procs.request_close(p)).sum();
             Ok(Asked {
                 target: t,
                 asked,
@@ -418,9 +448,10 @@ pub fn run(
     // 2. Wait for all of them together.
     let deadline = Instant::now() + opts.close_wait;
     loop {
-        let running = procs.pids();
-        for a in steps.iter_mut().flatten() {
-            a.remaining.retain(|p| running.contains(p));
+        if let Ok(running) = procs.pids() {
+            for a in steps.iter_mut().flatten() {
+                a.remaining.retain(|(p, _)| running.contains(p));
+            }
         }
         let waiting = steps.iter().flatten().any(Asked::waits);
         if !waiting || Instant::now() >= deadline {
@@ -438,13 +469,13 @@ pub fn run(
     let mut ended = false;
     for a in steps.iter_mut().flatten() {
         if a.target.mode == CloseMode::Force {
-            for pid in a.remaining.clone() {
+            for &(pid, started) in &a.remaining {
                 if procs.has_open_prompt(pid) {
                     a.held_back.push(pid);
                     continue;
                 }
                 ended = true;
-                if let Err(e) = procs.terminate(pid) {
+                if let Err(e) = procs.terminate(pid, Some(started)) {
                     a.errors.push(e);
                 }
             }
@@ -463,23 +494,34 @@ pub fn run(
                 Err(done) => return done,
             };
             let t = a.target;
-            let left: Vec<u32> = a
-                .remaining
-                .iter()
-                .copied()
-                .filter(|p| running.contains(p))
-                .collect();
             if a.remaining.is_empty() {
                 return result(t, Outcome::Closed, "closed");
             }
+            let Ok(running) = &running else {
+                let err = running.as_ref().unwrap_err();
+                return result(
+                    t,
+                    Outcome::Failed,
+                    format!("could not verify whether it exited: {err}"),
+                );
+            };
+            let left: Vec<u32> = a
+                .remaining
+                .iter()
+                .map(|&(p, _)| p)
+                .filter(|p| running.contains(p))
+                .collect();
             if !a.held_back.is_empty() && a.held_back.iter().any(|p| left.contains(p)) {
                 return result(
                     t,
                     Outcome::StillRunning,
-                    "not ended: it is showing a dialog, probably asking whether to save.                      Answer it, then close the program",
+                    "not ended: it is showing a dialog, probably asking whether to save. Answer it, then close the program",
                 );
             }
             if t.mode == CloseMode::Graceful {
+                if left.is_empty() {
+                    return result(t, Outcome::Closed, "closed");
+                }
                 let why = if a.asked == 0 {
                     "it has no window to ask"
                 } else {

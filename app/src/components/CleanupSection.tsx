@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { formatBytes, formatCpu, friendlyAppName } from "../format";
 import { useCommand } from "../hooks";
@@ -186,12 +186,14 @@ function CleanupSide({
   onRan: (report: CleanupReport) => void;
 }) {
   const [refresh, setRefresh] = useState(0);
+  const lastRefresh = useRef(0);
   const key = JSON.stringify(targets);
   // Refresh measures again; other reloads may reuse the last few seconds' sample.
-  const plan = useCommand(
-    () => (targets.length ? api.previewCleanup(workspace, phase, refresh > 0) : Promise.resolve(undefined)),
-    [workspace, phase, key, refresh],
-  );
+  const plan = useCommand(() => {
+    const fresh = refresh !== lastRefresh.current;
+    lastRefresh.current = refresh;
+    return targets.length ? api.previewCleanup(workspace, phase, fresh) : Promise.resolve(undefined);
+  }, [workspace, phase, key, refresh]);
   const [picking, setPicking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const items = useMemo(() => new Map(plan.data?.items.map((i) => [i.process, i])), [plan.data]);

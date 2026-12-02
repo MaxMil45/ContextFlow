@@ -54,6 +54,15 @@ pub(crate) fn fmt_versions(vs: &[u32]) -> String {
         .join(", ")
 }
 
+/// Return at most `max_chars` characters of a hash/commit string without
+/// panicking on short, empty, or non-ASCII values.
+pub(crate) fn short_hash(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
 /// Progress lines from work the ContextFlow app did, shown as they would have been live.
 pub(crate) fn print_log(lines: &[String]) {
     for line in lines {

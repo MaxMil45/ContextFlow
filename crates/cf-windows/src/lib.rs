@@ -31,7 +31,7 @@ pub use lock::InstanceLock;
 /// The program that owns window `hwnd`, and the folder each shell running in it
 /// is in, first tab first (see the `shells` module for what that means for
 /// PowerShell). `None` when the window is gone or this isn't Windows.
-pub fn window_shell_folders(hwnd: isize) -> Option<(u32, Vec<String>)> {
+pub fn window_shell_folders(hwnd: isize) -> Option<(u64, Vec<String>)> {
     #[cfg(windows)]
     {
         shells::window_shell_folders(hwnd)
@@ -122,6 +122,9 @@ pub struct ProcessInfo {
     /// Total CPU time used so far (kernel + user), in 100 ns units. Two
     /// readings a little apart give the CPU use in between.
     pub cpu_time_100ns: u64,
+    /// Process creation time (100 ns since 1601-01-01 UTC), if readable.
+    /// Used to guard against PID reuse between planning and termination.
+    pub started_at_100ns: Option<u64>,
 }
 
 /// All running processes.
@@ -137,15 +140,28 @@ pub fn list_processes() -> Result<Vec<ProcessInfo>> {
 }
 
 /// The ids of every running process: cheap, for "is it still running?".
-/// Empty off Windows.
-pub fn running_pids() -> std::collections::HashSet<u32> {
+pub fn running_pids() -> Result<std::collections::HashSet<u32>> {
     #[cfg(windows)]
     {
-        processes::running_pids()
+        processes::running_pids().map_err(Into::into)
     }
     #[cfg(not(windows))]
     {
-        std::collections::HashSet::new()
+        Err(PlatformError::Unsupported)
+    }
+}
+
+/// Process creation time (100 ns since 1601-01-01 UTC), or `None` when the
+/// process has exited or cannot be inspected.
+pub fn process_started_at(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        processes::process_started_at(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -198,6 +214,21 @@ pub fn terminate_process(pid: u32) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = pid;
+        Err(PlatformError::Unsupported)
+    }
+}
+
+/// End `pid` only if its creation time still equals `expected_started_at`,
+/// preventing a reused PID from killing an unrelated new process. If the
+/// process has already exited (or its PID was reused), returns `Ok(())`.
+pub fn terminate_process_checked(pid: u32, expected_started_at: u64) -> Result<()> {
+    #[cfg(windows)]
+    {
+        processes::terminate_process_checked(pid, expected_started_at).map_err(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, expected_started_at);
         Err(PlatformError::Unsupported)
     }
 }
@@ -289,9 +320,24 @@ pub fn packaged_app_id_with(
     read_manifest: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let norm = exe_path.replace('/', "\\");
-    let lower = norm.to_lowercase();
-    let marker = "\\windowsapps\\";
-    let start = lower.find(marker)? + marker.len();
+    // Locate the `WindowsApps` segment by scanning `norm` directly rather than
+    // slicing with byte offsets from `.to_lowercase()` (which can shift byte
+    // lengths for non-ASCII characters like 'İ').
+    let mut start = None;
+    let mut pos = 0;
+    while let Some(sep_rel) = norm[pos..].find('\\') {
+        let seg_start = pos + sep_rel + 1;
+        let Some(next_sep_rel) = norm[seg_start..].find('\\') else {
+            break;
+        };
+        let seg_end = seg_start + next_sep_rel;
+        if norm[seg_start..seg_end].eq_ignore_ascii_case("windowsapps") {
+            start = Some(seg_end + 1);
+            break;
+        }
+        pos = seg_end;
+    }
+    let start = start?;
     let rest = &norm[start..];
     let (folder, relative) = rest.split_once('\\')?;
     let root = &norm[..start + folder.len()];
@@ -457,7 +503,7 @@ mod tests {
             (n, start.elapsed() / 5)
         };
         let (n, full) = time(&|| list_processes().unwrap().len());
-        let (m, ids) = time(&|| running_pids().len());
+        let (m, ids) = time(&|| running_pids().unwrap_or_default().len());
         println!("{n} processes: full listing {full:?}, ids only {ids:?} ({m})");
     }
 
@@ -548,6 +594,34 @@ mod packaged_tests {
     fn rejects_unsafe_ids() {
         for bad in ["", "NoBang", "A!B C", "A!B&calc", "A!B\"", r"..\x!y"] {
             assert!(launch_packaged(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn packaged_app_id_handles_non_ascii_prefix_without_panicking() {
+        let id = packaged_app_id_with(
+            r"C:\Users\İsmail\WindowsApps\MSTeams_26304.1201.5310.7985_x64__8wekyb3d8bbwe\ms-teams.exe",
+            &|root| {
+                assert!(root.starts_with(r"C:\Users\İsmail\WindowsApps\"));
+                Some(TEAMS.into())
+            },
+        );
+        assert_eq!(id.as_deref(), Some("MSTeams_8wekyb3d8bbwe!MSTeams"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn workspace_and_screen_coordinates_round_trip_with_top_or_left_taskbar() {
+        let screen = Rect {
+            x: 100,
+            y: 80,
+            width: 800,
+            height: 600,
+        };
+        for offset in [(0, 0), (0, 40), (64, 0)] {
+            let ws = control::screen_to_workspace(screen, offset);
+            assert_eq!((ws.x, ws.y), (screen.x - offset.0, screen.y - offset.1));
+            assert_eq!(control::workspace_to_screen(ws, offset), screen);
         }
     }
 }

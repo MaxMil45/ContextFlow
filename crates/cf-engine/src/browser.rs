@@ -49,6 +49,7 @@ impl TabRestore {
         app_id: &str,
         known: &mut HashSet<isize>,
         wait: Duration,
+        budget: &Budget,
         saved: Option<(usize, &WindowState)>,
         monitors: &[MonitorInfo],
         settle: Duration,
@@ -56,11 +57,14 @@ impl TabRestore {
         label: &str,
         meanwhile: &mut dyn FnMut(),
     ) {
-        let Some(hwnd) = wait_for_new_window(desktop, app_id, known, wait, meanwhile) else {
-            self.failures.push(format!(
-                "{what} did not appear within {} seconds",
-                wait.as_secs()
-            ));
+        let Some(hwnd) = wait_for_new_window(desktop, app_id, known, wait, budget, meanwhile)
+        else {
+            if !budget.cancelled() {
+                self.failures.push(format!(
+                    "{what} did not appear within {} seconds",
+                    wait.as_secs()
+                ));
+            }
             return;
         };
         known.insert(hwnd);
@@ -250,6 +254,9 @@ pub(crate) fn restore_tabs(
             .inspect(|&i| used_saved[i] = true);
 
         // Out of overall time (or cancelled): open nothing more.
+        if budget.cancelled() {
+            break;
+        }
         if budget.expired() {
             out.failures
                 .push("not opened: the restore ran out of time".into());
@@ -296,6 +303,7 @@ pub(crate) fn restore_tabs(
             &app.application_id,
             &mut known,
             wait,
+            budget,
             geometry.map(|i| (i, saved[i])),
             monitors,
             opts.settle,
@@ -314,7 +322,17 @@ pub(crate) fn started_report(
     out: &TabRestore,
     began: Instant,
     out_of_time: bool,
+    cancelled: bool,
 ) -> StepReport {
+    if cancelled && out.claimed.is_empty() {
+        return StepReport {
+            application_id: app_id.to_string(),
+            status: RestoreStatus::Skipped,
+            code: Some("CANCELLED"),
+            message: "restore was cancelled".into(),
+            duration_ms: began.elapsed().as_millis() as u64,
+        };
+    }
     let mut message = if out.claimed.is_empty() && !out.failures.is_empty() {
         out.failures.join("; ")
     } else {

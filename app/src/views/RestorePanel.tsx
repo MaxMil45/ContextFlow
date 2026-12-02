@@ -40,27 +40,42 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
   const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan>();
   const started = useRef(false);
 
+  // Subscribe to progress events independently of the one-shot restore launch
+  // so React StrictMode double-effects and early unmounts never leak listeners.
+  useEffect(() => {
+    if (initialReport) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    api
+      .onRestoreProgress((p) => {
+        if (!disposed && p.workspace === workspace) setLines((l) => [...l, p.message]);
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [workspace, initialReport]);
+
   useEffect(() => {
     // StrictMode runs effects twice in development; start the restore once.
     if (started.current || initialReport) return;
     started.current = true;
 
-    let unlisten: (() => void) | undefined;
     (async () => {
-      unlisten = await api.onRestoreProgress((p) => {
-        if (p.workspace === workspace) setLines((l) => [...l, p.message]);
-      });
       try {
         const request = { workspace, version, dryRun, only, leaveNote };
         setReport(await (mode === "switch" && !dryRun && !only ? api.switchWorkspace(request) : api.restore(request)));
       } catch (e) {
         setError(toCommandError(e));
       } finally {
-        unlisten?.();
         onFinished();
       }
     })();
-    return () => unlisten?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

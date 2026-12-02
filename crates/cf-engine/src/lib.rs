@@ -636,39 +636,75 @@ pub fn restore(
                 log,
             )
         };
+        // Validate executable paths even for already-running apps before Stage 3
+        // launches additional windows (prevents unsafe-path bypass on imports and
+        // resolves versioned Squirrel paths like `app-<ver>`).
         let (mut out, wording) = match (&w.tabs, &w.folders) {
-            (Some(t), _) => (
-                browser::restore_tabs(
-                    desktop,
-                    w.app,
-                    &w.app.executable_path,
-                    t,
-                    &w.saved,
-                    &monitors,
-                    true,
-                    opts,
-                    &budget,
-                    log,
-                    &mut meanwhile,
+            (Some(t), _) => match plan_launch(desktop, w.app) {
+                Ok(LaunchPlan::Exe(exe)) => (
+                    browser::restore_tabs(
+                        desktop,
+                        w.app,
+                        &exe,
+                        t,
+                        &w.saved,
+                        &monitors,
+                        true,
+                        opts,
+                        &budget,
+                        log,
+                        &mut meanwhile,
+                    ),
+                    &browser::TABS,
                 ),
-                &browser::TABS,
-            ),
-            (None, Some(f)) => (
-                editors::restore_windows(
-                    desktop,
-                    w.app,
-                    &w.app.executable_path,
-                    f,
-                    &w.saved,
-                    &monitors,
-                    &current_titles,
-                    opts,
-                    &budget,
-                    log,
-                    &mut meanwhile,
-                ),
-                f.wording,
-            ),
+                Ok(LaunchPlan::Packaged(_)) => {
+                    let mut out = browser::TabRestore::default();
+                    out.failures
+                        .push("cannot pass tab arguments to a packaged Store app".into());
+                    (out, &browser::TABS)
+                }
+                Err((_, _, msg)) => {
+                    let mut out = browser::TabRestore::default();
+                    out.failures.push(msg);
+                    (out, &browser::TABS)
+                }
+            },
+            (None, Some(f)) => {
+                let exe = if let Some(launcher) = &f.launcher {
+                    Ok(launcher.clone())
+                } else {
+                    match plan_launch(desktop, w.app) {
+                        Ok(LaunchPlan::Exe(exe)) => Ok(exe),
+                        Ok(LaunchPlan::Packaged(_)) => {
+                            Err("cannot pass folder arguments to a packaged Store app".into())
+                        }
+                        Err((_, _, msg)) => Err(msg),
+                    }
+                };
+                match exe {
+                    Ok(exe) => (
+                        editors::restore_windows(
+                            desktop,
+                            w.app,
+                            &exe,
+                            f,
+                            &w.saved,
+                            &monitors,
+                            &current_titles,
+                            opts,
+                            &budget,
+                            log,
+                            &mut meanwhile,
+                        ),
+                        f.wording,
+                    ),
+                    Err(msg) => {
+                        let mut out = browser::TabRestore::default();
+                        out.failures.push(msg);
+                        (out, f.wording)
+                    }
+                }
+            }
             (None, None) => unreachable!("running work always has tabs or folders"),
         };
         // Positions taken by windows opened for tabs or folders are not handed
@@ -768,6 +804,7 @@ pub fn restore(
             &out,
             d.began,
             budget.expired(),
+            budget.cancelled(),
         );
         results.push(report, log);
     }
@@ -871,7 +908,11 @@ fn place_ready(
         }
         let ready =
             !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= opts.settle);
-        // Out of overall time (or cancelled): stop waiting for everything.
+        if cancelled && !ready {
+            results.push(cancelled_step(p.app), log);
+            continue;
+        }
+        // Out of overall time: stop waiting for everything.
         let timed_out = now.duration_since(p.started) >= opts.timeout || budget.expired();
 
         if ready || timed_out {

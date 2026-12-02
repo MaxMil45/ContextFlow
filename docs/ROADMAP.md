@@ -95,6 +95,7 @@ against the live desktop.
 | Tabs reopen in their own browser profile | Resolver and engine tests; a real read-only capture found the right profile folder | Restore a window from each of two profiles: each opens in its own. |
 | Pinned tabs come back pinned | Engine tests, the extension against a fake browser, and the real helper program passing a request on | Restore a window with pinned tabs, once with Chrome closed and once with it open: the same tabs are pinned again. Needs the extension reloaded (version 0.3.0) and the new build installed. |
 | Two same-titled windows keep their own places | A pure pairing function with tests, and an engine test that fails on the old code | Check 14 in section O of TESTING.md. |
+| Taking things out of a workspace (**×** on an app row, "Choose what to keep…") | Unit tests, interface tests against the sample backend, and a command-line run on a temporary database | Check 15 in section O of TESTING.md. |
 | Leaving a workspace says nothing about not saving (and a save switch) | Interface tests and autosave tests | Check 13 in section O of TESTING.md. |
 | "Delete older versions" in the History tab | Typecheck and the storage tests behind it | The button appears with two or more versions and keeps the newest and the pinned one. |
 
@@ -108,7 +109,7 @@ Sizes are estimates. "Done when" is the test for finishing.
 
 | # | Improvement | Why | Size | Done when |
 |---|---|---|---|---|
-| 1 | **Edit what a workspace brings back** (task 9 in NEXT_TASKS.md) | The owner asked for it: take an app, a tab or a folder out of a workspace, so what no longer belongs there isn't reopened or saved. | 1 to 2 days | Unticking Chess in a workspace's contents saves a new version without it, and the next switch doesn't open it. |
+| 1 | **Edit what a workspace brings back** (task 9 in NEXT_TASKS.md): **done 2 December 2026** | The owner asked for it: take an app, a tab or a folder out of a workspace, so what no longer belongs there isn't reopened or saved. Done: the logic, the command line, a **×** on each app row and a "Choose what to keep…" dialog for tabs, folders and repositories. | Done | Unticking Chess saves a new version without it, and the next switch doesn't open it (check 15, TESTING.md). |
 
 ### Good, but only after the owner's real-desk pass
 

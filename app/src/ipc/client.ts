@@ -26,6 +26,8 @@ import type { RetentionResult } from "../bindings/RetentionResult";
 import type { RunningApp } from "../bindings/RunningApp";
 import type { Settings } from "../bindings/Settings";
 import type { VerifyResult } from "../bindings/VerifyResult";
+import type { RemovalDto } from "../bindings/RemovalDto";
+import type { RemovedOutcome } from "../bindings/RemovedOutcome";
 import type { DeleteOutcome } from "../bindings/DeleteOutcome";
 import type { LeaveReport } from "../bindings/LeaveReport";
 import type { SaveMode } from "../bindings/SaveMode";
@@ -167,6 +169,13 @@ export const api = {
   /** Deletes all but the newest (and a pinned) version; returns the deleted ones. */
   deleteOldSnapshots: (workspace: string) => call<number[]>("delete_old_snapshots", { workspace }),
 
+  /**
+   * Saves a new version without the given apps, tabs, folders or repositories;
+   * the version it starts from (default: newest) is kept.
+   */
+  removeFromWorkspace: (workspace: string, version: number | null, removals: RemovalDto[]) =>
+    call<RemovedOutcome>("remove_from_workspace", { workspace, version, removals }),
+
   getTrustReview: (workspace: string) => call<TrustReview>("get_trust_review", { workspace }),
 
   approveWorkspace: (workspace: string) => call<WorkspaceSummary>("approve_workspace", { workspace }),
@@ -234,6 +243,7 @@ export const api = {
 };
 
 export type {
+  RemovedOutcome,
   CommandRun,
   CommandSpecDto,
   ParkedWorkspace,

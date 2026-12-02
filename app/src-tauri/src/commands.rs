@@ -63,17 +63,44 @@ fn detail(s: &Snapshot) -> SnapshotDetail {
     let applications = p
         .applications
         .iter()
-        .map(|a| ApplicationEntry {
-            application_id: a.application_id.clone(),
-            window_count: p
-                .windows
+        .map(|a| {
+            let browser = cf_browser::BrowserAppState::from_value(&a.adapter_state);
+            let tabs = browser
                 .iter()
-                .filter(|w| w.application_id == a.application_id)
-                .count() as u32,
-            tab_count: cf_browser::BrowserAppState::from_value(&a.adapter_state)
-                .map_or(0, |b| b.tab_count() as u32),
-            folder_count: cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
-                .map_or(0, |(_, s)| s.path_count() as u32),
+                .flat_map(|b| b.windows.iter().enumerate())
+                .flat_map(|(w, win)| {
+                    win.tabs.iter().enumerate().map(move |(t, tab)| TabEntry {
+                        window: w as u32,
+                        tab: t as u32,
+                        title: tab.title.clone(),
+                        url: tab.url.clone(),
+                    })
+                })
+                .collect();
+            let folders = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
+                .into_iter()
+                .flat_map(|(_, s)| s.windows.into_iter().enumerate())
+                .filter(|(_, w)| w.path.is_some() || !w.tabs.is_empty())
+                .map(|(i, w)| FolderEntry {
+                    window: i as u32,
+                    name: w.name.or_else(|| w.path.clone()).unwrap_or_default(),
+                    path: w.path,
+                })
+                .collect();
+            ApplicationEntry {
+                application_id: a.application_id.clone(),
+                window_count: p
+                    .windows
+                    .iter()
+                    .filter(|w| w.application_id == a.application_id)
+                    .count() as u32,
+                tab_count: cf_browser::BrowserAppState::from_value(&a.adapter_state)
+                    .map_or(0, |b| b.tab_count() as u32),
+                folder_count: cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
+                    .map_or(0, |(_, s)| s.path_count() as u32),
+                tabs,
+                folders,
+            }
         })
         .collect();
     SnapshotDetail {
@@ -728,6 +755,31 @@ pub async fn delete_old_snapshots(
             max_age: None,
         };
         Ok(db.prune(ctx.id, &policy, Utc::now())?)
+    })
+    .await
+}
+
+/// Save a new version of a workspace without some apps, tabs, folders or
+/// repositories. The version it starts from (default: the newest) is kept.
+#[tauri::command]
+pub async fn remove_from_workspace(
+    state: State<'_, AppState>,
+    workspace: String,
+    version: Option<u32>,
+    removals: Vec<RemovalDto>,
+) -> CmdResult<RemovedOutcome> {
+    let path = state.paths.db.clone();
+    blocking(move || {
+        let mut db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        let what: Vec<cf_app::edit::Removal> = removals.into_iter().map(Into::into).collect();
+        let done = cf_app::edit::remove_from_workspace(&mut db, ctx.id, version, &what)?;
+        Ok(RemovedOutcome {
+            version: done.version,
+            from_version: done.from_version,
+            note: done.note,
+            pinned: done.pinned,
+        })
     })
     .await
 }

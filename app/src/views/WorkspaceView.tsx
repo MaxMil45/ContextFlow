@@ -20,6 +20,7 @@ import {
   Trash2,
   LogOut,
   Clock,
+  X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -28,6 +29,7 @@ import { CaptureReview } from "../components/CaptureReview";
 import { CompareDialog } from "../components/CompareDialog";
 import { ConfirmDialog, DeleteWorkspaceDialog, EditWorkspaceDialog, TrustDialog } from "../components/dialogs";
 import { CleanupResults, CleanupSection, PlanItemStatus, PlanSummary } from "../components/CleanupSection";
+import { KeepDialog } from "../components/KeepDialog";
 import { IconPicker } from "../components/IconPicker";
 import { CommandsSection } from "../components/CommandsSection";
 import { ExportDialog } from "../components/ExportDialogs";
@@ -95,6 +97,8 @@ type Dialog =
   | "export"
   | "deleteOld"
   | { deleteVersion: number }
+  | { removeApp: { id: string; version: number } }
+  | "keep"
   | { compare: { from: number; to?: number } };
 
 type RestoreRun = {
@@ -411,7 +415,12 @@ export function WorkspaceView({ workspace, onChanged, onGone, showArchived, pend
               {snapshot.loading && !snapshot.data && <SkeletonText lines={4} />}
               {snapshot.data && <BrowserNotice snapshot={snapshot.data} />}
               {snapshot.data ? (
-                <Overview snapshot={snapshot.data} />
+                <Overview
+                  snapshot={snapshot.data}
+                  canEdit={!workspace.isArchived && workspace.isTrusted}
+                  onChoose={() => setDialog("keep")}
+                  onRemoveApp={(appId) => setDialog({ removeApp: { id: appId, version: snapshot.data!.version } })}
+                />
               ) : (
                 !snapshot.loading && (
                   <Empty icon={Camera} title="Nothing saved yet">
@@ -618,6 +627,40 @@ export function WorkspaceView({ workspace, onChanged, onGone, showArchived, pend
           </p>
         </ConfirmDialog>
       )}
+      {dialog === "keep" && snapshot.data && (
+        <KeepDialog
+          workspace={id}
+          label={name}
+          snapshot={snapshot.data}
+          onSaved={(done) => {
+            setSelectedVersion(undefined);
+            refresh();
+            toast.show(`Saved version ${done.version} of “${name}”: ${done.note}`);
+          }}
+          onClose={() => setDialog(undefined)}
+        />
+      )}
+      {typeof dialog === "object" && "removeApp" in dialog && (
+        <ConfirmDialog
+          title={`Remove ${friendlyAppName(dialog.removeApp.id)}?`}
+          confirmLabel="Remove and save"
+          action={async () => {
+            const done = await api.removeFromWorkspace(id, dialog.removeApp.version, [
+              { kind: "app", applicationId: dialog.removeApp.id },
+            ]);
+            setSelectedVersion(undefined);
+            refresh();
+            toast.show(`Saved version ${done.version} of “${name}” without ${friendlyAppName(dialog.removeApp.id)}`);
+          }}
+          onClose={() => setDialog(undefined)}
+        >
+          <p>
+            Saves version {history.data?.[0] ? history.data[0].version + 1 : dialog.removeApp.version + 1} of{" "}
+            <strong>{name}</strong> without {friendlyAppName(dialog.removeApp.id)}, its windows and its saved tabs or
+            folders. Version {dialog.removeApp.version} is kept, and you can go back to it from History.
+          </p>
+        </ConfirmDialog>
+      )}
       {typeof dialog === "object" && "deleteVersion" in dialog && (
         <ConfirmDialog
           title={`Delete version ${dialog.deleteVersion}?`}
@@ -688,7 +731,17 @@ function HistoryRow({
 }
 
 /** "Where you left off": the first thing you see when you open a workspace. */
-function Overview({ snapshot }: { snapshot: SnapshotDetail }) {
+function Overview({
+  snapshot,
+  canEdit,
+  onChoose,
+  onRemoveApp,
+}: {
+  snapshot: SnapshotDetail;
+  canEdit: boolean;
+  onChoose: () => void;
+  onRemoveApp: (applicationId: string) => void;
+}) {
   const windows = snapshot.applications.reduce((n, a) => n + a.windowCount, 0);
   const note = snapshot.notes.at(-1);
   const repo = snapshot.repositories[0];
@@ -733,8 +786,13 @@ function Overview({ snapshot }: { snapshot: SnapshotDetail }) {
       <section className="card">
         <header className="card-header">
           <h3>What comes back</h3>
+          {canEdit && (
+            <button className="ghost small" onClick={onChoose} data-tip="Take apps, tabs, folders or repositories out (saves a new version)">
+              Choose what to keep…
+            </button>
+          )}
         </header>
-        <AppList applications={snapshot.applications} />
+        <AppList applications={snapshot.applications} onRemove={canEdit ? onRemoveApp : undefined} />
         {snapshot.repositories.length > 0 && (
           <>
             <h4>Repositories</h4>
@@ -756,7 +814,16 @@ function Overview({ snapshot }: { snapshot: SnapshotDetail }) {
 }
 
 /** The applications a version brings back, one row each. */
-function AppList({ applications, className }: { applications: SnapshotDetail["applications"]; className?: string }) {
+function AppList({
+  applications,
+  className,
+  onRemove,
+}: {
+  applications: SnapshotDetail["applications"];
+  className?: string;
+  /** Shows a remove button on each row. */
+  onRemove?: (applicationId: string) => void;
+}) {
   return (
     <ul className={className ? `app-list ${className}` : "app-list"}>
       {applications.map((a) => (
@@ -764,6 +831,16 @@ function AppList({ applications, className }: { applications: SnapshotDetail["ap
           <AppIcon applicationId={a.applicationId} />
           <span className="app-name" title={a.applicationId}>{friendlyAppName(a.applicationId)}</span>
           <span className="muted small">{appSummary(a)}</span>
+          {onRemove && (
+            <button
+              className="ghost icon"
+              aria-label={`Remove ${friendlyAppName(a.applicationId)} from this workspace`}
+              data-tip="Stop bringing this back (saves a new version)"
+              onClick={() => onRemove(a.applicationId)}
+            >
+              <X size={14} aria-hidden />
+            </button>
+          )}
         </li>
       ))}
     </ul>

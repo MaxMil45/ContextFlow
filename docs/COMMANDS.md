@@ -107,6 +107,7 @@ back.
 | `workspace archive <NAME>` / `unarchive <NAME>` | Hide a workspace without deleting it, and bring it back. |
 | `workspace delete <NAME>` | Permanently delete a workspace and all its snapshots. |
 | `workspace trust <NAME>` | Review and approve an imported workspace so it can be restored. `--yes` approves without asking. |
+| `workspace remove <NAME> [--app ID]... [--tab APP:WINDOW:TAB]... [--folder APP:WINDOW]... [--repo PATH]... [--version N] [--dry-run]` | (Hidden, advanced.) Save a new version without those apps (and their windows), browser tabs, window folders or repositories. Positions count from 0. The version it starts from (default: the newest) is kept. `--dry-run` shows what would go and saves nothing. |
 | `workspace save-mode <NAME> [MODE]` | What happens when you switch away: `auto` saves its changes, `notify` saves and says so, `fixed` never saves, so it always restores as captured. |
 
 ### `cleanup …`

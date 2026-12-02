@@ -6,6 +6,7 @@ pub mod autosave;
 pub mod capture;
 pub mod commands;
 pub mod display;
+pub mod edit;
 pub mod health;
 pub mod icons;
 pub mod logging;

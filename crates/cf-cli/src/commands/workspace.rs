@@ -10,7 +10,7 @@ use cf_storage::Database;
 use super::util::{fmt_versions, require_yes};
 use crate::WorkspaceCmd;
 
-pub(crate) fn workspace(db: &Database, paths: &Paths, cmd: WorkspaceCmd) -> Result<()> {
+pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> Result<()> {
     match cmd {
         WorkspaceCmd::Create { name, description } => {
             let ctx = db.create_context(&name, description.as_deref())?;
@@ -42,6 +42,15 @@ pub(crate) fn workspace(db: &Database, paths: &Paths, cmd: WorkspaceCmd) -> Resu
                 );
             }
         }
+        WorkspaceCmd::Remove {
+            name,
+            apps,
+            tabs,
+            folders,
+            repos,
+            version,
+            dry_run,
+        } => remove(db, &name, apps, &tabs, &folders, repos, version, dry_run)?,
         WorkspaceCmd::Rename { name, new_name } => {
             let ctx = db.find_context(&name)?;
             let renamed = db.rename_context(ctx.id, &new_name)?;
@@ -162,5 +171,75 @@ fn trust(db: &Database, name: &str, yes: bool) -> Result<()> {
     }
     db.set_trusted(ctx.id, true)?;
     println!("Approved '{}'.", ctx.name);
+    Ok(())
+}
+
+/// Parse `APP:WINDOW[:TAB]` (the app id may itself not contain a colon).
+fn parse_place(text: &str, parts: usize) -> Result<(String, Vec<usize>)> {
+    let pieces: Vec<&str> = text.split(':').collect();
+    if pieces.len() != parts + 1 {
+        bail!(
+            "'{text}' should look like APP:WINDOW{}",
+            if parts == 2 { ":TAB" } else { "" }
+        );
+    }
+    let numbers = pieces[1..]
+        .iter()
+        .map(|n| {
+            n.parse::<usize>()
+                .map_err(|_| anyhow::anyhow!("'{n}' in '{text}' is not a number"))
+        })
+        .collect::<Result<_>>()?;
+    Ok((pieces[0].to_string(), numbers))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remove(
+    db: &mut Database,
+    name: &str,
+    apps: Vec<String>,
+    tabs: &[String],
+    folders: &[String],
+    repos: Vec<String>,
+    version: Option<u32>,
+    dry_run: bool,
+) -> Result<()> {
+    use cf_app::edit::{self, Removal};
+    let mut what: Vec<Removal> = apps.into_iter().map(Removal::App).collect();
+    for t in tabs {
+        let (app, n) = parse_place(t, 2)?;
+        what.push(Removal::Tab {
+            app,
+            window: n[0],
+            tab: n[1],
+        });
+    }
+    for f in folders {
+        let (app, n) = parse_place(f, 1)?;
+        what.push(Removal::Folder { app, window: n[0] });
+    }
+    what.extend(repos.into_iter().map(Removal::Repo));
+
+    let ctx = db.find_context(name)?;
+    if dry_run {
+        let base = db.get_snapshot(ctx.id, version)?;
+        let after = edit::remove(&base.payload, &what)?;
+        println!(
+            "Would save a new version of '{}' from version {}:",
+            ctx.name, base.version
+        );
+        for note in &after.notes[base.payload.notes.len()..] {
+            println!("  {note}");
+        }
+        return Ok(());
+    }
+    let done = edit::remove_from_workspace(db, ctx.id, version, &what)?;
+    println!(
+        "Saved version {} of '{}' from version {} ({}). Version {} is kept.",
+        done.version, ctx.name, done.from_version, done.note, done.from_version
+    );
+    if let Some(p) = done.pinned {
+        println!("Version {p} is still the pinned one; the new version is not.");
+    }
     Ok(())
 }

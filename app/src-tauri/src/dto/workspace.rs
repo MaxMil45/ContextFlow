@@ -114,6 +114,29 @@ pub struct ApplicationEntry {
     pub tab_count: u32,
     /// VS Code folders saved, else 0.
     pub folder_count: u32,
+    /// Each saved browser tab, with the position needed to remove it.
+    pub tabs: Vec<TabEntry>,
+    /// Each window's saved folder, with the position needed to remove it.
+    pub folders: Vec<FolderEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct TabEntry {
+    pub window: u32,
+    pub tab: u32,
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct FolderEntry {
+    pub window: u32,
+    pub name: String,
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -157,6 +180,67 @@ pub struct CaptureRequest {
     #[serde(default)]
     #[ts(optional)]
     pub repos: Option<Vec<String>>,
+}
+
+/// One thing to take out of a workspace's contents.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum RemovalDto {
+    /// An app and all its windows.
+    #[serde(rename_all = "camelCase")]
+    App { application_id: String },
+    /// One browser tab (positions counted from 0).
+    #[serde(rename_all = "camelCase")]
+    Tab {
+        application_id: String,
+        window: u32,
+        tab: u32,
+    },
+    /// The folder of one editor, Explorer or terminal window.
+    #[serde(rename_all = "camelCase")]
+    Folder { application_id: String, window: u32 },
+    /// A tracked Git repository.
+    Repo { path: String },
+}
+
+impl From<RemovalDto> for cf_app::edit::Removal {
+    fn from(r: RemovalDto) -> Self {
+        use cf_app::edit::Removal;
+        match r {
+            RemovalDto::App { application_id } => Removal::App(application_id),
+            RemovalDto::Tab {
+                application_id,
+                window,
+                tab,
+            } => Removal::Tab {
+                app: application_id,
+                window: window as usize,
+                tab: tab as usize,
+            },
+            RemovalDto::Folder {
+                application_id,
+                window,
+            } => Removal::Folder {
+                app: application_id,
+                window: window as usize,
+            },
+            RemovalDto::Repo { path } => Removal::Repo(path),
+        }
+    }
+}
+
+/// The version saved by taking something out of a workspace.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct RemovedOutcome {
+    pub version: u32,
+    pub from_version: u32,
+    /// What was removed, in words ("Removed chess").
+    pub note: String,
+    /// The pinned version, if there is one; the new version is not it.
+    pub pinned: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

@@ -1,7 +1,7 @@
 // The interface against the sample backend. Each test guards something that
 // was fixed by looking at the real screens, so it can't quietly come back.
 
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -132,5 +132,55 @@ describe("Saving when you leave", () => {
     await switchTo("Uni");
     expect(await screen.findByText(/Couldn't save/)).toBeInTheDocument();
     expect(screen.getByText(/the disk is full/)).toBeInTheDocument();
+  });
+});
+
+describe("Removing an app from a workspace", () => {
+  it("asks first, then saves a new version without it and keeps the old one", async () => {
+    const user = await open("Spider");
+    const remove = await screen.findByRole("button", { name: /^Remove .*Spotify.* from this workspace$/i });
+    await user.click(remove);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Saves version 5/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Version 4 is kept/)).toBeInTheDocument();
+    // Asking is not doing: the row is still there behind the dialog.
+    expect(screen.getAllByRole("button", { name: /^Remove .* from this workspace$/ })).toHaveLength(5);
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove and save" }));
+    await screen.findByText(/Saved version 5 of “Spider” without/);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Remove .*Spotify/i })).not.toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByRole("tab", { name: /History/ }));
+    expect(await screen.findByRole("heading", { name: /Version 5/ })).toBeInTheDocument();
+  });
+
+  it("lets you untick tabs and a folder, then saves a new version without them", async () => {
+    const user = await open("Spider");
+    await user.click(await screen.findByRole("button", { name: "Choose what to keep…" }));
+    const dialog = await screen.findByRole("dialog");
+    // Nothing is unticked yet, so there is nothing to save.
+    expect(within(dialog).getByRole("button", { name: "Save new version" })).toBeDisabled();
+
+    await user.click(within(dialog).getByText("7 tabs"));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Mail" }));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Calendar" }));
+    await user.click(within(dialog).getByText("2 folders"));
+    await user.click(within(dialog).getByRole("checkbox", { name: "C:\work\docs" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save without 3" }));
+
+    await screen.findByText(/Saved version 5 of “Spider”/);
+    await user.click(await screen.findByRole("button", { name: "Choose what to keep…" }));
+    const again = await screen.findByRole("dialog");
+    await user.click(within(again).getByText("5 tabs"));
+    expect(within(again).queryByRole("checkbox", { name: "Mail" })).not.toBeInTheDocument();
+    expect(within(again).getByRole("checkbox", { name: "Docs" })).toBeInTheDocument();
+  });
+
+  it("puts a remove button on every app row", async () => {
+    await open("Chess");
+    expect(await screen.findAllByRole("button", { name: /^Remove .* from this workspace$/ })).toHaveLength(5);
   });
 });

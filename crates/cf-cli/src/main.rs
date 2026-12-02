@@ -350,6 +350,30 @@ pub(crate) enum WorkspaceCmd {
         #[arg(value_parser = ["auto", "notify", "fixed"])]
         mode: Option<String>,
     },
+    /// Save a new version of a workspace without some apps, browser tabs,
+    /// folders or repositories. The version you start from is kept.
+    #[command(hide = true)]
+    Remove {
+        name: String,
+        /// An application id to take out, with all its windows (repeatable).
+        #[arg(long = "app")]
+        apps: Vec<String>,
+        /// A browser tab, as `APP:WINDOW:TAB` with numbers counted from 0.
+        #[arg(long = "tab")]
+        tabs: Vec<String>,
+        /// A window's folder, as `APP:WINDOW`; the window itself stays.
+        #[arg(long = "folder")]
+        folders: Vec<String>,
+        /// A tracked Git repository, by path.
+        #[arg(long = "repo")]
+        repos: Vec<String>,
+        /// Start from this version instead of the newest.
+        #[arg(long)]
+        version: Option<u32>,
+        /// Show what would be removed and save nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]

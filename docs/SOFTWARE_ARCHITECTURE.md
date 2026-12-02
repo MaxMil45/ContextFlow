@@ -780,6 +780,19 @@ canonical bytes are what is stored.
 * Each snapshot records its **origin**: `manual` (Capture, quick capture,
   CLI) or `auto` (switch, leave, checkpoint).
 * A database trigger aborts any `UPDATE` of a snapshot row.
+* **A hand-edited version.** Taking an app, a browser tab, a folder or a
+  repository out of a workspace never changes a snapshot. `cf-app::edit::remove`
+  (a pure function over the payload) returns a copy without them, and
+  `remove_from_workspace` saves it as the next version with origin `manual`, a
+  note per removal ("Removed chess") appended to `notes`, and
+  `metadata.edited_by_hand`. Unknown apps, windows, tabs or repositories are an
+  error, removing nothing is an error, and an archived or untrusted workspace is
+  refused. Removing an app takes its windows with it; removing a tab keeps the
+  active tab pointing at the same tab; removing a folder clears it from the
+  window's saved state and the window stays. A pinned version stays pinned.
+  Removing the last app leaves a version with no applications, which the
+  auto-save rules treat as "nothing tracked" (leaving that workspace saves
+  nothing).
 
 > **Why a counter, not `MAX(version)+1`.** With `MAX`, deleting the newest
 > version and saving again would create a second, different "v7". Anything

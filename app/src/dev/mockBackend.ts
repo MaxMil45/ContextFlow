@@ -4,6 +4,7 @@
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
+import type { RemovalDto } from "../bindings/RemovalDto";
 import type {
   AppInfo,
   BrowserStatus,
@@ -56,20 +57,61 @@ const workspaces: WorkspaceSummary[] = [
   workspace("c4f2e8a1-7d3b-49c6-a5e0-2b8d1f6c9a37", "Brand new workspace"),
 ];
 
+/** What was taken out in this session, one entry per new version (see `remove_from_workspace`). */
+const removed = new Map<string, RemovalDto[][]>();
+
+/** The sample history plus the versions saved by removing things, newest first. */
+const versions = (id: string): SnapshotEntry[] => {
+  const base = history[id] ?? [];
+  const top = base[0]?.version ?? 0;
+  const added = (removed.get(id) ?? []).map((_, i) => entry(top + i + 1, 0));
+  return [...added.reverse(), ...base];
+};
+
+const sampleTabs = ["Docs", "Issue tracker", "Pull request", "Search", "Mail", "Calendar", "Notes"].map((title, tab) => ({
+  window: 0,
+  tab,
+  title,
+  url: `https://example.com/${tab}`,
+}));
+const sampleFolders = (a: string) =>
+  a === "code"
+    ? [
+        { window: 0, name: "spider", path: "C:\work\spider" },
+        { window: 1, name: "docs", path: "C:\work\docs" },
+      ]
+    : [];
+
 const detail = (id: string, version?: number): SnapshotDetail => {
-  const e = (version ? history[id]?.find((s) => s.version === version) : history[id]?.[0]) ?? entry(1, 5);
+  const all = versions(id);
+  const e = (version ? all.find((s) => s.version === version) : all[0]) ?? entry(1, 5);
+  const top = history[id]?.[0]?.version ?? 0;
+  const gone = (removed.get(id) ?? []).slice(0, Math.max(0, e.version - top)).flat();
+  const goneApps = new Set(gone.flatMap((r) => (r.kind === "app" ? [r.applicationId] : [])));
+  const notes = id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" ? ["Fixing the retry logic in the fetcher"] : [];
+  const app = (applicationId: string, windowCount: number, tabs: boolean) => {
+    const t = tabs
+      ? sampleTabs.filter((x) => !gone.some((r) => r.kind === "tab" && r.applicationId === applicationId && r.tab === x.tab))
+      : [];
+    const f = sampleFolders(applicationId).filter(
+      (x) => !gone.some((r) => r.kind === "folder" && r.applicationId === applicationId && r.window === x.window),
+    );
+    return { applicationId, windowCount, tabCount: t.length, folderCount: f.length, tabs: t, folders: f };
+  };
   return {
     ...e,
-    notes: id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" ? ["Fixing the retry logic in the fetcher"] : [],
+    notes: gone.length ? [...notes, "Removed some things"] : notes,
     monitorCount: 2,
     applications: [
-      { applicationId: "code", windowCount: 2, tabCount: 0, folderCount: 2 },
-      { applicationId: "chrome", windowCount: 1, tabCount: 7, folderCount: 0 },
-      { applicationId: "windowsterminal", windowCount: 1, tabCount: 0, folderCount: 2 },
-      { applicationId: "explorer", windowCount: 1, tabCount: 0, folderCount: 1 },
-      { applicationId: "spotify", windowCount: 1, tabCount: 0, folderCount: 0 },
-    ],
-    repositories: [{ path: "C:\\work\\spider", branch: "retry-fix", staged: 1, modified: 3, untracked: 0 }],
+      app("code", 2, false),
+      app("chrome", 1, true),
+      { ...app("windowsterminal", 1, false), folderCount: 2 },
+      { ...app("explorer", 1, false), folderCount: 1 },
+      app("spotify", 1, false),
+    ].filter((a) => !goneApps.has(a.applicationId)),
+    repositories: gone.some((r) => r.kind === "repo")
+      ? []
+      : [{ path: "C:\work\spider", branch: "retry-fix", staged: 1, modified: 3, untracked: 0 }],
   };
 };
 
@@ -156,7 +198,11 @@ const info: AppInfo = {
 
 /** Save settings changed in this session (the sample data itself is never edited). */
 const saveModes = new Map<string, SaveMode>();
-const withMode = (w: WorkspaceSummary): WorkspaceSummary => ({ ...w, saveMode: saveModes.get(w.id) ?? w.saveMode });
+const withMode = (w: WorkspaceSummary): WorkspaceSummary => ({
+  ...w,
+  saveMode: saveModes.get(w.id) ?? w.saveMode,
+  latest: versions(w.id)[0] ?? null,
+});
 
 const find = (id: unknown) => workspaces.find((w) => w.id === id || w.name === id) ?? workspaces[0]!;
 
@@ -168,10 +214,10 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
     case "list_workspaces":
       return workspaces.filter((w) => args.includeArchived || !w.isArchived).map(withMode);
     case "list_snapshots":
-      return history[find(args.workspace).id] ?? [];
+      return versions(find(args.workspace).id);
     case "get_snapshot": {
       const w = find(args.workspace);
-      if (!history[w.id]?.length) throw { code: "not_found", message: "this workspace has no snapshots yet" };
+      if (!versions(w.id).length) throw { code: "not_found", message: "this workspace has no snapshots yet" };
       return detail(w.id, (args.version as number | null) ?? undefined);
     }
     case "list_restore_runs":
@@ -218,6 +264,15 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       return withMode(find(args.workspace));
     case "set_pinned_version":
       return { ...find(args.workspace), pinnedVersion: args.version };
+    case "remove_from_workspace": {
+      const w = find(args.workspace);
+      const list = removed.get(w.id) ?? [];
+      const what = args.removals as RemovalDto[];
+      const from = versions(w.id)[0]?.version ?? 0;
+      removed.set(w.id, [...list, what]);
+      const note = what.map((r) => `Removed ${r.kind === "app" ? r.applicationId : r.kind}`).join("; ");
+      return { version: from + 1, fromVersion: (args.version as number | null) ?? from, note, pinned: w.pinnedVersion };
+    }
     case "delete_old_snapshots":
       return [1, 2];
     case "restore_workspace":
@@ -278,6 +333,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
 
 export function installMockBackend() {
   saveModes.clear();
+  removed.clear();
   mockWindows("main");
   mockIPC((cmd, payload) => answer(cmd, (payload ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   console.info("[mock] ContextFlow preview with sample data");

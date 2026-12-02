@@ -106,6 +106,7 @@ pub fn run() {
             commands::set_pinned_version,
             commands::delete_snapshot,
             commands::delete_old_snapshots,
+            commands::remove_from_workspace,
             commands::get_trust_review,
             commands::approve_workspace,
             cleanup_commands::list_running_apps,

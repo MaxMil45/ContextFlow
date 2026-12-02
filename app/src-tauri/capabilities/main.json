@@ -29,6 +29,7 @@
     "allow-set-pinned-version",
     "allow-delete-snapshot",
     "allow-delete-old-snapshots",
+    "allow-remove-from-workspace",
     "allow-get-trust-review",
     "allow-approve-workspace",
     "allow-list-running-apps",

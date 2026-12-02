@@ -1,5 +1,7 @@
-import { CornerDownLeft } from "lucide-react";
+import { CornerDownLeft, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+
+import { Kbd } from "./ui";
 
 export type PaletteCommand = { id: string; label: string; hint?: string; run: () => void };
 
@@ -87,16 +89,19 @@ export function Palette({
           } else if (e.key === "Enter") run(all[index]);
         }}
       >
-        <input
-          ref={input}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Find a workspace, action, or a tab, folder or note you saved…"
-          aria-label="Search workspaces and actions"
-          role="combobox"
-          aria-expanded
-          aria-controls="palette-list"
-        />
+        <div className="palette-input-wrap">
+          <Search size={16} aria-hidden />
+          <input
+            ref={input}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Find a workspace, action, or a tab, folder or note you saved…"
+            aria-label="Search workspaces and actions"
+            role="combobox"
+            aria-expanded
+            aria-controls="palette-list"
+          />
+        </div>
         <div className="palette-list" id="palette-list" role="listbox" ref={list}>
           {all.length === 0 && <div className="palette-empty">Nothing matches “{query}”.</div>}
           {all.map((c, i) => (
@@ -115,11 +120,18 @@ export function Palette({
           ))}
         </div>
         <div className="palette-foot">
-          <span>↑↓ to move</span>
           <span>
-            <CornerDownLeft size={11} style={{ verticalAlign: "-1px" }} aria-hidden /> to run
+            <Kbd>↑↓</Kbd> to move
           </span>
-          <span>Esc to close</span>
+          <span>
+            <Kbd>
+              <CornerDownLeft size={10} style={{ verticalAlign: "-1px" }} aria-hidden />
+            </Kbd>{" "}
+            to run
+          </span>
+          <span>
+            <Kbd>Esc</Kbd> to close
+          </span>
         </div>
       </div>
     </div>

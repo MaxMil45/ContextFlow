@@ -1,8 +1,9 @@
-import { ChevronDown, ChevronRight, History, Keyboard, Lock, Plus, Search, Settings, Undo2 } from "lucide-react";
+import { ChevronDown, ChevronRight, History, Keyboard, Lock, Monitor, Moon, Plus, Search, Settings, Sun, Undo2 } from "lucide-react";
 
 import { Kbd, SkeletonList, WorkspaceDot } from "../components/ui";
 import { relativeTime } from "../format";
 import type { WorkspaceSummary } from "../ipc/client";
+import { nextTheme, themeLabel, useTheme } from "../theme";
 
 type Props = {
   workspaces: WorkspaceSummary[] | undefined;
@@ -40,6 +41,11 @@ export function Sidebar({
   parked,
   onResume,
 }: Props) {
+  const [theme, setTheme] = useTheme();
+  const next = nextTheme(theme);
+  const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
+  const themeTip = `Theme: ${themeLabel(theme)} — switch to ${themeLabel(next)}`;
+
   const live = workspaces?.filter((w) => !w.isArchived) ?? [];
   const archived = workspaces?.filter((w) => w.isArchived) ?? [];
 
@@ -69,15 +75,34 @@ export function Sidebar({
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
-      <div className="sidebar-head">
-        <span className="sidebar-label">Workspaces</span>
-        <button className="ghost icon" onClick={onNew} aria-label="New workspace" data-tip="New workspace (Ctrl+N)">
-          <Plus size={16} />
+      <div className="brand-bar">
+        <div className="brand-identity">
+          <span className="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <rect x="2" y="2.5" width="7.5" height="7.5" rx="2" fill="currentColor" opacity="0.95" />
+              <rect x="6.5" y="6" width="7.5" height="7.5" rx="2" fill="currentColor" opacity="0.48" />
+            </svg>
+          </span>
+          <span className="brand-name">ContextFlow</span>
+        </div>
+        <button
+          className="ghost icon"
+          onClick={() => setTheme(next)}
+          aria-label={themeTip}
+          data-tip={themeTip}
+        >
+          <ThemeIcon size={15} aria-hidden />
         </button>
       </div>
       <button className="search-hint" onClick={onPalette}>
-        <Search size={14} aria-hidden /> Search <Kbd>Ctrl K</Kbd>
+        <Search size={14} aria-hidden /> Search… <Kbd>Ctrl K</Kbd>
       </button>
+      <div className="sidebar-head">
+        <span className="sidebar-label">Workspaces</span>
+        <button className="ghost icon" onClick={onNew} aria-label="New workspace" data-tip="New workspace (Ctrl+N)">
+          <Plus size={15} />
+        </button>
+      </div>
       {parked.length > 0 && (
         <button className="resume-pill" onClick={onResume} data-tip="Come back to what you parked">
           <Undo2 size={14} aria-hidden /> Resume {parked[0]!.name}

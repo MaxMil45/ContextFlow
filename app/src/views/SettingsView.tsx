@@ -1,4 +1,4 @@
-import { Database, Globe, KeyRound, RotateCcw, SlidersHorizontal, Wrench, type LucideIcon } from "lucide-react";
+import { Database, Globe, KeyRound, Monitor, Moon, RotateCcw, SlidersHorizontal, Sun, Wrench, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { ConfirmDialog } from "../components/dialogs";
@@ -6,6 +6,7 @@ import { ExportDialog, ImportFlow } from "../components/ExportDialogs";
 import { Badge, ErrorBanner, Notice, SkeletonText, Spinner } from "../components/ui";
 import { plural } from "../format";
 import { useCommand } from "../hooks";
+import { useTheme, type ThemeMode } from "../theme";
 import {
   api,
   toCommandError,
@@ -82,7 +83,7 @@ function Toggle({
 }) {
   return (
     <label className="toggle">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>
         {children}
         {hint && <span className="muted small block">{hint}</span>}
@@ -233,6 +234,12 @@ const NAV: Array<["general" | "capture" | "restore" | "data" | "advanced", strin
   ["advanced", "Advanced", Wrench],
 ];
 
+const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; icon: LucideIcon }> = [
+  { value: "system", label: "System", icon: Monitor },
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+];
+
 export function SettingsView({
   info,
   onWorkspacesChanged,
@@ -240,6 +247,7 @@ export function SettingsView({
   info: AppInfo | undefined;
   onWorkspacesChanged?: () => void;
 }) {
+  const [theme, setTheme] = useTheme();
   const loaded = useCommand(() => api.getSettings(), []);
   const browser = useCommand(() => api.getBrowserStatus(), []);
   const hotkeys = useCommand(() => api.getHotkeyStatus(), []);
@@ -324,6 +332,33 @@ export function SettingsView({
             ))}
           </nav>
           <div className="settings-panels">
+      <section className="card" hidden={tab !== "general"}>
+        <h3>Appearance</h3>
+        <div className="field number-field">
+          <span>
+            <span className="field-label block">Theme</span>
+            <span className="muted small">
+              Applies immediately to this window. System follows your Windows colour mode.
+            </span>
+          </span>
+          <div className="theme-segment" role="radiogroup" aria-label="Theme">
+            {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
+              <label key={value} className={`theme-option${theme === value ? " selected" : ""}`}>
+                <input
+                  type="radio"
+                  name="app-theme"
+                  value={value}
+                  checked={theme === value}
+                  onChange={() => setTheme(value)}
+                />
+                <Icon size={14} aria-hidden />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </section>
+
       <section className="card" hidden={tab !== "general"}>
         <h3>General</h3>
         <Toggle

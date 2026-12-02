@@ -70,7 +70,7 @@ export function TimelineView({ onGoTo }: { onGoTo: (workspaceId: string) => void
                 const Icon = ICONS[e.kind as keyof typeof ICONS] ?? History;
                 return (
                   <li key={`${e.at}-${i}`} className="timeline-event">
-                    <span className="app-icon" aria-hidden>
+                    <span className="app-icon timeline-icon" data-kind={e.kind} aria-hidden>
                       <Icon size={15} />
                     </span>
                     <span className="timeline-event-text">
@@ -78,13 +78,13 @@ export function TimelineView({ onGoTo }: { onGoTo: (workspaceId: string) => void
                         {describe(e)}
                         {e.version !== null && <span className="muted"> · v{e.version}</span>}
                       </span>
-                      {e.note && <span className="muted small">“{e.note}”</span>}
+                      {e.note && <span className="timeline-note">“{e.note}”</span>}
                     </span>
-                    <span className="muted small num" title={absoluteTime(e.at)}>
+                    <span className="muted small num timeline-time" title={absoluteTime(e.at)}>
                       {new Date(e.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
                     </span>
                     {e.kind === "switch" && e.fromId && e.from && (
-                      <button className="ghost" onClick={() => onGoTo(e.fromId!)} data-tip={`Open ${e.from}`}>
+                      <button className="ghost small" onClick={() => onGoTo(e.fromId!)} data-tip={`Open ${e.from}`}>
                         Go back
                       </button>
                     )}

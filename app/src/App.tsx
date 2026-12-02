@@ -13,6 +13,7 @@ import { SettingsView } from "./views/SettingsView";
 import { TimelineView } from "./views/TimelineView";
 import { Sidebar } from "./views/Sidebar";
 import { WorkspaceView } from "./views/WorkspaceView";
+import { nextTheme, themeLabel, useTheme } from "./theme";
 
 const KIND_LABEL: Record<string, string> = {
   tab: "Tab",
@@ -37,6 +38,7 @@ export function App() {
 }
 
 function Shell() {
+  const [theme, setTheme] = useTheme();
   const [showArchived, setShowArchived] = useState(false);
   const workspaces = useCommand(() => api.listWorkspaces(showArchived), [showArchived]);
   const info = useCommand(() => api.appInfo(), []);
@@ -199,6 +201,12 @@ function Shell() {
     { id: "new", label: "New workspace…", hint: "Ctrl+N", run: () => setCreating(true) },
     { id: "settings", label: "Settings", hint: "Ctrl+,", run: () => setView("settings") },
     { id: "timeline", label: "Timeline", hint: "History", run: () => setView("timeline") },
+    {
+      id: "theme",
+      label: `Change theme (now: ${themeLabel(theme)})`,
+      hint: themeLabel(nextTheme(theme)),
+      run: () => setTheme(nextTheme(theme)),
+    },
     ...(parked.data?.length
       ? [{ id: "resume", label: `Resume ${parked.data[0]!.name}`, hint: "Parked", run: () => void resume() }]
       : []),

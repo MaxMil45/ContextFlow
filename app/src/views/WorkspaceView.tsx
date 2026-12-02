@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   ParkingCircle,
   ArrowRightLeft,
   Archive,
@@ -9,6 +10,8 @@ import {
   GitCompareArrows,
   History,
   Layers,
+  LayoutGrid,
+  Monitor,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -774,16 +777,31 @@ function Overview({
 
       <div className="stat-row">
         <div className="stat">
-          <div className="stat-value">{snapshot.applications.length}</div>
-          <div className="stat-label">{snapshot.applications.length === 1 ? "App" : "Apps"}</div>
+          <span className="stat-icon" aria-hidden>
+            <AppWindow size={16} />
+          </span>
+          <div className="stat-body">
+            <div className="stat-value">{snapshot.applications.length}</div>
+            <div className="stat-label">{snapshot.applications.length === 1 ? "App" : "Apps"}</div>
+          </div>
         </div>
         <div className="stat">
-          <div className="stat-value">{windows}</div>
-          <div className="stat-label">{windows === 1 ? "Window" : "Windows"}</div>
+          <span className="stat-icon" aria-hidden>
+            <LayoutGrid size={16} />
+          </span>
+          <div className="stat-body">
+            <div className="stat-value">{windows}</div>
+            <div className="stat-label">{windows === 1 ? "Window" : "Windows"}</div>
+          </div>
         </div>
         <div className="stat">
-          <div className="stat-value">{snapshot.monitorCount}</div>
-          <div className="stat-label">{snapshot.monitorCount === 1 ? "Monitor" : "Monitors"}</div>
+          <span className="stat-icon" aria-hidden>
+            <Monitor size={16} />
+          </span>
+          <div className="stat-body">
+            <div className="stat-value">{snapshot.monitorCount}</div>
+            <div className="stat-label">{snapshot.monitorCount === 1 ? "Monitor" : "Monitors"}</div>
+          </div>
         </div>
       </div>
 
@@ -802,9 +820,11 @@ function Overview({
             <h4>Repositories</h4>
             <ul className="repos">
               {snapshot.repositories.map((r) => (
-                <li key={r.path}>
-                  <span className="mono">{r.path}</span> <Badge tone="muted">{r.branch ?? "detached"}</Badge>{" "}
-                  <span className="muted">
+                <li key={r.path} className="repo-row">
+                  <GitBranch size={14} className="faint" aria-hidden />
+                  <span className="mono repo-path" title={r.path}>{r.path}</span>
+                  <Badge tone="accent">{r.branch ?? "detached"}</Badge>
+                  <span className="muted small">
                     {r.staged} staged, {r.modified} modified, {r.untracked} untracked
                   </span>
                 </li>

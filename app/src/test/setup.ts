@@ -47,6 +47,7 @@ for (const target of [globalThis, window]) {
 
 beforeEach(() => {
   memoryStorage.clear();
+  delete document.documentElement.dataset.theme;
   installMockBackend();
 });
 

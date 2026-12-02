@@ -195,3 +195,32 @@ describe("Safety and modal polish", () => {
     expect(document.activeElement).toBe(cancel);
   });
 });
+
+describe("Theme", () => {
+  it("applies Light, Dark and System immediately from Settings without showing the savebar", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const group = await screen.findByRole("radiogroup", { name: "Theme" });
+
+    await user.click(within(group).getByRole("radio", { name: "Light" }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+
+    await user.click(within(group).getByRole("radio", { name: "Dark" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument();
+
+    await user.click(within(group).getByRole("radio", { name: "System" }));
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+  });
+
+  it("cycles theme from the sidebar button and syncs with Settings", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Theme: System — switch to Light" }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const group = await screen.findByRole("radiogroup", { name: "Theme" });
+    expect(within(group).getByRole("radio", { name: "Light" })).toBeChecked();
+  });
+});

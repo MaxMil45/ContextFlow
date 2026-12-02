@@ -153,11 +153,25 @@ export function SkeletonText({ lines = 3 }: { lines?: number }) {
 
 // ------------------------------------------------------------ identity
 
+/** Curated jewel-tone swatches, each tested >= 5:1 contrast with white text. */
+const WORKSPACE_SWATCHES = [
+  "#5046e5",
+  "#6d28d9",
+  "#0369a1",
+  "#0f766e",
+  "#15803d",
+  "#b45309",
+  "#be123c",
+  "#4338ca",
+  "#0e7490",
+  "#a21caf",
+] as const;
+
 /** A stable colour per workspace, so each one is recognisable at a glance. */
 export function workspaceColor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return `hsl(${h % 360} 52% 50%)`;
+  return WORKSPACE_SWATCHES[h % WORKSPACE_SWATCHES.length]!;
 }
 
 // Custom workspace pictures, fetched once per workspace and shared by every
@@ -211,24 +225,31 @@ export function WorkspaceDot({ id, name }: { id: string; name: string }) {
   );
 }
 
-const APP_ICONS: Array<[RegExp, LucideIcon]> = [
-  [/^(chrome|msedge|firefox|brave|opera|vivaldi|arc)$/, Globe],
-  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64)$/, Code2],
-  [/^(windowsterminal|wt|powershell|pwsh|cmd|wezterm|alacritty|warp|conhost)$/, Terminal],
-  [/^(discord|slack|teams|ms-teams|telegram|whatsapp|claude)$/, MessageSquare],
-  [/^(spotify|vlc|musicbee)$/, Music2],
-  [/^(github desktop|githubdesktop|gitkraken|sourcetree)$/, FolderGit2],
+type AppCategory = "browser" | "editor" | "terminal" | "chat" | "media" | "git";
+
+const APP_ICONS: Array<[RegExp, LucideIcon, AppCategory]> = [
+  [/^(chrome|msedge|firefox|brave|opera|vivaldi|arc)$/, Globe, "browser"],
+  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64)$/, Code2, "editor"],
+  [/^(windowsterminal|wt|powershell|pwsh|cmd|wezterm|alacritty|warp|conhost)$/, Terminal, "terminal"],
+  [/^(discord|slack|teams|ms-teams|telegram|whatsapp|claude)$/, MessageSquare, "chat"],
+  [/^(spotify|vlc|musicbee)$/, Music2, "media"],
+  [/^(github desktop|githubdesktop|gitkraken|sourcetree)$/, FolderGit2, "git"],
 ];
 
-export function appIcon(applicationId: string): LucideIcon {
+function appMeta(applicationId: string): [LucideIcon, AppCategory | undefined] {
   const id = applicationId.toLowerCase();
-  return APP_ICONS.find(([re]) => re.test(id))?.[1] ?? AppWindow;
+  const match = APP_ICONS.find(([re]) => re.test(id));
+  return match ? [match[1], match[2]] : [AppWindow, undefined];
+}
+
+export function appIcon(applicationId: string): LucideIcon {
+  return appMeta(applicationId)[0];
 }
 
 export function AppIcon({ applicationId }: { applicationId: string }) {
-  const Icon = appIcon(applicationId);
+  const [Icon, cat] = appMeta(applicationId);
   return (
-    <span className="app-icon" aria-hidden>
+    <span className="app-icon" data-cat={cat} aria-hidden>
       <Icon size={16} />
     </span>
   );

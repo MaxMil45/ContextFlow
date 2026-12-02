@@ -16,11 +16,27 @@ pub enum PlaceError {
 /// tests can use a scripted fake instead of opening real windows.
 pub trait Desktop {
     fn windows(&self) -> Result<Vec<DiscoveredWindow>, String>;
+    /// Top-level windows open on other Windows virtual desktops (never moved
+    /// or closed; used so restore avoids launching a second copy).
+    fn other_desktop_windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
+        Ok(Vec::new())
+    }
     fn monitors(&self) -> Result<Vec<MonitorInfo>, String>;
     fn exe_exists(&self, path: &str) -> bool;
     /// Names of the immediate sub-folders of `dir` (empty if it can't be read).
     fn list_dirs(&self, dir: &str) -> Vec<String>;
     fn launch(&self, exe: &str, args: &[String], cwd: Option<&str>) -> Result<u32, String>;
+    /// Like [`launch`], passing workspace environment variables to the child.
+    fn launch_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &[(String, String)],
+    ) -> Result<u32, String> {
+        let _ = env;
+        self.launch(exe, args, cwd)
+    }
     /// Package id (`Family!AppId`) of a Microsoft Store app's executable.
     fn packaged_app_id(&self, exe: &str) -> Option<String>;
     /// Start a Microsoft Store app by its package id.
@@ -28,6 +44,17 @@ pub trait Desktop {
     /// Start `exe` with `args` to open another window of an app that is
     /// already known to be safe to launch (no shell, no inherited console).
     fn open_app_window(&self, exe: &str, args: &[String]) -> Result<(), String>;
+    /// Like [`open_app_window`], passing workspace environment variables when
+    /// ContextFlow is cold-starting the app.
+    fn open_app_window_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<(), String> {
+        let _ = env;
+        self.open_app_window(exe, args)
+    }
     /// Open a new browser window showing `urls` (one tab each, in order).
     fn open_browser_window(
         &self,
@@ -154,6 +181,9 @@ impl Desktop for Timed<'_> {
     fn windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
         timed(&self.scan, || self.inner.windows())
     }
+    fn other_desktop_windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
+        timed(&self.scan, || self.inner.other_desktop_windows())
+    }
     fn monitors(&self) -> Result<Vec<MonitorInfo>, String> {
         timed(&self.scan, || self.inner.monitors())
     }
@@ -166,6 +196,17 @@ impl Desktop for Timed<'_> {
     fn launch(&self, exe: &str, args: &[String], cwd: Option<&str>) -> Result<u32, String> {
         timed(&self.start, || self.inner.launch(exe, args, cwd))
     }
+    fn launch_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &[(String, String)],
+    ) -> Result<u32, String> {
+        timed(&self.start, || {
+            self.inner.launch_with_env(exe, args, cwd, env)
+        })
+    }
     fn packaged_app_id(&self, exe: &str) -> Option<String> {
         self.inner.packaged_app_id(exe)
     }
@@ -176,6 +217,16 @@ impl Desktop for Timed<'_> {
     }
     fn open_app_window(&self, exe: &str, args: &[String]) -> Result<(), String> {
         timed(&self.start, || self.inner.open_app_window(exe, args))
+    }
+    fn open_app_window_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<(), String> {
+        timed(&self.start, || {
+            self.inner.open_app_window_with_env(exe, args, env)
+        })
     }
     fn open_browser_window(
         &self,
@@ -250,6 +301,10 @@ impl Desktop for WindowsDesktop {
         cf_windows::enumerate_windows().map_err(|e| e.to_string())
     }
 
+    fn other_desktop_windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
+        cf_windows::enumerate_other_desktop_windows().map_err(|e| e.to_string())
+    }
+
     fn monitors(&self) -> Result<Vec<MonitorInfo>, String> {
         cf_windows::enumerate_monitors().map_err(|e| e.to_string())
     }
@@ -274,6 +329,16 @@ impl Desktop for WindowsDesktop {
         cf_windows::launch_process(exe, args, cwd).map_err(|e| e.to_string())
     }
 
+    fn launch_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &[(String, String)],
+    ) -> Result<u32, String> {
+        cf_windows::launch_process_with_env(exe, args, cwd, env).map_err(|e| e.to_string())
+    }
+
     fn packaged_app_id(&self, exe: &str) -> Option<String> {
         cf_windows::packaged_app_id(exe)
     }
@@ -284,6 +349,17 @@ impl Desktop for WindowsDesktop {
 
     fn open_app_window(&self, exe: &str, args: &[String]) -> Result<(), String> {
         cf_windows::launch_process(exe, args, None)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn open_app_window_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<(), String> {
+        cf_windows::launch_process_with_env(exe, args, None, env)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

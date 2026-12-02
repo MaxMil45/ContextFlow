@@ -34,6 +34,7 @@ import type { SaveMode } from "../bindings/SaveMode";
 import type { UiAction } from "../bindings/UiAction";
 import type { HealthCheck } from "../bindings/HealthCheck";
 import type { CommandSpecDto } from "../bindings/CommandSpecDto";
+import type { EnvEntryDto } from "../bindings/EnvEntryDto";
 import type { WorkspaceCommandsDto } from "../bindings/WorkspaceCommandsDto";
 import type { TimelineEntry } from "../bindings/TimelineEntry";
 import type { ParkedWorkspace } from "../bindings/ParkedWorkspace";
@@ -136,6 +137,14 @@ export const api = {
   getWorkspaceCommands: (workspace: string) => call<WorkspaceCommandsDto>("get_workspace_commands", { workspace }),
   setWorkspaceCommands: (workspace: string, commands: WorkspaceCommandsDto) =>
     call<WorkspaceCommandsDto>("set_workspace_commands", { workspace, commands }),
+  /** List a workspace's environment variable names (values stay on disk until revealed). */
+  getWorkspaceEnv: (workspace: string) => call<EnvEntryDto[]>("get_workspace_env", { workspace }),
+  revealWorkspaceEnvValue: (workspace: string, name: string) =>
+    call<string>("reveal_workspace_env_value", { workspace, name }),
+  setWorkspaceEnvVar: (workspace: string, name: string, value: string) =>
+    call<EnvEntryDto[]>("set_workspace_env_var", { workspace, name, value }),
+  removeWorkspaceEnvVar: (workspace: string, name: string) =>
+    call<EnvEntryDto[]>("remove_workspace_env_var", { workspace, name }),
   /** Park the workspace you're in, to come back to with Resume. */
   parkCurrent: (note?: string) => call<string>("park_current", { note: note?.trim() || null }),
   /** The workspace to come back to (taken off the stack); `null` when nothing is parked. */
@@ -246,6 +255,7 @@ export type {
   RemovedOutcome,
   CommandRun,
   CommandSpecDto,
+  EnvEntryDto,
   ParkedWorkspace,
   TimelineEntry,
   WorkspaceCommandsDto,

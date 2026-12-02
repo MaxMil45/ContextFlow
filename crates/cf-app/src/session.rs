@@ -458,7 +458,8 @@ pub fn leave_active_workspace(
     // Its stop commands run before anything is closed (they may need the programs).
     let commands = if db.is_trusted(ctx.id).unwrap_or(false) {
         let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_leave;
-        crate::commands::run_all(&specs, &ctx.name, "stop", log)
+        let env = db.workspace_env(ctx.id).unwrap_or_default();
+        crate::commands::run_all(&specs, &env, &ctx.name, "stop", log)
     } else {
         Vec::new()
     };
@@ -612,7 +613,10 @@ pub fn restore_workspace(
         if let Some(prev) = was_in.and_then(|p| db.find_context(&p.to_string()).ok()) {
             if db.is_trusted(prev.id).unwrap_or(false) {
                 let specs = db.workspace_commands(prev.id).unwrap_or_default().on_leave;
-                commands.extend(crate::commands::run_all(&specs, &prev.name, "stop", log));
+                let prev_env = db.workspace_env(prev.id).unwrap_or_default();
+                commands.extend(crate::commands::run_all(
+                    &specs, &prev_env, &prev.name, "stop", log,
+                ));
             }
         }
     }
@@ -654,6 +658,12 @@ pub fn restore_workspace(
     lap(&mut phases, &mut mark, "stop");
 
     let started = Utc::now();
+    // Only trusted workspaces may supply environment variables (and never on dry run).
+    let target_env = if !args.dry_run && db.is_trusted(ctx.id).unwrap_or(false) {
+        db.workspace_env(ctx.id).unwrap_or_default()
+    } else {
+        cf_core::WorkspaceEnv::default()
+    };
     let opts = RestoreOptions {
         timeout: args.timeout,
         only: args.only.clone(),
@@ -661,6 +671,7 @@ pub fn restore_workspace(
         max_tabs_per_window: args.max_tabs_per_window,
         overall_timeout: args.overall_timeout,
         cancel: args.cancel.clone(),
+        env: target_env.clone(),
         ..Default::default()
     };
     // The cleanup runs on its own thread while the desk comes up. The first
@@ -733,7 +744,13 @@ pub fn restore_workspace(
             db.set_active_context(Some(ctx.id))?;
             // Its start commands, once its programs are back (trusted is checked above).
             let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_enter;
-            commands.extend(crate::commands::run_all(&specs, &ctx.name, "start", log));
+            commands.extend(crate::commands::run_all(
+                &specs,
+                &target_env,
+                &ctx.name,
+                "start",
+                log,
+            ));
         } else if left_previous {
             db.set_active_context(None)?;
         }

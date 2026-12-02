@@ -224,3 +224,29 @@ describe("Theme", () => {
     expect(within(group).getByRole("radio", { name: "Light" })).toBeChecked();
   });
 });
+
+describe("Environment variables", () => {
+  it("keeps values masked on load, reveals on demand, and supports add and remove", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: "Focus rules" }));
+
+    expect(await screen.findByText("RUST_LOG")).toBeInTheDocument();
+    // Value is not sent or rendered until explicitly revealed.
+    expect(screen.queryByText("info")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show value for RUST_LOG" }));
+    expect(await screen.findByText("info")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Hide value for RUST_LOG" }));
+    expect(screen.queryByText("info")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Environment variable name"), "API_KEY");
+    await user.type(screen.getByLabelText("Environment variable value"), "secret-123");
+    await user.click(screen.getByRole("button", { name: "Save variable" }));
+
+    expect(await screen.findByText("API_KEY")).toBeInTheDocument();
+    expect(screen.queryByText("secret-123")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove API_KEY" }));
+    await waitFor(() => expect(screen.queryByText("API_KEY")).not.toBeInTheDocument());
+  });
+});

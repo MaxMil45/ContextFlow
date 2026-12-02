@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reveal-workspace-env-value"
+description = "Enables the reveal_workspace_env_value command without any pre-configured scope."
+commands.allow = ["reveal_workspace_env_value"]
+
+[[permission]]
+identifier = "deny-reveal-workspace-env-value"
+description = "Denies the reveal_workspace_env_value command without any pre-configured scope."
+commands.deny = ["reveal_workspace_env_value"]

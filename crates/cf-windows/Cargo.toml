@@ -27,5 +27,11 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# Virtual desktop queries (IVirtualDesktopManager) use Windows Shell COM.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+default-features = false
+features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"]
+
 [dev-dependencies]
 tempfile.workspace = true

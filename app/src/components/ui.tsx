@@ -26,6 +26,9 @@ import {
 
 import type { Tone } from "../format";
 import { api, type CommandError } from "../ipc/client";
+import { workspaceColor } from "../swatches";
+
+export { workspaceColor };
 
 // ------------------------------------------------------------ small pieces
 
@@ -153,27 +156,6 @@ export function SkeletonText({ lines = 3 }: { lines?: number }) {
 
 // ------------------------------------------------------------ identity
 
-/** Curated jewel-tone swatches, each tested >= 5:1 contrast with white text. */
-const WORKSPACE_SWATCHES = [
-  "#5046e5",
-  "#6d28d9",
-  "#0369a1",
-  "#0f766e",
-  "#15803d",
-  "#b45309",
-  "#be123c",
-  "#4338ca",
-  "#0e7490",
-  "#a21caf",
-] as const;
-
-/** A stable colour per workspace, so each one is recognisable at a glance. */
-export function workspaceColor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return WORKSPACE_SWATCHES[h % WORKSPACE_SWATCHES.length]!;
-}
-
 // Custom workspace pictures, fetched once per workspace and shared by every
 // place that shows the workspace (sidebar, page header).
 const iconCache = new Map<string, string | null>();
@@ -229,7 +211,7 @@ type AppCategory = "browser" | "editor" | "terminal" | "chat" | "media" | "git";
 
 const APP_ICONS: Array<[RegExp, LucideIcon, AppCategory]> = [
   [/^(chrome|msedge|firefox|brave|opera|vivaldi|arc)$/, Globe, "browser"],
-  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64)$/, Code2, "editor"],
+  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64|sublime_text|notepad\+\+|zed)$/, Code2, "editor"],
   [/^(windowsterminal|wt|powershell|pwsh|cmd|wezterm|alacritty|warp|conhost)$/, Terminal, "terminal"],
   [/^(discord|slack|teams|ms-teams|telegram|whatsapp|claude)$/, MessageSquare, "chat"],
   [/^(spotify|vlc|musicbee)$/, Music2, "media"],

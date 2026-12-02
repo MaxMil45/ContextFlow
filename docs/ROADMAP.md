@@ -98,6 +98,9 @@ against the live desktop.
 | Taking things out of a workspace (**×** on an app row, "Choose what to keep…") | Unit tests, interface tests against the sample backend, and a command-line run on a temporary database | Check 15 in section O of TESTING.md. |
 | Leaving a workspace says nothing about not saving (and a save switch) | Interface tests and autosave tests | Check 13 in section O of TESTING.md. |
 | "Delete older versions" in the History tab | Typecheck and the storage tests behind it | The button appears with two or more versions and keeps the newest and the pinned one. |
+| Virtual desktop awareness (skip apps already open on another desktop) | Fake-desktop engine tests (real restore, dry run, current-desktop priority, error fallback) and a Windows smoke test; probe with `cargo test -p cf-windows real_other_desktop_windows -- --ignored --nocapture` | Move an app to Desktop 2, restore a workspace containing it on Desktop 1: ContextFlow leaves it on Desktop 2, starts no second copy, and reports `Other desktop` (`OTHER_DESKTOP`). |
+| Per-workspace environment variables (Focus rules tab) | Core validation/redaction tests, storage export + raw-file backup scrubbing tests, engine cold-start vs running-editor tests, real PowerShell child-command env test, and masked/reveal UI tests | Add a variable in Focus rules, cold-start a terminal/editor or start command via restore: the child sees the variable, while exports, backups and logs never contain it. |
+| Additional editor adapters (Cursor, Windsurf, VS Code Insiders, Sublime Text, Notepad++) | Unit tests in `cf-detect` for titles, session/storage parsers, and `build_state` | Capture a workspace with any of these open and verify their folders/files are saved and reopened. |
 
 ---
 
@@ -117,10 +120,10 @@ None of these has a real user asking for it yet.
 
 | # | Improvement | Why | Size |
 |---|---|---|---|
-| 2 | **Virtual desktops** | Windows on another virtual desktop are ignored, which can start a second copy. **Needs a decision first.** Recommended: leave them where they are, and when a program already has a window on another desktop, don't start a second copy and say so. | 2 to 3 days |
-| 3 | **Environment variables per workspace** | For terminals and editors that ContextFlow starts (not ones already running, which keep theirs). Values may be secrets, so they must stay out of logs and exports. | 2 days |
+| 2 | **Virtual desktops**: **done 2 December 2026** | Windows on another virtual desktop are detected via `IVirtualDesktopManager` (shell-cloaked, non-UWP-frame windows only), left where they are, and reported as `Other desktop` (`OTHER_DESKTOP`) instead of launching a second copy. | Done |
+| 3 | **Environment variables per workspace**: **done 2 December 2026** | Local-only SQLite storage (`env_json`, migration 10), redacted `Debug`, scrubbed from user backups, excluded from exports and logs, masked on load with on-demand reveal in Focus rules, and injected only into freshly launched terminals, editors, and workspace start/stop commands. | Done |
 | 4 | **Every tab of an Explorer window** | Only the front tab is saved. Reopening tabs needs a reliable way to drive Explorer, which is not known yet. | Unknown |
-| 5 | **More apps** | `cf-detect` takes a new app as a table entry and a small module: Notepad++, Sublime Text, Office documents (from their recent lists). Pick by what the owner actually uses (this desk: Code, Chrome, Explorer, Discord, Docker Desktop, Claude); none of those needs a new module. | About a day each |
+| 5 | **More apps**: **editors done 2 December 2026** | Added `cf-detect` adapters for **Cursor**, **Windsurf**, **VS Code Insiders**, **Sublime Text** (`Session.sublime_session`), and **Notepad++** (full-path titles + `session.xml`). Office recent-document lists remain optional if ever requested. | Done (editors) |
 | 6 | **An updater** | People on an old build stay on it. Tauri has an updater; it needs signed update files. | 2 days, after signing |
 
 ### Only with evidence
@@ -191,9 +194,9 @@ So they are not proposed again without new facts.
   folders).
 * Known duplication left on purpose: the "close on outside click or Escape"
   code in `IconPicker.tsx` and the menu in `ui.tsx` (the menu also handles
-  arrow keys, so a shared hook would split its key handling), and
-  `WorkspaceView.tsx` at about 1,150 lines is the next file worth splitting
-  (its dialogs and the History tab could be their own files).
+  arrow keys, so a shared hook would split its key handling). `WorkspaceView.tsx`
+  has been split into `WorkspaceView.tsx`, `WorkspaceOverview.tsx`,
+  `WorkspaceHistory.tsx`, and `WorkspaceDialogs.tsx`.
 
 ---
 

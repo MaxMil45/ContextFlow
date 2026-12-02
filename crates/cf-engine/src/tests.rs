@@ -62,12 +62,18 @@ fn monitor(id: &str, primary: bool, rect: Rect) -> MonitorInfo {
     }
 }
 
+type EnvLaunch = (String, Vec<(String, String)>);
+
 /// A scripted desktop. Launching an app makes its configured windows appear.
 #[derive(Default)]
 struct Fake {
     monitors: Vec<MonitorInfo>,
     /// Windows already open before restore.
     open: RefCell<Vec<DiscoveredWindow>>,
+    /// Windows open on other virtual desktops before restore.
+    other_desktop: Vec<DiscoveredWindow>,
+    /// If true, `other_desktop_windows()` returns an error.
+    other_desktop_fails: bool,
     /// Windows that appear when an app (by id) is launched.
     on_launch: Vec<(String, Vec<DiscoveredWindow>)>,
     missing_exes: HashSet<String>,
@@ -97,6 +103,8 @@ struct Fake {
     pin_requests: RefCell<Vec<(String, Vec<String>)>>,
     /// Arguments of every `open_app_window` call (e.g. VS Code folders).
     app_window_opens: RefCell<Vec<Vec<String>>>,
+    /// Environment passed to each `launch_with_env` / `open_app_window_with_env`: (app_id, env).
+    launched_envs: RefCell<Vec<EnvLaunch>>,
     denied: HashSet<isize>,
     launched: RefCell<Vec<String>>,
     placed: RefCell<Vec<(isize, Rect, DisplayState)>>,
@@ -108,6 +116,13 @@ struct Fake {
 impl Desktop for Fake {
     fn windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
         Ok(self.open.borrow().clone())
+    }
+    fn other_desktop_windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
+        if self.other_desktop_fails {
+            Err("virtual desktop manager unavailable".into())
+        } else {
+            Ok(self.other_desktop.clone())
+        }
     }
     fn monitors(&self) -> Result<Vec<MonitorInfo>, String> {
         Ok(self.monitors.clone())
@@ -190,6 +205,29 @@ impl Desktop for Fake {
             }
         }
         Ok(())
+    }
+    fn open_app_window_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<(), String> {
+        self.launched_envs
+            .borrow_mut()
+            .push((application_id(exe), env.to_vec()));
+        self.open_app_window(exe, args)
+    }
+    fn launch_with_env(
+        &self,
+        exe: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &[(String, String)],
+    ) -> Result<u32, String> {
+        self.launched_envs
+            .borrow_mut()
+            .push((application_id(exe), env.to_vec()));
+        self.launch(exe, args, cwd)
     }
     fn launch(&self, exe: &str, _args: &[String], _cwd: Option<&str>) -> Result<u32, String> {
         let id = application_id(exe);
@@ -1060,6 +1098,198 @@ fn reopened_browser_windows_take_their_place_in_the_stack() {
     run(&d, &chrome_payload(), &fast());
     assert_eq!(*d.raised.borrow(), [12, 11]);
     assert_eq!(*d.focused.borrow(), [11]);
+}
+
+#[test]
+fn app_on_another_virtual_desktop_is_left_there_and_not_launched() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop: vec![open_window(77, "chrome", "Docs")],
+        ..Default::default()
+    };
+    let report = run(&d, &chrome_payload(), &fast());
+    assert_eq!(report.overall, RestoreStatus::Success);
+    assert_eq!(report.steps.len(), 1);
+    assert_eq!(report.steps[0].status, RestoreStatus::Skipped);
+    assert_eq!(report.steps[0].code, Some("OTHER_DESKTOP"));
+    assert!(report.steps[0].message.contains("another virtual desktop"));
+    assert!(report.steps[0].message.contains("saved tabs weren't added"));
+    assert!(d.launched.borrow().is_empty());
+    assert!(d.browser_opens.borrow().is_empty());
+    assert!(d.placed.borrow().is_empty());
+}
+
+#[test]
+fn dry_run_reports_app_on_another_virtual_desktop() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop: vec![open_window(77, "notes", "Todo")],
+        ..Default::default()
+    };
+    let report = run(
+        &d,
+        &payload(),
+        &RestoreOptions {
+            dry_run: true,
+            only: vec!["notes".into()],
+            ..fast()
+        },
+    );
+    let notes = step(&report, "notes");
+    assert_eq!(notes.status, RestoreStatus::Skipped);
+    assert_eq!(notes.code, Some("OTHER_DESKTOP"));
+    assert!(notes.message.contains("would be left there"));
+}
+
+#[test]
+fn current_desktop_window_takes_priority_over_other_desktop() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(10, "notes", "Todo")]),
+        other_desktop: vec![open_window(77, "notes", "Other desktop note")],
+        ..Default::default()
+    };
+    let report = run(
+        &d,
+        &payload(),
+        &RestoreOptions {
+            only: vec!["notes".into()],
+            ..fast()
+        },
+    );
+    let notes = step(&report, "notes");
+    assert_eq!(notes.status, RestoreStatus::Success);
+    assert_eq!(notes.code, None);
+    assert_eq!(d.placed.borrow().len(), 1);
+    assert_eq!(d.placed.borrow()[0].0, 10);
+}
+
+#[test]
+fn other_desktop_scan_error_does_not_block_restore() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop_fails: true,
+        on_launch: vec![("notes".into(), vec![open_window(10, "notes", "Todo")])],
+        ..Default::default()
+    };
+    let report = run(
+        &d,
+        &payload(),
+        &RestoreOptions {
+            only: vec!["notes".into()],
+            ..fast()
+        },
+    );
+    let notes = step(&report, "notes");
+    assert_eq!(report.overall, RestoreStatus::Success);
+    assert_eq!(notes.status, RestoreStatus::Success);
+    assert_eq!(*d.launched.borrow(), ["notes"]);
+}
+
+#[test]
+fn explorer_on_another_virtual_desktop_does_not_suppress_this_desktops_folders() {
+    let mut ex = app("explorer");
+    ex.executable_path = r"C:\Windows\explorer.exe".into();
+    let p = SnapshotPayload {
+        applications: vec![ex],
+        windows: vec![saved_window(
+            "explorer",
+            "docs - File Explorer",
+            r(0, 0, 800, 600),
+            "M1",
+        )],
+        ..Default::default()
+    };
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop: vec![open_window(77, "explorer", "Downloads - File Explorer")],
+        on_launch: vec![(
+            "explorer".into(),
+            vec![open_window(10, "explorer", "docs - File Explorer")],
+        )],
+        ..Default::default()
+    };
+    let report = run(&d, &p, &fast());
+    let ex_step = step(&report, "explorer");
+    assert_eq!(ex_step.status, RestoreStatus::Success);
+    assert_eq!(ex_step.code, None);
+    assert_eq!(*d.launched.borrow(), ["explorer"]);
+}
+
+#[test]
+fn workspace_env_is_passed_only_to_freshly_started_editors_and_terminals() {
+    let env = WorkspaceEnv::default()
+        .upsert("API_KEY", "secret-val".into())
+        .unwrap();
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        on_launch: vec![
+            ("code".into(), vec![open_window(1, "code", "main.rs")]),
+            ("chrome".into(), vec![open_window(2, "chrome", "Docs")]),
+            ("notes".into(), vec![open_window(3, "notes", "Todo")]),
+        ],
+        ..Default::default()
+    };
+    let report = run(&d, &payload(), &RestoreOptions { env, ..fast() });
+    assert_eq!(report.overall, RestoreStatus::Success);
+    // Only `code` receives workspace env; `chrome` and `notes` do not.
+    let envs = d.launched_envs.borrow();
+    assert_eq!(envs.len(), 1);
+    assert_eq!(envs[0].0, "code");
+    assert_eq!(envs[0].1, vec![("API_KEY".into(), "secret-val".into())]);
+}
+
+#[test]
+fn already_running_editor_does_not_receive_workspace_env_for_extra_folders() {
+    let env = WorkspaceEnv::default()
+        .upsert("API_KEY", "secret-val".into())
+        .unwrap();
+    let mut code = app("code");
+    code.adapter_id = Some(cf_detect::VSCODE.into());
+    code.adapter_state = serde_json::json!({
+        "schema_version": 1,
+        "windows": [
+            { "window_title": "a - Visual Studio Code", "name": "a", "path": "file:///C:/work/a" },
+            { "window_title": "b - Visual Studio Code", "name": "b", "path": "file:///C:/work/b" }
+        ]
+    });
+    let p = SnapshotPayload {
+        applications: vec![code],
+        windows: vec![
+            saved_window("code", "a - Visual Studio Code", r(0, 0, 800, 600), "M1"),
+            saved_window("code", "b - Visual Studio Code", r(800, 0, 800, 600), "M1"),
+        ],
+        ..Default::default()
+    };
+    // Case 1: already running -> `open_app_window` called without env.
+    let d_running = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(1, "code", "a - Visual Studio Code")]),
+        browser_windows: RefCell::new(vec![open_window(2, "code", "b - Visual Studio Code")]),
+        ..Default::default()
+    };
+    run(
+        &d_running,
+        &p,
+        &RestoreOptions {
+            env: env.clone(),
+            ..fast()
+        },
+    );
+    assert!(d_running.launched_envs.borrow().is_empty());
+
+    // Case 2: cold start -> `open_app_window_with_env` called with env.
+    let d_cold = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "code", "a - Visual Studio Code"),
+            open_window(12, "code", "b - Visual Studio Code"),
+        ]),
+        ..Default::default()
+    };
+    run(&d_cold, &p, &RestoreOptions { env, ..fast() });
+    assert_eq!(d_cold.launched_envs.borrow().len(), 2);
+    assert_eq!(d_cold.launched_envs.borrow()[0].0, "code");
 }
 
 include!("tests_terminal.rs");

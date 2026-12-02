@@ -570,6 +570,25 @@ pub struct WorkspaceUpdate {
     pub icon_error: Option<String>,
 }
 
+/// One workspace environment variable summary shown in the UI. Values are
+/// never sent on list load and are fetched one at a time on explicit reveal.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct EnvEntryDto {
+    pub name: String,
+    pub has_value: bool,
+}
+
+impl From<&cf_core::EnvVar> for EnvEntryDto {
+    fn from(v: &cf_core::EnvVar) -> Self {
+        Self {
+            name: v.name.clone(),
+            has_value: !v.value.is_empty(),
+        }
+    }
+}
+
 /// Something found in a workspace's newest snapshot.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

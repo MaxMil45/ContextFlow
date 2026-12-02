@@ -12,6 +12,8 @@
 
 mod explorer;
 mod jetbrains;
+mod notepadpp;
+mod sublime;
 mod terminal;
 mod vscode;
 mod vstudio;
@@ -26,9 +28,14 @@ const MAX_PATH_LEN: usize = 1024;
 
 /// `ApplicationState::adapter_id` of each app's saved [`State`].
 pub const VSCODE: &str = "vscode";
+pub const VSCODE_INSIDERS: &str = "vscode-insiders";
+pub const CURSOR: &str = "cursor";
+pub const WINDSURF: &str = "windsurf";
 pub const VISUAL_STUDIO: &str = "visualstudio";
 pub const EXPLORER: &str = "explorer";
 pub const JETBRAINS: &str = "jetbrains";
+pub const SUBLIME: &str = "sublime";
+pub const NOTEPADPP: &str = "notepadpp";
 pub const TERMINAL: &str = "terminal";
 
 /// One window and what it had open.
@@ -83,12 +90,22 @@ pub fn saved(
 pub struct Sources {
     /// VS Code's `storage.json`.
     pub vscode_storage: Option<PathBuf>,
+    /// VS Code Insiders' `storage.json`.
+    pub vscode_insiders_storage: Option<PathBuf>,
+    /// Cursor's `storage.json`.
+    pub cursor_storage: Option<PathBuf>,
+    /// Windsurf's `storage.json`.
+    pub windsurf_storage: Option<PathBuf>,
     /// Each installed Visual Studio's settings file, with its recent solutions.
     pub visual_studio_settings: Vec<PathBuf>,
     /// Ask Windows which folders File Explorer has open.
     pub explorer: bool,
     /// Each JetBrains IDE's `recentProjects.xml`.
     pub jetbrains_recent: Vec<PathBuf>,
+    /// Sublime Text's `Session.sublime_session` files.
+    pub sublime_sessions: Vec<PathBuf>,
+    /// Notepad++'s `session.xml`.
+    pub notepadpp_session: Option<PathBuf>,
     /// Ask Windows which folders Windows Terminal's shells are in.
     pub terminal: bool,
 }
@@ -97,9 +114,14 @@ impl Sources {
     pub fn installed() -> Self {
         Self {
             vscode_storage: vscode::default_storage_json(),
+            vscode_insiders_storage: vscode::default_insiders_storage_json(),
+            cursor_storage: vscode::default_cursor_storage_json(),
+            windsurf_storage: vscode::default_windsurf_storage_json(),
             visual_studio_settings: vstudio::default_settings_files(),
             explorer: true,
             jetbrains_recent: jetbrains::default_recent_files(),
+            sublime_sessions: sublime::default_session_files(),
+            notepadpp_session: notepadpp::default_session_xml(),
             terminal: true,
         }
     }
@@ -164,7 +186,7 @@ pub struct App {
     unmatched: &'static str,
 }
 
-pub static APPS: [App; 5] = [
+pub static APPS: [App; 10] = [
     App {
         adapter_id: VSCODE,
         label: "VS Code",
@@ -172,12 +194,60 @@ pub static APPS: [App; 5] = [
         parse_title: |t| (vscode::root_name_from_title(t), None),
         is_safe: vscode::is_safe_folder_uri,
         exists: vscode::folder_exists,
-        open_args: |uri, _| vec!["--new-window".into(), "--folder-uri".into(), uri.into()],
+        open_args: vscode::open_args,
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(vscode::candidates),
         shared: true,
         always_report: true,
+        unmatched:
+            "the folder for {n} window(s) could not be worked out; they will reopen without one",
+    },
+    App {
+        adapter_id: VSCODE_INSIDERS,
+        label: "VS Code Insiders",
+        is_app: |id| id == "code - insiders",
+        parse_title: |t| (vscode::insiders_name_from_title(t), None),
+        is_safe: vscode::is_safe_folder_uri,
+        exists: vscode::folder_exists,
+        open_args: vscode::open_args,
+        launcher: None,
+        counted: false,
+        lookup: Lookup::ByTitle(vscode::insiders_candidates),
+        shared: true,
+        always_report: false,
+        unmatched:
+            "the folder for {n} window(s) could not be worked out; they will reopen without one",
+    },
+    App {
+        adapter_id: CURSOR,
+        label: "Cursor",
+        is_app: |id| id == "cursor",
+        parse_title: |t| (vscode::cursor_name_from_title(t), None),
+        is_safe: vscode::is_safe_folder_uri,
+        exists: vscode::folder_exists,
+        open_args: vscode::open_args,
+        launcher: None,
+        counted: false,
+        lookup: Lookup::ByTitle(vscode::cursor_candidates),
+        shared: true,
+        always_report: false,
+        unmatched:
+            "the folder for {n} window(s) could not be worked out; they will reopen without one",
+    },
+    App {
+        adapter_id: WINDSURF,
+        label: "Windsurf",
+        is_app: |id| id == "windsurf",
+        parse_title: |t| (vscode::windsurf_name_from_title(t), None),
+        is_safe: vscode::is_safe_folder_uri,
+        exists: vscode::folder_exists,
+        open_args: vscode::open_args,
+        launcher: None,
+        counted: false,
+        lookup: Lookup::ByTitle(vscode::windsurf_candidates),
+        shared: true,
+        always_report: false,
         unmatched:
             "the folder for {n} window(s) could not be worked out; they will reopen without one",
     },
@@ -229,6 +299,38 @@ pub static APPS: [App; 5] = [
         always_report: false,
         unmatched:
             "the project for {n} window(s) could not be worked out; they will reopen without one",
+    },
+    App {
+        adapter_id: SUBLIME,
+        label: "Sublime Text",
+        is_app: |id| id == "sublime_text",
+        parse_title: |t| (sublime::name_from_title(t), None),
+        is_safe: is_safe_path,
+        exists: is_dir,
+        open_args: sublime::open_args,
+        launcher: None,
+        counted: false,
+        lookup: Lookup::ByTitle(sublime::candidates),
+        shared: true,
+        always_report: false,
+        unmatched:
+            "the folder for {n} window(s) could not be worked out; they will reopen without one",
+    },
+    App {
+        adapter_id: NOTEPADPP,
+        label: "Notepad++",
+        is_app: |id| id == "notepad++",
+        parse_title: notepadpp::parse_title,
+        is_safe: is_safe_path,
+        exists: |p| Path::new(p).is_file(),
+        open_args: one_arg,
+        launcher: None,
+        counted: false,
+        lookup: Lookup::ByTitle(notepadpp::candidates),
+        shared: true,
+        always_report: false,
+        unmatched:
+            "the file for {n} window(s) could not be worked out; they will reopen without one",
     },
     App {
         adapter_id: TERMINAL,
@@ -285,7 +387,7 @@ impl App {
     /// A saved path as a plain local path, for showing to the user.
     pub fn local_path(&self, saved: &str) -> Option<String> {
         match self.adapter_id {
-            VSCODE => vscode::folder_path(saved),
+            VSCODE | VSCODE_INSIDERS | CURSOR | WINDSURF => vscode::folder_path(saved),
             _ => Some(saved.to_string()),
         }
     }

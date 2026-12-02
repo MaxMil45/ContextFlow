@@ -198,6 +198,13 @@ const info: AppInfo = {
 
 /** Save settings changed in this session (the sample data itself is never edited). */
 const saveModes = new Map<string, SaveMode>();
+/** Per-workspace sample env vars (in-memory only, reset per test). */
+const workspaceEnvs = new Map<string, Map<string, string>>();
+const envEntries = (wsId: string) =>
+  [...(workspaceEnvs.get(wsId)?.entries() ?? [])].map(([name, value]) => ({
+    name,
+    hasValue: value.length > 0,
+  }));
 const withMode = (w: WorkspaceSummary): WorkspaceSummary => ({
   ...w,
   saveMode: saveModes.get(w.id) ?? w.saveMode,
@@ -232,6 +239,46 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       return find(args.workspace).id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" ? commands : { onEnter: [], onLeave: [] };
     case "set_workspace_commands":
       return args.commands;
+    case "get_workspace_env":
+      return envEntries(find(args.workspace).id);
+    case "reveal_workspace_env_value": {
+      const w = find(args.workspace);
+      const target = String(args.name ?? "").trim().toUpperCase();
+      const map = workspaceEnvs.get(w.id);
+      for (const [k, v] of map?.entries() ?? []) {
+        if (k.toUpperCase() === target) return v;
+      }
+      throw { code: "not_found", message: `no environment variable named “${String(args.name ?? "")}”` };
+    }
+    case "set_workspace_env_var": {
+      const w = find(args.workspace);
+      const name = String(args.name ?? "").trim();
+      const value = String(args.value ?? "");
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        throw { code: "invalid", message: `“${name}” is not a valid environment variable name` };
+      }
+      let map = workspaceEnvs.get(w.id);
+      if (!map) {
+        map = new Map();
+        workspaceEnvs.set(w.id, map);
+      }
+      for (const existing of [...map.keys()]) {
+        if (existing.toUpperCase() === name.toUpperCase()) map.delete(existing);
+      }
+      map.set(name, value);
+      return envEntries(w.id);
+    }
+    case "remove_workspace_env_var": {
+      const w = find(args.workspace);
+      const target = String(args.name ?? "").trim().toUpperCase();
+      const map = workspaceEnvs.get(w.id);
+      if (map) {
+        for (const existing of [...map.keys()]) {
+          if (existing.toUpperCase() === target) map.delete(existing);
+        }
+      }
+      return envEntries(w.id);
+    }
     case "get_workspace_icon":
       return { custom: false, dataUrl: null };
     case "get_workspace_shortcuts":
@@ -324,6 +371,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       return false;
     case "refresh_tray_menu":
     case "delete_snapshot":
+    case "plugin:window|set_theme":
       return null;
     default:
       console.warn(`[mock] no sample answer for "${cmd}"`, args);
@@ -334,6 +382,8 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
 export function installMockBackend() {
   saveModes.clear();
   removed.clear();
+  workspaceEnvs.clear();
+  workspaceEnvs.set("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", new Map([["RUST_LOG", "info"]]));
   mockWindows("main");
   mockIPC((cmd, payload) => answer(cmd, (payload ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   console.info("[mock] ContextFlow preview with sample data");

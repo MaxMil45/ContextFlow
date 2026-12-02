@@ -46,6 +46,103 @@ pub async fn set_workspace_commands(
     .await
 }
 
+/// List a workspace's environment variable names (never their values).
+#[tauri::command]
+pub async fn get_workspace_env(
+    state: State<'_, AppState>,
+    workspace: String,
+) -> CmdResult<Vec<EnvEntryDto>> {
+    let path = state.paths.db.clone();
+    blocking(move || {
+        let db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        Ok(db
+            .workspace_env(ctx.id)?
+            .vars
+            .iter()
+            .map(EnvEntryDto::from)
+            .collect())
+    })
+    .await
+}
+
+/// Read one environment variable's value on explicit user reveal.
+#[tauri::command]
+pub async fn reveal_workspace_env_value(
+    state: State<'_, AppState>,
+    workspace: String,
+    name: String,
+) -> CmdResult<String> {
+    let path = state.paths.db.clone();
+    blocking(move || {
+        let db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        if !db.is_trusted(ctx.id)? {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "approve this imported workspace before reading its environment variables",
+            ));
+        }
+        let env = db.workspace_env(ctx.id)?;
+        env.get(&name).map(|v| v.value.clone()).ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::NotFound,
+                format!("no environment variable named “{}”", name.trim()),
+            )
+        })
+    })
+    .await
+}
+
+/// Add or replace one local-only workspace environment variable.
+#[tauri::command]
+pub async fn set_workspace_env_var(
+    state: State<'_, AppState>,
+    workspace: String,
+    name: String,
+    value: String,
+) -> CmdResult<Vec<EnvEntryDto>> {
+    let path = state.paths.db.clone();
+    blocking(move || {
+        let db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        if !db.is_trusted(ctx.id)? {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "approve this imported workspace before giving it environment variables",
+            ));
+        }
+        let saved = db.upsert_workspace_env_var(ctx.id, &name, value)?;
+        tracing::info!("workspace environment changed from the app");
+        Ok(saved.vars.iter().map(EnvEntryDto::from).collect())
+    })
+    .await
+}
+
+/// Remove one local-only workspace environment variable.
+#[tauri::command]
+pub async fn remove_workspace_env_var(
+    state: State<'_, AppState>,
+    workspace: String,
+    name: String,
+) -> CmdResult<Vec<EnvEntryDto>> {
+    let path = state.paths.db.clone();
+    blocking(move || {
+        let db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        if !db.is_trusted(ctx.id)? {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "approve this imported workspace before editing its environment variables",
+            ));
+        }
+        let saved = db.remove_workspace_env_var(ctx.id, &name)?;
+        tracing::info!("workspace environment changed from the app");
+        Ok(saved.vars.iter().map(EnvEntryDto::from).collect())
+    })
+    .await
+}
+
 /// Park the workspace you're in, to come back to with Resume. The window then
 /// switches to another workspace or leaves, which saves it (with the note).
 #[tauri::command]

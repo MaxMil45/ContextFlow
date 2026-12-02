@@ -24,6 +24,8 @@ mod processes;
 mod shells;
 #[cfg(windows)]
 mod text;
+#[cfg(windows)]
+mod vdesktop;
 
 #[cfg(windows)]
 pub use lock::InstanceLock;
@@ -93,6 +95,22 @@ pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
     #[cfg(not(windows))]
     {
         Err(PlatformError::Unsupported)
+    }
+}
+
+/// Top-level windows currently open on other Windows virtual desktops.
+///
+/// Separate from [`enumerate_windows`] so capture, diff, and placement continue
+/// to see only the current desktop, while restore can avoid launching a second
+/// copy of an app that is already open on another virtual desktop.
+pub fn enumerate_other_desktop_windows() -> Result<Vec<DiscoveredWindow>> {
+    #[cfg(windows)]
+    {
+        imp::enumerate_other_desktop_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Vec::new())
     }
 }
 
@@ -426,6 +444,17 @@ pub fn launch_process(
     args: &[String],
     working_dir: Option<&str>,
 ) -> std::io::Result<u32> {
+    launch_process_with_env(exe, args, working_dir, &[])
+}
+
+/// Like [`launch_process`], additionally setting `env` on the child process
+/// only (never mutating the current process's environment).
+pub fn launch_process_with_env(
+    exe: &str,
+    args: &[String],
+    working_dir: Option<&str>,
+    env: &[(String, String)],
+) -> std::io::Result<u32> {
     use std::process::{Command, Stdio};
     if exe.contains('\0') || args.iter().any(|a| a.contains('\0')) {
         return Err(std::io::Error::new(
@@ -433,11 +462,28 @@ pub fn launch_process(
             "launch parameters must not contain NUL characters",
         ));
     }
+    for (k, v) in env {
+        if k.is_empty() || k.contains('\0') || k.contains('=') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid environment variable name",
+            ));
+        }
+        if v.contains('\0') || v.contains('\r') || v.contains('\n') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("environment variable “{k}” contains an invalid character"),
+            ));
+        }
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if !env.is_empty() {
+        cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    }
     if let Some(dir) = working_dir.filter(|d| std::path::Path::new(d).is_dir()) {
         cmd.current_dir(dir);
     }
@@ -448,7 +494,14 @@ pub fn launch_process(
         cmd.creation_flags(CREATE_NEW_CONSOLE);
     }
     // Dropping the Child handle detaches it; the app keeps running after we exit.
-    Ok(cmd.spawn()?.id())
+    match cmd.spawn() {
+        Ok(child) => Ok(child.id()),
+        Err(e) if e.raw_os_error() == Some(206) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "environment block is too large for Windows (exceeds 32 KB with inherited variables)",
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -622,6 +675,32 @@ mod packaged_tests {
             let ws = control::screen_to_workspace(screen, offset);
             assert_eq!((ws.x, ws.y), (screen.x - offset.0, screen.y - offset.1));
             assert_eq!(control::workspace_to_screen(ws, offset), screen);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn other_desktop_window_enumeration_does_not_fail() {
+        let windows = enumerate_other_desktop_windows().expect("enumerate other desktops");
+        // Every window returned must be a real, titled, non-UWP-frame window.
+        for w in &windows {
+            assert!(!w.title.trim().is_empty());
+            assert_ne!(w.class_name, "ApplicationFrameWindow");
+            assert_ne!(w.class_name, "Windows.UI.Core.CoreWindow");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "manual probe: move a window to another virtual desktop, then run with -- --ignored --nocapture"]
+    fn real_other_desktop_windows() {
+        let windows = enumerate_other_desktop_windows().expect("enumerate other desktops");
+        println!("{} window(s) on other virtual desktops:", windows.len());
+        for w in windows {
+            println!(
+                "  hwnd={:#x} pid={} class={:?} exe={:?} title={:?}",
+                w.hwnd, w.process_id, w.class_name, w.executable_path, w.title
+            );
         }
     }
 }

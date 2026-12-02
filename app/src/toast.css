@@ -3,47 +3,91 @@
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
   --surface: #ffffff;
-  --border: #e2e2e8;
-  --text: #1c1c22;
-  --muted: #62626e;
-  --ok: #15803d;
-  --ok-bg: #dcfce7;
-  --bad: #b91c1c;
-  --bad-bg: #fee2e2;
-  --idle-bg: #ececf1;
+  --border: rgb(18 22 42 / 0.14);
+  --text: #14151a;
+  --muted: #565969;
+  --accent: #5b46e8;
+  --ok: #137a3e;
+  --ok-bg: rgb(19 122 62 / 0.12);
+  --bad: #c02626;
+  --bad-bg: rgb(192 38 38 / 0.11);
+  --idle-bg: rgb(91 70 232 / 0.10);
+  --shadow: 0 12px 32px rgb(15 18 32 / 0.18), 0 2px 6px rgb(15 18 32 / 0.08);
+  -webkit-font-smoothing: antialiased;
 }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --surface: #1f1f26;
-    --border: #34343e;
-    --text: #ececf1;
-    --muted: #a0a0ad;
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface: #181a23;
+    --border: rgb(255 255 255 / 0.14);
+    --text: #eff0f6;
+    --muted: #989cb0;
+    --accent: #9d8fff;
     --ok: #4ade80;
-    --ok-bg: #14301f;
+    --ok-bg: rgb(74 222 128 / 0.14);
     --bad: #f87171;
-    --bad-bg: #3b1616;
-    --idle-bg: #2c2c35;
+    --bad-bg: rgb(248 113 113 / 0.14);
+    --idle-bg: rgb(157 143 255 / 0.14);
+    --shadow: 0 14px 36px rgb(0 0 0 / 0.56), inset 0 1px 0 rgb(255 255 255 / 0.05);
   }
 }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #181a23;
+  --border: rgb(255 255 255 / 0.14);
+  --text: #eff0f6;
+  --muted: #989cb0;
+  --accent: #9d8fff;
+  --ok: #4ade80;
+  --ok-bg: rgb(74 222 128 / 0.14);
+  --bad: #f87171;
+  --bad-bg: rgb(248 113 113 / 0.14);
+  --idle-bg: rgb(157 143 255 / 0.14);
+  --shadow: 0 14px 36px rgb(0 0 0 / 0.56), inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+
 html, body { margin: 0; background: transparent; overflow: hidden; color: var(--text); }
 #toast {
-  margin: 6px; padding: 14px 16px; border-radius: 14px; background: var(--surface);
-  border: 1px solid var(--border); box-shadow: 0 8px 28px rgb(0 0 0 / 0.35);
-  display: flex; gap: 14px; align-items: center; animation: in 140ms ease-out;
+  margin: 6px; padding: 14px 16px; border-radius: 13px; background: var(--surface);
+  border: 1px solid var(--border); box-shadow: var(--shadow);
+  display: flex; gap: 14px; align-items: center; animation: in 140ms cubic-bezier(0.2, 0, 0, 1);
 }
+#toast.toast-saved { border-left: 3px solid var(--ok); }
+#toast.toast-error { border-left: 3px solid var(--bad); }
+#toast.toast-saving { border-left: 3px solid var(--accent); }
 #toast[hidden] { display: none; }
 #toast-icon {
   width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid;
-  place-items: center; font-weight: 700; font-size: 18px; background: var(--idle-bg);
+  place-items: center; font-weight: 700; font-size: 16px; background: var(--idle-bg);
 }
 .toast-saved #toast-icon { background: var(--ok-bg); color: var(--ok); }
 .toast-error #toast-icon { background: var(--bad-bg); color: var(--bad); }
 .toast-saving #toast-icon::after {
   content: ""; width: 14px; height: 14px; border-radius: 50%;
-  border: 2px solid var(--border); border-top-color: var(--text); animation: spin 0.8s linear infinite;
+  border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.75s linear infinite;
 }
-#toast-title { font-weight: 600; }
+#toast-title { font-weight: 600; letter-spacing: -0.01em; }
 #toast-body { color: var(--muted); font-size: 12px; margin-top: 2px; }
 @keyframes in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #toast, .toast-saving #toast-icon::after { animation: none; } }
+
+@media (prefers-contrast: more) {
+  :root { --border: rgb(18 22 42 / 0.45); --muted: #3d404d; }
+  #toast { border-width: 2px; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --border: rgb(255 255 255 / 0.45); --muted: #c8cbe0; }
+}
+@media (prefers-contrast: more) {
+  :root[data-theme="dark"] { --border: rgb(255 255 255 / 0.45); --muted: #c8cbe0; }
+}
+@media (forced-colors: active) {
+  #toast, #toast-icon { border: 1px solid CanvasText; }
+}

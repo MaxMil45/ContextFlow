@@ -24,8 +24,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cf_core::geometry::placement_for;
-use cf_core::RestoreStatus;
-use cf_core::{ApplicationState, MonitorInfo, SnapshotPayload, WindowState};
+use cf_core::{
+    ApplicationState, MonitorInfo, RestoreStatus, SnapshotPayload, WindowState, WorkspaceEnv,
+};
 use cf_windows::DiscoveredWindow;
 use serde::Serialize;
 
@@ -50,6 +51,9 @@ pub struct RestoreOptions {
     /// Set this flag (from another thread) to stop the restore early. Nothing
     /// already started is closed; applications not yet started are skipped.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Per-workspace environment variables passed only to freshly started
+    /// terminals and editors (never to browsers, Explorer, or already-running apps).
+    pub env: WorkspaceEnv,
 }
 
 impl Default for RestoreOptions {
@@ -62,8 +66,67 @@ impl Default for RestoreOptions {
             max_tabs_per_window: 50,
             overall_timeout: Duration::from_secs(120),
             cancel: None,
+            env: WorkspaceEnv::default(),
         }
     }
+}
+
+/// Whether `app` is a terminal or editor eligible to receive per-workspace
+/// environment variables when ContextFlow cold-starts it.
+pub(crate) fn is_env_target(app: &ApplicationState) -> bool {
+    let id = app.application_id.as_str();
+    if id == "explorer" {
+        return false;
+    }
+    if matches!(
+        app.adapter_id.as_deref(),
+        Some(
+            cf_detect::VSCODE
+                | cf_detect::VSCODE_INSIDERS
+                | cf_detect::CURSOR
+                | cf_detect::WINDSURF
+                | cf_detect::VISUAL_STUDIO
+                | cf_detect::JETBRAINS
+                | cf_detect::SUBLIME
+                | cf_detect::NOTEPADPP
+                | cf_detect::TERMINAL
+        )
+    ) {
+        return true;
+    }
+    matches!(
+        id,
+        "code"
+            | "code - insiders"
+            | "cursor"
+            | "windsurf"
+            | "devenv"
+            | "idea64"
+            | "pycharm64"
+            | "rider64"
+            | "webstorm64"
+            | "clion64"
+            | "goland64"
+            | "datagrip64"
+            | "phpstorm64"
+            | "rubymine64"
+            | "notepad++"
+            | "sublime_text"
+            | "zed"
+            | "windowsterminal"
+            | "wt"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "wezterm"
+            | "wezterm-gui"
+            | "alacritty"
+            | "warp"
+            | "conhost"
+            | "mintty"
+            | "hyper"
+            | "tabby"
+    )
 }
 
 /// Work done while waiting for a window: putting other applications in place.
@@ -434,6 +497,8 @@ pub fn restore(
         log(&format!("warning: could not read open windows ({e})"));
         Vec::new()
     });
+    // Lazily queried once, only if an app has no window on the current desktop.
+    let mut other_desktop_windows: Option<Vec<DiscoveredWindow>> = None;
 
     let budget = Budget::new(opts);
     let only: Vec<String> = opts.only.iter().map(|s| s.to_lowercase()).collect();
@@ -481,8 +546,54 @@ pub fn restore(
             .filter(|w| w.application_id == app.application_id)
             .collect();
 
-        // A running app is only repositioned; otherwise work out how to start it.
+        let tabs = browser::tab_state(app);
+        let folders = editors::editor_work(app);
+
+        // A running app is only repositioned. If it has no window on this
+        // desktop but is already open on another virtual desktop, leave it
+        // there rather than launching a second copy. File Explorer is exempt
+        // because each Explorer window is an independent folder.
         let plan = if existing.is_empty() {
+            let other_count = if app.application_id == "explorer" {
+                0
+            } else {
+                let others = other_desktop_windows.get_or_insert_with(|| {
+                    desktop.other_desktop_windows().unwrap_or_else(|e| {
+                        tracing::debug!(
+                            error = %e,
+                            "could not check windows on other virtual desktops"
+                        );
+                        Vec::new()
+                    })
+                });
+                others
+                    .iter()
+                    .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
+                    .count()
+            };
+            if other_count > 0 {
+                let extra = match (&tabs, &folders) {
+                    (Some(_), _) => " (saved tabs weren't added)".to_string(),
+                    (None, Some(f)) => format!(" (saved {} weren't added)", f.wording.noun),
+                    (None, None) => String::new(),
+                };
+                let action = if opts.dry_run {
+                    "would be left there instead of starting a second copy"
+                } else {
+                    "left there instead of starting a second copy"
+                };
+                results.push(
+                    step(
+                        RestoreStatus::Skipped,
+                        Some("OTHER_DESKTOP"),
+                        format!(
+                            "already open on another virtual desktop ({other_count} window(s)); {action}{extra}"
+                        ),
+                    ),
+                    log,
+                );
+                continue;
+            }
             match plan_launch(desktop, app) {
                 Ok(p) => Some(p),
                 Err((status, code, message)) => {
@@ -493,9 +604,6 @@ pub fn restore(
         } else {
             None
         };
-
-        let tabs = browser::tab_state(app);
-        let folders = editors::editor_work(app);
 
         if opts.dry_run {
             let msg = match (&plan, &tabs, &folders) {
@@ -580,13 +688,23 @@ pub fn restore(
     );
 
     // 2. Start everything that only needs starting, without waiting for it.
+    let env_pairs = opts.env.as_pairs();
     for l in launches {
         if budget.cancelled() {
             results.push(cancelled_step(l.app), log);
             continue;
         }
         log(&format!("starting {}", l.app.application_id));
+        let send_env = !env_pairs.is_empty() && is_env_target(l.app);
         let started = match &l.plan {
+            LaunchPlan::Exe(exe) if send_env => desktop
+                .launch_with_env(
+                    exe,
+                    &l.app.launch_arguments,
+                    l.app.working_directory.as_deref(),
+                    &env_pairs,
+                )
+                .map(drop),
             LaunchPlan::Exe(exe) => desktop
                 .launch(
                     exe,
@@ -594,7 +712,15 @@ pub fn restore(
                     l.app.working_directory.as_deref(),
                 )
                 .map(drop),
-            LaunchPlan::Packaged(id) => desktop.launch_packaged(id),
+            LaunchPlan::Packaged(id) => {
+                if send_env {
+                    log(&format!(
+                        "note: {} is a Microsoft Store app and cannot receive workspace environment variables",
+                        l.app.application_id
+                    ));
+                }
+                desktop.launch_packaged(id)
+            }
         };
         match started {
             Ok(()) => waiting
@@ -683,6 +809,7 @@ pub fn restore(
                 };
                 match exe {
                     Ok(exe) => (
+                        // Already-running editors keep their existing environment.
                         editors::restore_windows(
                             desktop,
                             w.app,
@@ -691,6 +818,7 @@ pub fn restore(
                             &w.saved,
                             &monitors,
                             &current_titles,
+                            &[],
                             opts,
                             &budget,
                             log,
@@ -779,6 +907,11 @@ pub fn restore(
                     "starting {} with saved folders",
                     d.app.application_id
                 ));
+                let env: &[(String, String)] = if is_env_target(d.app) {
+                    &env_pairs
+                } else {
+                    &[]
+                };
                 (
                     editors::restore_windows(
                         desktop,
@@ -788,6 +921,7 @@ pub fn restore(
                         &d.saved,
                         &monitors,
                         &[],
+                        env,
                         opts,
                         &budget,
                         log,

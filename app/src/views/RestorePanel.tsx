@@ -287,5 +287,8 @@ function StepBadge({ step }: { step: RestoreReport["steps"][number] }) {
     const running = step.message.startsWith("already running");
     return <Badge tone="muted">{running ? "Running" : "Will start"}</Badge>;
   }
+  if (step.code === "OTHER_DESKTOP") {
+    return <Badge tone="accent">Other desktop</Badge>;
+  }
   return <Badge tone={restoreStatusTone[step.status]}>{restoreStatusLabel[step.status]}</Badge>;
 }

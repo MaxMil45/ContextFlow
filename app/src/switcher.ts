@@ -2,6 +2,11 @@
 // window is created on first use and kept, so it stays light.
 import { invoke } from "@tauri-apps/api/core";
 
+import { workspaceColor } from "./swatches";
+import { applyTheme, readTheme, watchTheme } from "./themeCore";
+
+watchTheme();
+
 type Workspace = {
   id: string;
   name: string;
@@ -19,12 +24,6 @@ const noteLabel = document.getElementById("note-label")!;
 let all: Workspace[] = [];
 let shown: Workspace[] = [];
 let index = 0;
-
-function color(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return `hsl(${h % 360} 52% 50%)`;
-}
 
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 function ago(iso: string): string {
@@ -54,7 +53,7 @@ function render() {
     row.disabled = !switchable(w);
     const dot = document.createElement("span");
     dot.className = "dot";
-    dot.style.background = color(w.id);
+    dot.style.background = workspaceColor(w.id);
     dot.textContent = w.name.charAt(0);
     const text = document.createElement("span");
     text.className = "text";
@@ -104,6 +103,7 @@ function choose(w: Workspace | undefined) {
 }
 
 async function open() {
+  applyTheme(readTheme());
   q.value = "";
   try {
     all = (await invoke<Workspace[]>("list_workspaces", { includeArchived: false })).filter((w) => !w.isArchived);

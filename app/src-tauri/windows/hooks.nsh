@@ -14,12 +14,19 @@
   ; or wildcard characters (e.g. O'Connor, [1]) can never break or inject into
   ; the PowerShell command, and require a trailing backslash so sibling folders
   ; like `ContextFlow2` never match.
-  System::Call 'Kernel32::SetEnvironmentVariable(t "CF_INSTDIR", t "$INSTDIR")'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'contextflow-browser-host.exe' -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [System.StringComparison]::OrdinalIgnoreCase) } | Invoke-CimMethod -MethodName Terminate | Out-Null; Start-Sleep -Milliseconds 500"`
+  System::Call 'kernel32::SetEnvironmentVariableW(w "CF_INSTDIR", w "$INSTDIR") i .r0'
+  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; $$find = { Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'contextflow-browser-host.exe' -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [System.StringComparison]::OrdinalIgnoreCase) } }; & $$find | Invoke-CimMethod -MethodName Terminate | Out-Null; for ($$i = 0; $$i -lt 20; $$i++) { if (-not (& $$find)) { break }; Start-Sleep -Milliseconds 150 }"`
   Pop $0
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  ; Unregister the native messaging host first so Chrome/Edge cannot respawn
+  ; `contextflow-browser-host.exe` while CheckIfAppIsRunning or extraction runs;
+  ; NSIS_HOOK_POSTINSTALL registers it again immediately after files are written.
+  ${If} ${FileExists} "$INSTDIR\contextflow.exe"
+    nsExec::Exec '"$INSTDIR\contextflow.exe" browser uninstall'
+    Pop $0
+  ${EndIf}
   !insertmacro CF_STOP_BROWSER_HOST
   ; Older versions shipped a separate background agent; the app does its job now.
   Delete "$INSTDIR\contextflow-agent.exe"

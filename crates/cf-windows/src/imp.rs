@@ -26,6 +26,7 @@ use cf_core::{DisplayState, MonitorInfo, Rect};
 use crate::{DiscoveredWindow, Result};
 
 const MONITORINFOF_PRIMARY: u32 = 1;
+const DWM_CLOAKED_SHELL: u32 = 2;
 
 pub fn init_dpi_awareness() {
     // Fails harmlessly if awareness was already set (e.g. by the app manifest).
@@ -49,7 +50,7 @@ unsafe extern "system" fn collect_hwnd(hwnd: HWND, lparam: LPARAM) -> BOOL {
     1
 }
 
-unsafe fn is_cloaked(hwnd: HWND) -> bool {
+unsafe fn cloaked_reason(hwnd: HWND) -> u32 {
     let mut cloaked: u32 = 0;
     let hr = DwmGetWindowAttribute(
         hwnd,
@@ -57,7 +58,15 @@ unsafe fn is_cloaked(hwnd: HWND) -> bool {
         &mut cloaked as *mut u32 as *mut c_void,
         size_of::<u32>() as u32,
     );
-    hr >= 0 && cloaked != 0
+    if hr >= 0 {
+        cloaked
+    } else {
+        0
+    }
+}
+
+unsafe fn is_cloaked(hwnd: HWND) -> bool {
+    cloaked_reason(hwnd) != 0
 }
 
 unsafe fn window_text(hwnd: HWND) -> String {
@@ -97,6 +106,66 @@ unsafe fn monitor_device_name(hmon: HMONITOR) -> Option<(String, MONITORINFO)> {
     Some((from_wide(&info.szDevice), info.monitorInfo))
 }
 
+unsafe fn build_discovered_window(
+    hwnd: HWND,
+    title: String,
+    class: String,
+) -> Option<DiscoveredWindow> {
+    let mut r: RECT = zeroed();
+    if GetWindowRect(hwnd, &mut r) == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+
+    let display_state = if IsIconic(hwnd) != 0 {
+        DisplayState::Minimized
+    } else if IsZoomed(hwnd) != 0 {
+        DisplayState::Maximized
+    } else {
+        DisplayState::Normal
+    };
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let monitor = monitor_device_name(mon);
+    let monitor_id = monitor.as_ref().map(|(name, _)| name.clone());
+
+    // For maximized/minimized windows store the *restored* rectangle in
+    // screen coordinates, so restoring can place the window and then
+    // maximize/minimize it correctly even with a top or left taskbar.
+    let mut rect = rect_from(&r);
+    if display_state != DisplayState::Normal {
+        let mut wp: WINDOWPLACEMENT = zeroed();
+        wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(hwnd, &mut wp) != 0 {
+            let normal = rect_from(&wp.rcNormalPosition);
+            if normal.width > 0 && normal.height > 0 {
+                let is_tool = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0;
+                rect = if is_tool {
+                    normal
+                } else if let Some((_, mi)) = &monitor {
+                    crate::control::workspace_to_screen(
+                        normal,
+                        crate::control::monitor_workspace_offset(mi),
+                    )
+                } else {
+                    normal
+                };
+            }
+        }
+    }
+
+    Some(DiscoveredWindow {
+        hwnd: hwnd as isize,
+        process_id: pid,
+        executable_path: process_image_path(pid),
+        title,
+        class_name: class,
+        rect,
+        display_state,
+        monitor_id,
+    })
+}
+
 pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
     let mut handles: Vec<HWND> = Vec::new();
     unsafe {
@@ -125,60 +194,68 @@ pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
             if class == "Progman" || class == "WorkerW" {
                 continue;
             }
-            let mut r: RECT = zeroed();
-            if GetWindowRect(hwnd, &mut r) == 0 {
+            if let Some(win) = build_discovered_window(hwnd, title, class) {
+                out.push(win);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Top-level windows that are open on another Windows virtual desktop.
+///
+/// Only shell-cloaked (`DWM_CLOAKED_SHELL`), non-UWP-frame windows that
+/// `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop` explicitly
+/// confirms are off the current desktop are returned, so suspended Store frames
+/// and untracked windows never produce false positives.
+pub fn enumerate_other_desktop_windows() -> Result<Vec<DiscoveredWindow>> {
+    let mut handles: Vec<HWND> = Vec::new();
+    unsafe {
+        if EnumWindows(Some(collect_hwnd), &mut handles as *mut Vec<HWND> as LPARAM) == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+
+    let mut candidates: Vec<(HWND, String, String)> = Vec::new();
+    for hwnd in handles {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0
+                || !GetWindow(hwnd, GW_OWNER).is_null()
+                || cloaked_reason(hwnd) != DWM_CLOAKED_SHELL
+            {
                 continue;
             }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-
-            let display_state = if IsIconic(hwnd) != 0 {
-                DisplayState::Minimized
-            } else if IsZoomed(hwnd) != 0 {
-                DisplayState::Maximized
-            } else {
-                DisplayState::Normal
-            };
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let monitor = monitor_device_name(mon);
-            let monitor_id = monitor.as_ref().map(|(name, _)| name.clone());
-
-            // For maximized/minimized windows store the *restored* rectangle in
-            // screen coordinates, so restoring can place the window and then
-            // maximize/minimize it correctly even with a top or left taskbar.
-            let mut rect = rect_from(&r);
-            if display_state != DisplayState::Normal {
-                let mut wp: WINDOWPLACEMENT = zeroed();
-                wp.length = size_of::<WINDOWPLACEMENT>() as u32;
-                if GetWindowPlacement(hwnd, &mut wp) != 0 {
-                    let normal = rect_from(&wp.rcNormalPosition);
-                    if normal.width > 0 && normal.height > 0 {
-                        let is_tool =
-                            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0;
-                        rect = if is_tool {
-                            normal
-                        } else if let Some((_, mi)) = &monitor {
-                            crate::control::workspace_to_screen(
-                                normal,
-                                crate::control::monitor_workspace_offset(mi),
-                            )
-                        } else {
-                            normal
-                        };
-                    }
-                }
+            let title = window_text(hwnd);
+            if title.trim().is_empty() {
+                continue;
             }
+            let class = class_name(hwnd);
+            if matches!(
+                class.as_str(),
+                "Progman" | "WorkerW" | "ApplicationFrameWindow" | "Windows.UI.Core.CoreWindow"
+            ) {
+                continue;
+            }
+            candidates.push((hwnd, title, class));
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
 
-            out.push(DiscoveredWindow {
-                hwnd: hwnd as isize,
-                process_id: pid,
-                executable_path: process_image_path(pid),
-                title,
-                class_name: class,
-                rect,
-                display_state,
-                monitor_id,
-            });
+    let raw_handles: Vec<isize> = candidates.iter().map(|(h, _, _)| *h as isize).collect();
+    let other_desktop = crate::vdesktop::filter_other_desktop(raw_handles);
+    if other_desktop.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::new();
+    for (hwnd, title, class) in candidates {
+        if !other_desktop.contains(&(hwnd as isize)) {
+            continue;
+        }
+        if let Some(win) = unsafe { build_discovered_window(hwnd, title, class) } {
+            out.push(win);
         }
     }
     Ok(out)

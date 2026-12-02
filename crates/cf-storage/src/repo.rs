@@ -252,11 +252,15 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
     ));
     let vacuum_res = conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]);
     if let Err(e) = vacuum_res {
-        let _ = std::fs::remove_file(&tmp);
+        remove_sqlite_files(&tmp);
         return Err(e.into());
     }
+    if let Err(e) = scrub_backup_secrets(&tmp) {
+        remove_sqlite_files(&tmp);
+        return Err(e);
+    }
     if dest.exists() {
-        let _ = std::fs::remove_file(&tmp);
+        remove_sqlite_files(&tmp);
         return Ok(());
     }
     match std::fs::rename(&tmp, &dest) {
@@ -270,10 +274,10 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
         }
         Err(_) if dest.exists() => {
             // Another process won the race to write the same pre-migration backup.
-            let _ = std::fs::remove_file(&tmp);
+            remove_sqlite_files(&tmp);
         }
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            remove_sqlite_files(&tmp);
             return Err(e.into());
         }
     }
@@ -324,6 +328,7 @@ impl Database {
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         // Cheap when the schema is current (one pragma read), and it refuses a
         // database written by a newer version.
         migrations::run(&mut conn)?;
@@ -1018,7 +1023,8 @@ impl Database {
 
     // ------------------------------------------------------------------ backup
 
-    /// Write a consistent, compacted copy of the whole database to `dest`.
+    /// Write a consistent, compacted copy of the whole database to `dest`,
+    /// scrubbing per-workspace environment variables (which may hold secrets).
     /// Refuses to overwrite an existing file.
     pub fn backup_to(&self, dest: &Path) -> Result<()> {
         if dest.exists() {
@@ -1034,6 +1040,10 @@ impl Database {
         }
         self.conn
             .execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
+        if let Err(e) = scrub_backup_secrets(dest) {
+            remove_sqlite_files(dest);
+            return Err(e);
+        }
         tracing::info!(
             dest = %cf_core::redact::home(&dest.display().to_string()),
             "database backup written"
@@ -1057,6 +1067,40 @@ impl Database {
             payload_parses,
         })
     }
+}
+
+/// Best-effort cleanup of a SQLite database file and any `-wal`/`-shm` sidecars.
+fn remove_sqlite_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let _ = std::fs::remove_file(wal);
+    let mut shm = path.as_os_str().to_os_string();
+    shm.push("-shm");
+    let _ = std::fs::remove_file(shm);
+}
+
+/// Remove local-only secret columns (`env_json`) from a freshly written
+/// backup file and compact it so freed pages do not retain secret bytes.
+/// Safe on pre-0010 databases that do not have `env_json` yet.
+pub(crate) fn scrub_backup_secrets(dest: &Path) -> Result<()> {
+    let conn = rusqlite::Connection::open(dest)?;
+    conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA secure_delete = ON;")?;
+    let has_env: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('contexts') WHERE name = 'env_json'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_env > 0 {
+        let cleared = conn.execute(
+            "UPDATE contexts SET env_json = NULL WHERE env_json IS NOT NULL",
+            [],
+        )?;
+        if cleared > 0 {
+            conn.execute_batch("VACUUM;")?;
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

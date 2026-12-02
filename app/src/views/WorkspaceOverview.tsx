@@ -1,0 +1,367 @@
+import { AppWindow, Camera, Clock, GitBranch, LayoutGrid, Monitor, X } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { CaptureReview } from "../components/CaptureReview";
+import { AppIcon, Badge, Kbd, Notice, useToast } from "../components/ui";
+import { absoluteTime, captureStatusTone, friendlyAppName, plural, relativeTime } from "../format";
+import { useCommand } from "../hooks";
+import {
+  api,
+  toCommandError,
+  type CaptureReport,
+  type SaveMode,
+  type SnapshotDetail,
+  type WorkspaceSummary,
+} from "../ipc/client";
+
+export const statusLabel = { complete: "Complete", partial: "Partial", failed: "Failed" } as const;
+
+/** "Where you left off": the first thing you see when you open a workspace. */
+export function Overview({
+  snapshot,
+  canEdit,
+  onChoose,
+  onRemoveApp,
+}: {
+  snapshot: SnapshotDetail;
+  canEdit: boolean;
+  onChoose: () => void;
+  onRemoveApp: (applicationId: string) => void;
+}) {
+  const windows = snapshot.applications.reduce((n, a) => n + a.windowCount, 0);
+  const note = snapshot.notes.at(-1);
+  const repo = snapshot.repositories[0];
+  const dirty = repo ? repo.staged + repo.modified + repo.untracked : 0;
+
+  return (
+    <>
+      <section className="resume-card" aria-label="Where you left off">
+        <span className="eyebrow">Where you left off</span>
+        <p className="resume-note">
+          {note ?? "No note on this save. Add one when you capture to remember what you were doing."}
+        </p>
+        <div className="resume-meta">
+          <span title={absoluteTime(snapshot.createdAt)}>
+            <Clock size={13} aria-hidden /> Saved {relativeTime(snapshot.createdAt)}
+          </span>
+          {repo && (
+            <span>
+              <GitBranch size={13} aria-hidden /> {repo.branch ?? "detached"}
+              {dirty > 0 ? ` · ${plural(dirty, "changed file")}` : " · clean"}
+            </span>
+          )}
+          {snapshot.captureStatus !== "complete" && (
+            <Badge tone={captureStatusTone[snapshot.captureStatus]}>{statusLabel[snapshot.captureStatus]} save</Badge>
+          )}
+        </div>
+      </section>
+
+      <div className="stat-row">
+        <div className="stat">
+          <span className="stat-icon" aria-hidden>
+            <AppWindow size={16} />
+          </span>
+          <div className="stat-body">
+            <div className="stat-value">{snapshot.applications.length}</div>
+            <div className="stat-label">{snapshot.applications.length === 1 ? "App" : "Apps"}</div>
+          </div>
+        </div>
+        <div className="stat">
+          <span className="stat-icon" aria-hidden>
+            <LayoutGrid size={16} />
+          </span>
+          <div className="stat-body">
+            <div className="stat-value">{windows}</div>
+            <div className="stat-label">{windows === 1 ? "Window" : "Windows"}</div>
+          </div>
+        </div>
+        <div className="stat">
+          <span className="stat-icon" aria-hidden>
+            <Monitor size={16} />
+          </span>
+          <div className="stat-body">
+            <div className="stat-value">{snapshot.monitorCount}</div>
+            <div className="stat-label">{snapshot.monitorCount === 1 ? "Monitor" : "Monitors"}</div>
+          </div>
+        </div>
+      </div>
+
+      <section className="card">
+        <header className="card-header">
+          <h3>What comes back</h3>
+          {canEdit && (
+            <button
+              className="ghost small"
+              onClick={onChoose}
+              data-tip="Take apps, tabs, folders or repositories out (saves a new version)"
+            >
+              Choose what to keep…
+            </button>
+          )}
+        </header>
+        <AppList applications={snapshot.applications} onRemove={canEdit ? onRemoveApp : undefined} />
+        {snapshot.repositories.length > 0 && (
+          <>
+            <h4>Repositories</h4>
+            <ul className="repos">
+              {snapshot.repositories.map((r) => (
+                <li key={r.path} className="repo-row">
+                  <GitBranch size={14} className="faint" aria-hidden />
+                  <span className="mono repo-path" title={r.path}>
+                    {r.path}
+                  </span>
+                  <Badge tone="accent">{r.branch ?? "detached"}</Badge>
+                  <span className="muted small">
+                    {r.staged} staged, {r.modified} modified, {r.untracked} untracked
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+/** The applications a version brings back, one row each. */
+export function AppList({
+  applications,
+  className,
+  onRemove,
+}: {
+  applications: SnapshotDetail["applications"];
+  className?: string;
+  /** Shows a remove button on each row. */
+  onRemove?: (applicationId: string) => void;
+}) {
+  return (
+    <ul className={className ? `app-list ${className}` : "app-list"}>
+      {applications.map((a) => (
+        <li className="app-row" key={a.applicationId}>
+          <AppIcon applicationId={a.applicationId} />
+          <span className="app-name" title={a.applicationId}>
+            {friendlyAppName(a.applicationId)}
+          </span>
+          <span className="muted small">{appSummary(a)}</span>
+          {onRemove && (
+            <button
+              className="ghost icon"
+              aria-label={`Remove ${friendlyAppName(a.applicationId)} from this workspace`}
+              data-tip="Stop bringing this back (saves a new version)"
+              onClick={() => onRemove(a.applicationId)}
+            >
+              <X size={14} aria-hidden />
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** "2 windows · 7 tabs · 2 folders": what comes back of one application. */
+function appSummary(a: SnapshotDetail["applications"][number]): string {
+  return [
+    plural(a.windowCount, "window"),
+    a.tabCount > 0 && plural(a.tabCount, "tab"),
+    a.folderCount > 0 && plural(a.folderCount, "folder"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function CaptureCard({
+  workspace,
+  label,
+  disabled,
+  openKey,
+  onOpenKeyHandled,
+  onCaptured,
+}: {
+  workspace: string;
+  label: string;
+  disabled: boolean;
+  /** Changes to open the review (the tray's "Capture current…"). */
+  openKey?: number;
+  onOpenKeyHandled: () => void;
+  onCaptured: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [report, setReport] = useState<CaptureReport>();
+  const hotkey = useCommand(() => api.getSettings(), []).data?.app.captureHotkey;
+
+  useEffect(() => {
+    if (openKey !== undefined) {
+      setOpen(true);
+      onOpenKeyHandled();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openKey]);
+
+  return (
+    <section className="card">
+      <div className="capture">
+        <div>
+          <h3>Save what's open now</h3>
+          <p className="muted small">
+            {hotkey ? (
+              <>
+                You choose what goes in. Or press <Kbd>{hotkey}</Kbd> anywhere to save instantly.
+              </>
+            ) : (
+              "You choose what goes in."
+            )}
+          </p>
+        </div>
+        <button className="primary" disabled={disabled} onClick={() => setOpen(true)}>
+          <Camera size={15} aria-hidden /> Capture…
+        </button>
+      </div>
+      {report && (
+        <div className="gap-top">
+          <Notice onDismiss={() => setReport(undefined)}>
+            Saved v{report.snapshot.version}
+            {report.identicalToPrevious && " (identical to the previous version)"}.
+            {report.pinnedVersion !== null && ` Restore still uses pinned v${report.pinnedVersion}.`}
+            {report.autoPruned.length > 0 && ` Removed ${plural(report.autoPruned.length, "old snapshot")}.`}
+          </Notice>
+          {report.warnings.length > 0 && (
+            <ul className="warnings">
+              {report.warnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {open && (
+        <CaptureReview
+          workspace={workspace}
+          label={label}
+          onSaved={(r) => {
+            setReport(r);
+            onCaptured();
+          }}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </section>
+  );
+}
+
+/** Workspaces with browsers only get their tabs back once the extension is connected. */
+export function BrowserNotice({ snapshot }: { snapshot: SnapshotDetail }) {
+  const hasBrowser = snapshot.applications.some((a) => /^(chrome|msedge)$/i.test(a.applicationId));
+  const status = useCommand(
+    () => (hasBrowser ? api.getBrowserStatus() : Promise.resolve(undefined)),
+    [hasBrowser],
+  );
+  const connected = status.data?.browsers.some((b) => b.connected);
+  if (!hasBrowser || !status.data || connected) return null;
+  return (
+    <Notice tone="warn">
+      Browser tabs aren't being saved yet: the ContextFlow browser extension isn't connected. Set it up in Settings →
+      Capture → Browser tabs. Windows still come back without it.
+    </Notice>
+  );
+}
+
+const TIP_KEY = "contextflow.tip.switcher";
+
+/** A one-time pointer to the switcher, the fastest way to use ContextFlow. */
+export function SwitcherTip() {
+  const [hidden, setHidden] = useState(() => localStorage.getItem(TIP_KEY) === "1");
+  const hotkey = useCommand(() => api.getSettings(), []).data?.app.switcherHotkey;
+  if (hidden || !hotkey) return null;
+  return (
+    <Notice
+      tone="muted"
+      onDismiss={() => {
+        localStorage.setItem(TIP_KEY, "1");
+        setHidden(true);
+      }}
+    >
+      Tip: press <Kbd>{hotkey}</Kbd> anywhere in Windows to switch workspaces without opening this window.
+    </Notice>
+  );
+}
+
+/** How a workspace that is being saved says so. (Not saving at all is the switch above them.) */
+const SAVE_STYLES: Array<{ mode: SaveMode; title: string; hint: string }> = [
+  {
+    mode: "notify",
+    title: "Tell me when it is saved",
+    hint: "A notification says which version, each time.",
+  },
+  {
+    mode: "auto",
+    title: "Save quietly",
+    hint: "No notification.",
+  },
+];
+
+/** What happens to this workspace when you switch away from it or leave it. */
+export function SaveModeCard({ workspace, onChanged }: { workspace: WorkspaceSummary; onChanged: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const choose = async (mode: SaveMode) => {
+    if (mode === workspace.saveMode) return;
+    setBusy(true);
+    try {
+      await api.setSaveMode(workspace.id, mode);
+      onChanged();
+    } catch (e) {
+      toast.show(toCommandError(e).message, { tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saving = workspace.saveMode !== "fixed";
+  return (
+    <section className="card">
+      <header className="card-header">
+        <h3>When you leave this workspace</h3>
+      </header>
+      {/* One switch: save changes as you leave, or never (it then always comes
+          back as captured, and leaving it says nothing about not saving). */}
+      <label className="toggle">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="Save this workspace when I leave it"
+          checked={saving}
+          disabled={busy}
+          onChange={(e) => void choose(e.target.checked ? "auto" : "fixed")}
+        />
+        <span>
+          Save this workspace when I leave it
+          <span className="muted small block">
+            {saving
+              ? "Your layout is kept up to date as you switch away, so it comes back the way you left it."
+              : "Off: it always comes back exactly as you captured it. Leaving it never saves anything or shows a message. Capture again to change it."}
+          </span>
+        </span>
+      </label>
+      {saving && (
+        <div className="choice-list" role="radiogroup" aria-label="How a save is reported">
+          {SAVE_STYLES.map((o) => (
+            <label key={o.mode} className={`choice${workspace.saveMode === o.mode ? " selected" : ""}`}>
+              <input
+                type="radio"
+                name={`save-mode-${workspace.id}`}
+                checked={workspace.saveMode === o.mode}
+                disabled={busy}
+                onChange={() => void choose(o.mode)}
+              />
+              <span>
+                <span className="choice-title">{o.title}</span>
+                <span className="choice-hint">{o.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

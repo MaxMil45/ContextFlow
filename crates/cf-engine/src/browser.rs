@@ -118,6 +118,12 @@ pub(crate) const SOLUTIONS: Wording = Wording {
     partial_code: "SOLUTIONS_PARTIAL",
 };
 
+pub(crate) const FILES: Wording = Wording {
+    noun: "file(s)",
+    singular: "file",
+    partial_code: "FILES_PARTIAL",
+};
+
 /// The browser tabs to restore for `app`, if it carries any.
 pub(crate) fn tab_state(app: &ApplicationState) -> Option<BrowserAppState> {
     if app.adapter_id.as_deref() != Some(cf_browser::ADAPTER_ID) {

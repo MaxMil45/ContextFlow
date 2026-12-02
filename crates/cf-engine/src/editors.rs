@@ -61,6 +61,7 @@ pub(crate) fn editor_work(app: &ApplicationState) -> Option<EditorWork> {
     let wording = match editor.adapter_id {
         cf_detect::VISUAL_STUDIO => &crate::browser::SOLUTIONS,
         cf_detect::JETBRAINS => &crate::browser::PROJECTS,
+        cf_detect::NOTEPADPP => &crate::browser::FILES,
         _ => &crate::browser::FOLDERS,
     };
     let mut items = Vec::new();
@@ -108,6 +109,7 @@ pub(crate) fn restore_windows(
     saved: &[&WindowState],
     monitors: &[MonitorInfo],
     current_titles: &[String],
+    env: &[(String, String)],
     opts: &RestoreOptions,
     budget: &Budget,
     log: &mut dyn FnMut(&str),
@@ -166,7 +168,12 @@ pub(crate) fn restore_windows(
             "opening a saved {} in {}",
             work.wording.singular, work.label
         ));
-        if let Err(e) = desktop.open_app_window(exe, &window.args) {
+        let launch_res = if env.is_empty() {
+            desktop.open_app_window(exe, &window.args)
+        } else {
+            desktop.open_app_window_with_env(exe, &window.args, env)
+        };
+        if let Err(e) = launch_res {
             out.failures.push(format!(
                 "could not open a window for a saved {}: {e}",
                 work.wording.singular

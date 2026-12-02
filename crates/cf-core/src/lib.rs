@@ -6,6 +6,7 @@
 
 pub mod cleanup;
 pub mod commands;
+pub mod env;
 pub mod error;
 pub mod geometry;
 pub mod hash;
@@ -15,5 +16,6 @@ pub mod validate;
 
 pub use cleanup::{CleanupConfig, CleanupTarget, CloseMode};
 pub use commands::{CommandSpec, WorkspaceCommands};
+pub use env::{EnvVar, WorkspaceEnv};
 pub use error::{CoreError, Result};
 pub use model::*;

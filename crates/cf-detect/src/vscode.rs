@@ -10,18 +10,42 @@ use crate::{Candidate, Sources};
 /// Largest `storage.json` we are willing to read.
 const MAX_STORAGE_BYTES: u64 = 8 * 1024 * 1024;
 const TITLE_SUFFIX: &str = " - Visual Studio Code";
+const INSIDERS_SUFFIX: &str = " - Visual Studio Code - Insiders";
+const CURSOR_SUFFIX: &str = " - Cursor";
+const WINDSURF_SUFFIX: &str = " - Windsurf";
 const MAX_URI_LEN: usize = 2048;
+
+/// The folder name from a VS Code (or fork) window title ending with `suffix`.
+pub(crate) fn root_name_with_suffix(title: &str, suffix: &str) -> Option<String> {
+    let rest = title.trim().strip_suffix(suffix)?;
+    let name = rest.rsplit_once(" - ").map_or(rest, |(_, last)| last);
+    let name = name.trim();
+    let name = name.strip_suffix(" (Workspace)").unwrap_or(name).trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
 
 /// The folder name from a window title.
 ///
 /// `"main.rs - ContextFlow - Visual Studio Code"` and
 /// `"ContextFlow - Visual Studio Code"` both give `ContextFlow`.
 pub fn root_name_from_title(title: &str) -> Option<String> {
-    let rest = title.trim().strip_suffix(TITLE_SUFFIX)?;
-    let name = rest.rsplit_once(" - ").map_or(rest, |(_, last)| last);
-    let name = name.trim();
-    let name = name.strip_suffix(" (Workspace)").unwrap_or(name).trim();
-    (!name.is_empty()).then(|| name.to_string())
+    root_name_with_suffix(title, TITLE_SUFFIX)
+}
+
+pub fn insiders_name_from_title(title: &str) -> Option<String> {
+    root_name_with_suffix(title, INSIDERS_SUFFIX)
+}
+
+pub fn cursor_name_from_title(title: &str) -> Option<String> {
+    root_name_with_suffix(title, CURSOR_SUFFIX)
+}
+
+pub fn windsurf_name_from_title(title: &str) -> Option<String> {
+    root_name_with_suffix(title, WINDSURF_SUFFIX)
+}
+
+pub(crate) fn open_args(uri: &str, _more: &[String]) -> Vec<String> {
+    vec!["--new-window".into(), "--folder-uri".into(), uri.into()]
 }
 
 /// Only plain `file:///` folder addresses are ever stored or reopened.
@@ -135,15 +159,34 @@ pub fn parse_known_folders(json: &str) -> KnownFolders {
     known
 }
 
-/// `%APPDATA%\Code\User\globalStorage\storage.json`.
-pub fn default_storage_json() -> Option<PathBuf> {
+fn storage_json_in(app_dir: &str) -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| {
         PathBuf::from(appdata)
-            .join("Code")
+            .join(app_dir)
             .join("User")
             .join("globalStorage")
             .join("storage.json")
     })
+}
+
+/// `%APPDATA%\Code\User\globalStorage\storage.json`.
+pub fn default_storage_json() -> Option<PathBuf> {
+    storage_json_in("Code")
+}
+
+/// `%APPDATA%\Code - Insiders\User\globalStorage\storage.json`.
+pub fn default_insiders_storage_json() -> Option<PathBuf> {
+    storage_json_in("Code - Insiders")
+}
+
+/// `%APPDATA%\Cursor\User\globalStorage\storage.json`.
+pub fn default_cursor_storage_json() -> Option<PathBuf> {
+    storage_json_in("Cursor")
+}
+
+/// `%APPDATA%\Windsurf\User\globalStorage\storage.json`.
+pub fn default_windsurf_storage_json() -> Option<PathBuf> {
+    storage_json_in("Windsurf")
 }
 
 /// Read VS Code's `storage.json` (read-only). Empty on any problem.
@@ -176,6 +219,21 @@ fn to_candidates(known: &KnownFolders) -> Vec<Candidate> {
 
 pub(crate) fn candidates(sources: &Sources) -> Option<Vec<Candidate>> {
     let storage = sources.vscode_storage.as_deref()?;
+    Some(to_candidates(&read_known_folders(storage)))
+}
+
+pub(crate) fn insiders_candidates(sources: &Sources) -> Option<Vec<Candidate>> {
+    let storage = sources.vscode_insiders_storage.as_deref()?;
+    Some(to_candidates(&read_known_folders(storage)))
+}
+
+pub(crate) fn cursor_candidates(sources: &Sources) -> Option<Vec<Candidate>> {
+    let storage = sources.cursor_storage.as_deref()?;
+    Some(to_candidates(&read_known_folders(storage)))
+}
+
+pub(crate) fn windsurf_candidates(sources: &Sources) -> Option<Vec<Candidate>> {
+    let storage = sources.windsurf_storage.as_deref()?;
     Some(to_candidates(&read_known_folders(storage)))
 }
 
@@ -220,6 +278,19 @@ mod tests {
         for (title, want) in cases {
             assert_eq!(root_name_from_title(title).as_deref(), want, "{title}");
         }
+        assert_eq!(
+            insiders_name_from_title("main.rs - ContextFlow - Visual Studio Code - Insiders")
+                .as_deref(),
+            Some("ContextFlow")
+        );
+        assert_eq!(
+            cursor_name_from_title("main.rs - ContextFlow - Cursor").as_deref(),
+            Some("ContextFlow")
+        );
+        assert_eq!(
+            windsurf_name_from_title("ContextFlow - Windsurf").as_deref(),
+            Some("ContextFlow")
+        );
     }
 
     #[test]

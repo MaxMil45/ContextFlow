@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 
-use cf_core::{ContextId, CoreError, WorkspaceCommands};
+use cf_core::{ContextId, CoreError, WorkspaceCommands, WorkspaceEnv};
 
 use crate::repo::{now, ts, with_immediate_tx};
 use crate::{Database, Result, StorageError};
@@ -173,6 +173,83 @@ impl Database {
         }
         Ok(commands)
     }
+
+    /// The workspace's local environment variables (empty when none were set).
+    pub fn workspace_env(&self, id: ContextId) -> Result<WorkspaceEnv> {
+        read_workspace_env(&self.conn, id)
+    }
+
+    /// Replace the workspace's local environment variables (checked first).
+    pub fn set_workspace_env(&self, id: ContextId, env: WorkspaceEnv) -> Result<WorkspaceEnv> {
+        let env = env.normalized()?;
+        with_immediate_tx(&self.conn, |conn| {
+            write_workspace_env(conn, id, &env)?;
+            Ok(env)
+        })
+    }
+
+    /// Add or update a single environment variable atomically.
+    pub fn upsert_workspace_env_var(
+        &self,
+        id: ContextId,
+        name: &str,
+        value: String,
+    ) -> Result<WorkspaceEnv> {
+        with_immediate_tx(&self.conn, |conn| {
+            let current = read_workspace_env(conn, id)?;
+            let next = current.upsert(name, value)?;
+            write_workspace_env(conn, id, &next)?;
+            Ok(next)
+        })
+    }
+
+    /// Remove a single environment variable (matched case-insensitively) atomically.
+    pub fn remove_workspace_env_var(&self, id: ContextId, name: &str) -> Result<WorkspaceEnv> {
+        with_immediate_tx(&self.conn, |conn| {
+            let current = read_workspace_env(conn, id)?;
+            let next = current.remove(name);
+            write_workspace_env(conn, id, &next)?;
+            Ok(next)
+        })
+    }
+}
+
+fn read_workspace_env(conn: &rusqlite::Connection, id: ContextId) -> Result<WorkspaceEnv> {
+    let row: Option<Option<String>> = conn
+        .query_row(
+            "SELECT env_json FROM contexts WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match row {
+        None => Err(StorageError::NotFound(format!("no workspace with id {id}"))),
+        Some(None) => Ok(WorkspaceEnv::default()),
+        // Never echo serde error messages here: they can quote secret values.
+        Some(Some(json)) => serde_json::from_str(&json).map_err(|_| {
+            StorageError::Integrity(format!("stored environment of {id} could not be read"))
+        }),
+    }
+}
+
+fn write_workspace_env(
+    conn: &rusqlite::Connection,
+    id: ContextId,
+    env: &WorkspaceEnv,
+) -> Result<()> {
+    let json = if env.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(env).map_err(CoreError::from)?)
+    };
+    let n = conn.execute(
+        "UPDATE contexts SET env_json = ?1 WHERE id = ?2",
+        params![json, id.to_string()],
+    )?;
+    if n == 0 {
+        return Err(StorageError::NotFound(format!("no workspace with id {id}")));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -252,5 +329,83 @@ mod tests {
             db.workspace_commands(ContextId::new()),
             Err(StorageError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn workspace_env_round_trips_and_never_leaks_to_exports_backups_or_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("live.db");
+        let backup_path = dir.path().join("backup.db");
+        let mut db = Database::open(&db_path).unwrap();
+        let ctx = db.create_context("Secrets", None).unwrap();
+
+        assert!(db.workspace_env(ctx.id).unwrap().is_empty());
+
+        let secret = "sk-very-secret-token-987654321";
+        let env = db
+            .upsert_workspace_env_var(ctx.id, "API_KEY", secret.into())
+            .unwrap();
+        assert_eq!(env.vars.len(), 1);
+        assert_eq!(
+            db.workspace_env(ctx.id)
+                .unwrap()
+                .get("api_key")
+                .unwrap()
+                .value,
+            secret
+        );
+
+        // Exports must never include environment variables.
+        let exported = db.export_context(ctx.id).unwrap();
+        let exported_json = serde_json::to_string(&exported).unwrap();
+        assert!(!exported_json.contains("API_KEY"));
+        assert!(!exported_json.contains(secret));
+
+        // Importing produces a workspace with empty env.
+        let imported = db.import_workspace(&exported, Some("Imported")).unwrap();
+        assert!(db.workspace_env(imported.id).unwrap().is_empty());
+
+        // User backups must scrub env_json (and leave no secret bytes in the file).
+        db.backup_to(&backup_path).unwrap();
+        let backup_db = Database::open(&backup_path).unwrap();
+        assert!(backup_db.workspace_env(ctx.id).unwrap().is_empty());
+        drop(backup_db);
+        let raw_bytes = std::fs::read(&backup_path).unwrap();
+        assert!(
+            !raw_bytes
+                .windows(secret.len())
+                .any(|w| w == secret.as_bytes()),
+            "backup file must not contain raw secret bytes"
+        );
+
+        // Pre-migration backups also scrub env_json and leave no WAL sidecar.
+        let premig_path = dir.path().join("premig.bak");
+        db.raw_connection()
+            .execute("VACUUM INTO ?1", [premig_path.to_string_lossy().as_ref()])
+            .unwrap();
+        crate::repo::scrub_backup_secrets(&premig_path).unwrap();
+        let premig_bytes = std::fs::read(&premig_path).unwrap();
+        assert!(
+            !premig_bytes
+                .windows(secret.len())
+                .any(|w| w == secret.as_bytes()),
+            "pre-migration backup must not contain raw secret bytes"
+        );
+        assert!(!dir.path().join("premig.bak-wal").exists());
+
+        // Remove clears back to empty.
+        let after = db.remove_workspace_env_var(ctx.id, "api_key").unwrap();
+        assert!(after.is_empty());
+
+        // Corrupt env_json produces a generic error without echoing values.
+        db.raw_connection()
+            .execute(
+                "UPDATE contexts SET env_json = ?1 WHERE id = ?2",
+                params![format!("{{\"vars\":\"{secret}\"}}"), ctx.id.to_string()],
+            )
+            .unwrap();
+        let err = db.workspace_env(ctx.id).unwrap_err().to_string();
+        assert!(!err.contains(secret));
+        assert!(err.contains("could not be read"));
     }
 }

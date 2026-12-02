@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use cf_core::CommandSpec;
+use cf_core::{CommandSpec, WorkspaceEnv};
 
 /// Longest a waiting command is waited for.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
@@ -75,8 +75,14 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
         .find_map(|dir| with_exts(&dir.join(program)))
 }
 
-/// Run one command.
-pub fn run(spec: &CommandSpec, workspace: &str, phase: &'static str) -> CommandResult {
+/// Run one command, optionally injecting workspace environment variables on
+/// the child process only.
+pub fn run(
+    spec: &CommandSpec,
+    env: &WorkspaceEnv,
+    workspace: &str,
+    phase: &'static str,
+) -> CommandResult {
     let result = |ok: bool, message: String| CommandResult {
         phase,
         workspace: workspace.to_string(),
@@ -92,6 +98,9 @@ pub fn run(spec: &CommandSpec, workspace: &str, phase: &'static str) -> CommandR
     };
     let mut cmd = Command::new(&program);
     cmd.args(&spec.args).stdin(Stdio::null());
+    if !env.is_empty() {
+        cmd.envs(env.vars.iter().map(|v| (v.name.as_str(), v.value.as_str())));
+    }
     if let Some(folder) = &spec.folder {
         if !Path::new(folder).is_dir() {
             return result(false, format!("the folder {folder} doesn't exist"));
@@ -120,6 +129,11 @@ pub fn run(spec: &CommandSpec, workspace: &str, phase: &'static str) -> CommandR
                 "it needs administrator rights, and ContextFlow never elevates".into(),
             )
         }
+        Err(e) if e.raw_os_error() == Some(206) => return result(
+            false,
+            "environment block is too large for Windows (exceeds 32 KB with inherited variables)"
+                .into(),
+        ),
         Err(e) => return result(false, format!("couldn't start it: {e}")),
     };
     if !spec.wait {
@@ -153,9 +167,10 @@ pub fn run(spec: &CommandSpec, workspace: &str, phase: &'static str) -> CommandR
     }
 }
 
-/// Run a list of commands in order, logging each.
+/// Run a list of commands in order, logging each (never logging env values).
 pub fn run_all(
     specs: &[CommandSpec],
+    env: &WorkspaceEnv,
     workspace: &str,
     phase: &'static str,
     log: &mut dyn FnMut(&str),
@@ -167,7 +182,7 @@ pub fn run_all(
                 "running {phase} command for “{workspace}”: {}",
                 display(s)
             ));
-            run(s, workspace, phase)
+            run(s, env, workspace, phase)
         })
         .collect()
 }
@@ -194,17 +209,69 @@ mod tests {
 
     #[test]
     fn a_waiting_command_reports_how_it_ended() {
-        let ok = run(&spec("cmd", &["/d", "/c", "exit", "0"], true), "W", "stop");
+        let empty = WorkspaceEnv::default();
+        let ok = run(
+            &spec("cmd", &["/d", "/c", "exit", "0"], true),
+            &empty,
+            "W",
+            "stop",
+        );
         assert!(ok.ok, "{ok:?}");
-        let fail = run(&spec("cmd", &["/d", "/c", "exit", "3"], true), "W", "stop");
+        let fail = run(
+            &spec("cmd", &["/d", "/c", "exit", "3"], true),
+            &empty,
+            "W",
+            "stop",
+        );
         assert!(!fail.ok);
         assert!(fail.message.contains('3'), "{}", fail.message);
         let missing = run(
             &spec("surely-not-a-real-program-xyz", &[], true),
+            &empty,
             "W",
             "stop",
         );
         assert!(!missing.ok && missing.message.contains("couldn't find"));
+    }
+
+    #[test]
+    fn workspace_env_reaches_child_command_without_mutating_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("env.ps1");
+        let out = dir.path().join("out.txt");
+        std::fs::write(
+            &script,
+            format!(
+                "Set-Content -NoNewline -Path '{}' -Value $env:CF_TEST_WORKSPACE_VAR",
+                out.display()
+            ),
+        )
+        .unwrap();
+        let env = WorkspaceEnv::default()
+            .upsert("CF_TEST_WORKSPACE_VAR", "hello-from-workspace".into())
+            .unwrap();
+        let r = run(
+            &spec(
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &script.to_string_lossy(),
+                ],
+                true,
+            ),
+            &env,
+            "W",
+            "start",
+        );
+        assert!(r.ok, "{r:?}");
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "hello-from-workspace"
+        );
+        assert!(std::env::var_os("CF_TEST_WORKSPACE_VAR").is_none());
     }
 
     /// The way to open a vault or project in an app that is already running:
@@ -237,6 +304,7 @@ mod tests {
                 ],
                 true,
             ),
+            &WorkspaceEnv::default(),
             "W",
             "start",
         );

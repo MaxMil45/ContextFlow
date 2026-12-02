@@ -850,6 +850,13 @@ tr:first-child td { border-top: none; }
 .command-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .command-text code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .command-form { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }
+.env-row { gap: var(--s3); }
+.env-name { font-weight: 600; color: var(--text); flex: none; }
+.env-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.env-form { display: grid; grid-template-columns: minmax(150px, 220px) 1fr auto; gap: var(--s2); align-items: center; margin-top: var(--s3); }
+.env-input-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.env-input-wrap input { flex: 1; min-width: 0; }
+@media (max-width: 720px) { .env-form { grid-template-columns: 1fr; } }
 
 /* ---------- accessibility ---------- */
 .skip-link {

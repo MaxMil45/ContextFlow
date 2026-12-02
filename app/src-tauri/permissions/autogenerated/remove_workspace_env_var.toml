@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-workspace-env-var"
+description = "Enables the remove_workspace_env_var command without any pre-configured scope."
+commands.allow = ["remove_workspace_env_var"]
+
+[[permission]]
+identifier = "deny-remove-workspace-env-var"
+description = "Denies the remove_workspace_env_var command without any pre-configured scope."
+commands.deny = ["remove_workspace_env_var"]

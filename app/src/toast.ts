@@ -3,6 +3,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import { watchTheme } from "./themeCore";
+
+watchTheme();
+
 type ToastMessage = { kind: "saving" | "saved" | "error"; title: string; body: string };
 
 const card = document.getElementById("toast")!;

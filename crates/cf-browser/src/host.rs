@@ -14,12 +14,13 @@ use std::time::Duration;
 use chrono::Utc;
 
 use crate::protocol::{sanitize, IncomingMessage, MAX_MESSAGE_BYTES};
-use crate::state::{remove_state, write_state};
+use crate::state::{remove_state_if_host, write_state};
 
 /// Process messages from `input` until it closes. Malformed or invalid
 /// messages are logged and skipped; only an oversized or truncated frame (the
 /// stream can no longer be trusted) ends the loop early.
 pub fn run(input: &mut dyn Read, dir: &Path, log: &mut dyn FnMut(&str)) {
+    let host_id = uuid::Uuid::new_v4().to_string();
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
     loop {
@@ -51,18 +52,21 @@ pub fn run(input: &mut dyn Read, dir: &Path, log: &mut dyn FnMut(&str)) {
             }
         };
         match sanitize(msg, Utc::now()) {
-            Ok(state) => match write_state(dir, &state) {
-                Ok(()) => {
-                    seen.insert((state.browser.clone(), state.profile_id.clone()));
+            Ok(mut state) => {
+                state.host_id = Some(host_id.clone());
+                match write_state(dir, &state) {
+                    Ok(()) => {
+                        seen.insert((state.browser.clone(), state.profile_id.clone()));
+                    }
+                    Err(e) => log(&format!("could not save state: {e}")),
                 }
-                Err(e) => log(&format!("could not save state: {e}")),
-            },
+            }
             Err(e) => log(&format!("ignoring invalid message: {e}")),
         }
     }
 
     for (browser, profile) in seen {
-        remove_state(dir, &browser, &profile);
+        remove_state_if_host(dir, &browser, &profile, &host_id);
     }
 }
 
@@ -79,7 +83,10 @@ pub fn serve_requests(
     let mut sent = HashSet::new();
     while keep_going() {
         for request in crate::request::pending_requests(requests, Utc::now(), &mut sent) {
-            let frame = crate::request::frame(&request.to_message());
+            let Some(frame) = crate::request::try_frame(&request.to_message()) else {
+                log("skipping pin request: exceeds browser native messaging 1 MiB limit");
+                continue;
+            };
             if out.write_all(&frame).and_then(|()| out.flush()).is_err() {
                 return; // the browser closed the pipe
             }

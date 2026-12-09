@@ -137,6 +137,7 @@ pub(crate) fn shortcut_cmd(
     db: &Database,
     paths: &Paths,
     db_flag: &Option<PathBuf>,
+    config_flag: &Option<PathBuf>,
     workspace: &str,
     opts: ShortcutOpts,
 ) -> Result<()> {
@@ -174,8 +175,9 @@ pub(crate) fn shortcut_cmd(
 
     // Remember a non-default database/config so the icon opens the same data.
     let db_arg = db_flag.as_deref().map(|_| paths.db.as_path());
-    let config_arg = std::env::var_os("CONTEXTFLOW_CONFIG")
-        .map(PathBuf::from)
+    let config_arg = config_flag
+        .as_deref()
+        .map(|_| paths.config.as_path())
         .filter(|p| p.exists());
     let display_name = opts.name.as_deref().unwrap_or(&ctx.name);
     let created = shortcut::create(&shortcut::ShortcutSpec {
@@ -183,7 +185,7 @@ pub(crate) fn shortcut_cmd(
         display_name,
         folder: opts.folder.as_deref(),
         db: db_arg,
-        config: config_arg.as_deref(),
+        config: config_arg,
         overwrite: opts.force,
         icon: icon.as_deref(),
     });

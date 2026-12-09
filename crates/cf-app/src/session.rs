@@ -65,10 +65,46 @@ pub fn resolve_paths(
 pub const RESTORE_LOCK: &str = r"Local\ContextFlow.Restore";
 
 /// Whether a restore is running right now, started by anything: the app, the
-/// desktop icon, the CLI. Checked by taking [`RESTORE_LOCK`] and letting it go
-/// at once, so it never makes a restore wait.
+/// desktop icon, the CLI. It only looks at [`RESTORE_LOCK`], so checking never
+/// makes a restore that is starting at that moment fail as busy.
 pub fn restore_running() -> bool {
-    matches!(cf_windows::try_lock_instance(RESTORE_LOCK), Ok(None))
+    cf_windows::is_instance_locked(RESTORE_LOCK)
+}
+
+/// Held by a background capture (the checkpoint) for as long as it reads the
+/// desktop. A restore waits for it, so a capture that started a moment before a
+/// switch never saves a desk that is half way through changing.
+pub const CAPTURE_LOCK: &str = r"Local\ContextFlow.Capture";
+
+/// Longest a restore waits for a background capture that is already running.
+const CAPTURE_WAIT: Duration = Duration::from_secs(20);
+
+/// The right to take a background capture now: `None` while a restore runs (or
+/// another background capture does). Keep it until the capture is saved.
+///
+/// The capture lock is taken before looking for a restore, and a restore takes
+/// its own lock before waiting for this one, so whichever comes second always
+/// sees the first: a capture never overlaps a restore.
+pub fn background_capture() -> Option<cf_windows::InstanceLock> {
+    let guard = cf_windows::try_lock_instance(CAPTURE_LOCK).ok().flatten()?;
+    (!restore_running()).then_some(guard)
+}
+
+/// Wait (up to [`CAPTURE_WAIT`]) for a background capture that is reading the
+/// desktop to finish. Call while holding [`RESTORE_LOCK`].
+fn wait_for_background_capture(log: &mut dyn FnMut(&str)) {
+    if !cf_windows::is_instance_locked(CAPTURE_LOCK) {
+        return;
+    }
+    log("waiting for a background save to finish");
+    let began = Instant::now();
+    while cf_windows::is_instance_locked(CAPTURE_LOCK) {
+        if began.elapsed() >= CAPTURE_WAIT {
+            tracing::warn!("a background save was still running; going ahead");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Returned when another restore already holds [`RESTORE_LOCK`].
@@ -441,6 +477,7 @@ pub fn leave_active_workspace(
         Some(lock) => lock,
         None => return Err(RestoreBusy.into()),
     };
+    wait_for_background_capture(log);
     let Some(active) = db.active_context()? else {
         return Ok(LeaveOutcome {
             workspace: None,
@@ -450,7 +487,7 @@ pub fn leave_active_workspace(
         });
     };
     // Save where you are before anything closes.
-    let saved = match save {
+    let mut saved = match save {
         Some(cfg) => crate::autosave::save_active(db, cfg, None, note, log),
         None => Default::default(),
     };
@@ -459,20 +496,25 @@ pub fn leave_active_workspace(
     let commands = if db.is_trusted(ctx.id).unwrap_or(false) {
         let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_leave;
         let env = db.workspace_env(ctx.id).unwrap_or_default();
-        crate::commands::run_all(&specs, &env, &ctx.name, "stop", log)
+        let limit = crate::commands::Limit::new(crate::commands::PHASE_LIMIT, None);
+        crate::commands::run_all(&specs, &env, &ctx.name, "stop", &limit, log)
     } else {
         Vec::new()
     };
     let config = db.cleanup_config(active)?;
-    let report = run_cleanup(
-        CleanupPhase::Leaving,
-        &ctx.name,
-        &config.on_exit,
-        &save
-            .map(|c| c.capture.normalized_always_on().into_iter().collect())
-            .unwrap_or_default(),
-        log,
-    );
+    let report = if leave_rules_may_run(&mut saved, log) {
+        run_cleanup(
+            CleanupPhase::Leaving,
+            &ctx.name,
+            &config.on_exit,
+            &save
+                .map(|c| c.capture.normalized_always_on().into_iter().collect())
+                .unwrap_or_default(),
+            log,
+        )
+    } else {
+        None
+    };
     db.set_active_context(None)?;
     let _ = db.record_event(
         cf_storage::EventKind::Leave,
@@ -487,6 +529,35 @@ pub fn leave_active_workspace(
         saved,
         commands,
     })
+}
+
+/// The windows open now, as (handle, process id, application id).
+fn open_windows() -> Vec<crate::autosave::OpenWindow> {
+    cf_windows::enumerate_windows()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|w| {
+            let app = cf_engine::application_id(w.executable_path.as_deref()?);
+            Some((w.hwnd, w.process_id, app))
+        })
+        .collect()
+}
+
+/// Whether the "when leaving" rules of the workspace being left may close its
+/// programs. Not when saving it failed: what was open would then be lost twice,
+/// its layout unsaved and the programs (some force-closed) gone. The save's
+/// note then says why nothing was closed.
+fn leave_rules_may_run(saved: &mut crate::autosave::AutoSave, log: &mut dyn FnMut(&str)) -> bool {
+    if !saved.problem {
+        return true;
+    }
+    const SKIPPED: &str = "Its leave rules were skipped, so nothing was closed.";
+    log("Saving it failed, so its leave rules were skipped: nothing was closed.");
+    saved.note = Some(match saved.note.take() {
+        Some(note) => format!("{note} {SKIPPED}"),
+        None => SKIPPED.to_string(),
+    });
+    false
 }
 
 /// End the phase that began at `mark` and start timing the next one.
@@ -587,7 +658,10 @@ pub fn restore_workspace(
         None
     } else {
         match cf_windows::try_lock_instance(RESTORE_LOCK)? {
-            Some(lock) => Some(lock),
+            Some(lock) => {
+                wait_for_background_capture(log);
+                Some(lock)
+            }
             None => return Err(RestoreBusy.into()),
         }
     };
@@ -600,7 +674,7 @@ pub fn restore_workspace(
 
     // Save the workspace we're leaving before its leave rules close anything. A
     // dry run or a retry of a few programs isn't a switch.
-    let left = match &args.save_before_leaving {
+    let mut left = match &args.save_before_leaving {
         Some(cfg) if !args.dry_run && args.only.is_empty() => {
             crate::autosave::save_active(db, cfg, Some(ctx.id), args.leave_note.as_deref(), log)
         }
@@ -608,15 +682,29 @@ pub fn restore_workspace(
     };
     lap(&mut phases, &mut mark, "save");
 
+    // Whether anything of the workspace we were in was undone (its stop
+    // commands ran, or its leave rules are queued). If this restore then fails,
+    // we are no longer in that workspace either.
+    let mut left_previous = false;
+
     // The stop commands of the workspace we're leaving, before anything closes.
+    // They share one minute and stop at Cancel, so they can't hold the new desk
+    // back for long.
     if switching {
         if let Some(prev) = was_in.and_then(|p| db.find_context(&p.to_string()).ok()) {
             if db.is_trusted(prev.id).unwrap_or(false) {
                 let specs = db.workspace_commands(prev.id).unwrap_or_default().on_leave;
-                let prev_env = db.workspace_env(prev.id).unwrap_or_default();
-                commands.extend(crate::commands::run_all(
-                    &specs, &prev_env, &prev.name, "stop", log,
-                ));
+                if !specs.is_empty() {
+                    let prev_env = db.workspace_env(prev.id).unwrap_or_default();
+                    let limit = crate::commands::Limit::new(
+                        crate::commands::PHASE_LIMIT,
+                        args.cancel.clone(),
+                    );
+                    commands.extend(crate::commands::run_all(
+                        &specs, &prev_env, &prev.name, "stop", &limit, log,
+                    ));
+                    left_previous = true;
+                }
             }
         }
     }
@@ -628,19 +716,21 @@ pub fn restore_workspace(
     // close must not delay it.
     let mut jobs: Vec<CleanupJob> = Vec::new();
     let mut keep = HashSet::new();
-    let mut left_previous = false;
     if !args.dry_run && !args.skip_cleanup && args.only.is_empty() {
         keep = snapshot_app_ids(&snapshot);
         keep.extend(args.always_on.iter().cloned());
         let previous: Option<ContextId> = db.active_context()?.filter(|p| *p != ctx.id);
         if let Some(previous) = previous {
             if let Ok(prev_ctx) = db.find_context(&previous.to_string()) {
-                jobs.push(CleanupJob {
-                    phase: CleanupPhase::Leaving,
-                    workspace: prev_ctx.name,
-                    targets: db.cleanup_config(previous)?.on_exit,
-                });
-                left_previous = true;
+                // Not when saving it failed (see `leave_rules_may_run`).
+                if leave_rules_may_run(&mut left, log) {
+                    jobs.push(CleanupJob {
+                        phase: CleanupPhase::Leaving,
+                        workspace: prev_ctx.name,
+                        targets: db.cleanup_config(previous)?.on_exit,
+                    });
+                    left_previous = true;
+                }
             }
         }
         jobs.push(CleanupJob {
@@ -673,6 +763,13 @@ pub fn restore_workspace(
         cancel: args.cancel.clone(),
         env: target_env.clone(),
         ..Default::default()
+    };
+    // What is open before the new desk comes up: whatever of it the restore
+    // doesn't take over isn't this workspace's (see `remember_entry` below).
+    let open_before = if switching {
+        open_windows()
+    } else {
+        Vec::new()
     };
     // The cleanup runs on its own thread while the desk comes up. The first
     // thing it can affect is the report, so it is waited for before that.
@@ -738,17 +835,34 @@ pub fn restore_workspace(
         )?;
     }
     // Remember where we are, so the next restore knows what to leave. A restore
-    // that achieved nothing doesn't enter the workspace.
+    // that achieved nothing or was cancelled doesn't enter the workspace.
+    let cancelled = args
+        .cancel
+        .as_ref()
+        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     if switching {
-        if run.overall != cf_core::RestoreStatus::Failed {
+        if !cancelled && run.overall != cf_core::RestoreStatus::Failed {
             db.set_active_context(Some(ctx.id))?;
+            // What was already open and the restore didn't take over (the
+            // programs of the workspace just left, say) is not this
+            // workspace's: its automatic saves leave it out.
+            let foreign = crate::autosave::foreign_windows(
+                &snapshot.payload,
+                &open_before,
+                &run.placed_windows,
+                &open_windows(),
+            );
+            crate::autosave::remember_entry(db, ctx.id, &foreign);
             // Its start commands, once its programs are back (trusted is checked above).
             let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_enter;
+            let limit =
+                crate::commands::Limit::new(crate::commands::PHASE_LIMIT, args.cancel.clone());
             commands.extend(crate::commands::run_all(
                 &specs,
                 &target_env,
                 &ctx.name,
                 "start",
+                &limit,
                 log,
             ));
         } else if left_previous {
@@ -799,9 +913,68 @@ mod tests {
         );
     }
 
+    /// A background capture and a restore never overlap: the capture is refused
+    /// while a restore holds its lock, and the capture lock is seen while held.
+    /// Looking at a lock must not take it.
+    #[cfg(windows)]
+    #[test]
+    fn a_background_capture_and_a_restore_never_overlap() {
+        // Tests run in parallel and another one takes the restore lock too.
+        let Some(restoring) = cf_windows::try_lock_instance(super::RESTORE_LOCK).unwrap() else {
+            return;
+        };
+        assert!(super::background_capture().is_none());
+        assert!(
+            !cf_windows::is_instance_locked(super::CAPTURE_LOCK),
+            "a refused capture must not keep its lock"
+        );
+        drop(restoring);
+
+        let Some(capturing) = super::background_capture() else {
+            return; // a real restore or checkpoint is running on this machine
+        };
+        assert!(cf_windows::is_instance_locked(super::CAPTURE_LOCK));
+        assert!(super::background_capture().is_none(), "only one at a time");
+        drop(capturing);
+        assert!(!cf_windows::is_instance_locked(super::CAPTURE_LOCK));
+        // Looking left nothing behind: the lock can still be taken.
+        assert!(cf_windows::try_lock_instance(super::CAPTURE_LOCK)
+            .unwrap()
+            .is_some());
+    }
+
     use super::{CleanupJob, CleanupPhase};
     use cf_core::CleanupTarget;
     use std::time::Duration;
+
+    /// A workspace whose save failed must not have its programs closed: its
+    /// layout would be lost and its programs too.
+    #[test]
+    fn leave_rules_are_skipped_only_when_saving_failed() {
+        let mut lines = Vec::new();
+        let mut fine = crate::autosave::AutoSave {
+            note: Some("Nothing had changed since its last save.".into()),
+            ..Default::default()
+        };
+        assert!(super::leave_rules_may_run(&mut fine, &mut |l| lines.push(l.to_string())));
+        assert_eq!(
+            fine.note.as_deref(),
+            Some("Nothing had changed since its last save.")
+        );
+        assert!(lines.is_empty());
+
+        let mut failed = crate::autosave::AutoSave {
+            note: Some("It could not be saved: the disk is full.".into()),
+            problem: true,
+            ..Default::default()
+        };
+        assert!(!super::leave_rules_may_run(&mut failed, &mut |l| lines.push(l.to_string())));
+        assert_eq!(
+            failed.note.as_deref(),
+            Some("It could not be saved: the disk is full. Its leave rules were skipped, so nothing was closed.")
+        );
+        assert_eq!(lines.len(), 1);
+    }
 
     fn target(name: &str) -> CleanupTarget {
         CleanupTarget {

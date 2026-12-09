@@ -187,6 +187,11 @@ pub struct RestoreRun {
     pub phases: Vec<(&'static str, u64)>,
     /// Milliseconds from the start until the first window was in place.
     pub first_window_ms: Option<u64>,
+    /// The system's handle of every window put where the snapshot wants it,
+    /// whether the restore opened it or found it already open. Only good while
+    /// those windows are open, so never saved or sent anywhere.
+    #[serde(skip)]
+    pub placed_windows: Vec<isize>,
 }
 
 impl RestoreRun {
@@ -643,21 +648,32 @@ pub fn restore(
         match (plan, tabs, folders) {
             // A browser or VS Code that isn't running is started by opening its
             // saved windows. That is slow, so it waits until everything else has
-            // started.
-            (Some(LaunchPlan::Exe(exe)), Some(t), _) => deferred.push(Deferred {
-                app,
-                exe,
-                work: DeferredWork::Tabs(t),
-                saved,
-                began,
-            }),
-            (Some(LaunchPlan::Exe(exe)), None, Some(f)) => deferred.push(Deferred {
-                app,
-                exe,
-                work: DeferredWork::Folders(f),
-                saved,
-                began,
-            }),
+            // started. Only defer when there is at least one launchable URL/item;
+            // otherwise launch the program itself normally.
+            (Some(LaunchPlan::Exe(exe)), Some(t), _)
+                if t.windows.iter().any(|w| {
+                    w.tabs
+                        .iter()
+                        .any(|tab| cf_browser::is_restorable_url(&tab.url))
+                }) =>
+            {
+                deferred.push(Deferred {
+                    app,
+                    exe,
+                    work: DeferredWork::Tabs(t),
+                    saved,
+                    began,
+                })
+            }
+            (Some(LaunchPlan::Exe(exe)), _, Some(f)) if !f.items.is_empty() => {
+                deferred.push(Deferred {
+                    app,
+                    exe,
+                    work: DeferredWork::Folders(f),
+                    saved,
+                    began,
+                })
+            }
             (Some(plan), _, _) => launches.push(Launch {
                 app,
                 plan,
@@ -986,6 +1002,7 @@ pub fn restore(
         overall,
         phases: timed.phases(began.elapsed()),
         first_window_ms: timed.first_placed_ms(),
+        placed_windows: timed.placed_windows(),
     }
 }
 
@@ -1017,10 +1034,35 @@ fn place_ready(
     if waiting.apps.is_empty() {
         return;
     }
-    let windows = desktop.windows().unwrap_or_default();
+    let windows_res = desktop.windows();
     let now = Instant::now();
     let mut still_waiting = Vec::new();
     for mut p in waiting.apps.drain(..) {
+        let timed_out = now.duration_since(p.started) >= opts.timeout || budget.expired();
+        let windows = match &windows_res {
+            Ok(w) => w,
+            Err(e) => {
+                if cancelled {
+                    results.push(cancelled_step(p.app), log);
+                } else if timed_out {
+                    results.push(
+                        StepReport {
+                            application_id: p.app.application_id.clone(),
+                            status: RestoreStatus::Failed,
+                            code: Some("WINDOW_ENUM_FAILED"),
+                            message: format!("could not list windows: {e}"),
+                            duration_ms: p.started.elapsed().as_millis() as u64,
+                        },
+                        log,
+                    );
+                } else {
+                    // Transient enumeration failure: retry on the next tick
+                    // instead of mistaking it for "no windows exist".
+                    still_waiting.push(p);
+                }
+                continue;
+            }
+        };
         // Windows opened for tabs were already placed; leave them alone.
         let claimed = p.tabs.as_ref().map(|t| &t.claimed);
         let current: Vec<&DiscoveredWindow> = windows
@@ -1046,8 +1088,6 @@ fn place_ready(
             results.push(cancelled_step(p.app), log);
             continue;
         }
-        // Out of overall time: stop waiting for everything.
-        let timed_out = now.duration_since(p.started) >= opts.timeout || budget.expired();
 
         if ready || timed_out {
             let report = finish(desktop, &p, &current, monitors, opts.timeout);
@@ -1076,10 +1116,18 @@ fn window_app_id(w: &DiscoveredWindow) -> Option<String> {
 
 fn overall_status(steps: &[StepReport]) -> RestoreStatus {
     let any = |s: RestoreStatus| steps.iter().any(|x| x.status == s);
+    let any_cancelled = steps.iter().any(|x| x.code == Some("CANCELLED"));
+    let any_succeeded = steps.iter().any(|x| {
+        matches!(
+            x.status,
+            RestoreStatus::Success | RestoreStatus::PartialSuccess
+        )
+    });
     let all_failed = !steps.is_empty() && steps.iter().all(|s| s.status == RestoreStatus::Failed);
-    if all_failed {
+    if all_failed || (any_cancelled && !any_succeeded) {
         RestoreStatus::Failed
-    } else if any(RestoreStatus::Failed)
+    } else if any_cancelled
+        || any(RestoreStatus::Failed)
         || any(RestoreStatus::PartialSuccess)
         || any(RestoreStatus::RequiresUserIntervention)
     {
@@ -1107,6 +1155,13 @@ fn finish(
     };
 
     if current.is_empty() {
+        if !p.launched {
+            return report(
+                RestoreStatus::Failed,
+                Some("WINDOW_CLOSED"),
+                "was running, but its window closed before it could be arranged".into(),
+            );
+        }
         return report(
             RestoreStatus::Failed,
             Some("WINDOW_TIMEOUT"),

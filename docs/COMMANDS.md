@@ -45,7 +45,8 @@ the folder of each tab in Windows Terminal. Earlier versions are kept.
 | `--only a,b` | Save only these applications (names as shown by `windows`). |
 | `--note "text"` | A note stored with this version, shown first when you come back. |
 | `--repo <path>` | Also record a Git repository's branch and changes (repeat for several). Not needed to restore your applications. |
-| `--no-windows` | Skip window and monitor capture. |
+| `--no-windows` | Skip window and monitor capture. Programs are found through their windows, so this saves no programs: use it with `--repo` (or `--allow-empty`). |
+| `--allow-empty` | Save even when nothing is found (a workspace that starts empty). Without it an empty capture is refused, so a mistyped `--only` can't become the version the next switch restores. |
 | `--unminimize` | Save minimized windows as normal windows. |
 | `--dry-run` | Show what would be saved, without saving. |
 

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use chrono::Utc;
 
 use cf_cli::capture;
@@ -22,11 +22,12 @@ pub(crate) fn capture_cmd(
     no_windows: bool,
     unminimize: bool,
     dry_run: bool,
+    allow_empty: bool,
 ) -> Result<()> {
     let only = normalize_app_names(only);
     let ctx = db.find_context(workspace)?;
     let previous = latest(db, &ctx)?;
-    if repos.is_empty() {
+    if repos.is_empty() && db.is_trusted(ctx.id)? {
         if let Some(prev) = &previous {
             repos = prev
                 .payload
@@ -90,6 +91,33 @@ pub(crate) fn capture_cmd(
         eprintln!(
             "  warning: {} window(s) are minimized and will reopen minimized. Use --unminimize to save them as normal windows.",
             result.minimized_windows
+        );
+    }
+
+    // A name in --only that matched nothing open is most likely a typo.
+    let missing: Vec<&str> = only
+        .iter()
+        .filter(|o| !p.applications.iter().any(|a| &a.application_id == *o))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        eprintln!(
+            "  warning: not open: {} (`contextflow windows` lists the names of what is open)",
+            missing.join(", ")
+        );
+    }
+    // An empty capture would become the newest version, and the next switch
+    // would restore nothing (after the workspace left had been closed).
+    if p.applications.is_empty() && p.git.is_empty() && !allow_empty {
+        let why = if !only.is_empty() {
+            "none of the programs given with --only is open"
+        } else if no_windows || !cfg.capture.include_windows {
+            "without windows no programs are saved, and no --repo was given"
+        } else {
+            "no programs are open"
+        };
+        bail!(
+            "nothing to save: {why}. Nothing was saved. To save an empty workspace on purpose, add --allow-empty."
         );
     }
 

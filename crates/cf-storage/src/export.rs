@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use cf_core::{hash, validate, CaptureStatus, Context, ContextId, SnapshotId, SnapshotPayload};
 
-use crate::repo::{insert_snapshot_row, is_unique_violation, now, ts};
+use crate::repo::{
+    insert_snapshot_row, is_unique_violation, normalize_description, now, ts, with_read_tx,
+};
 use crate::{Database, Result, StorageError};
 
 pub const EXPORT_FORMAT: &str = "contextflow-export";
@@ -82,62 +84,61 @@ fn parse_ts(s: &str) -> Result<DateTime<Utc>> {
 
 impl Database {
     pub fn export_context(&self, id: ContextId) -> Result<ExportedWorkspace> {
-        type Row = (String, Option<String>, String, i64, u32);
-        let row: Option<Row> = self
-            .conn
-            .query_row(
-                "SELECT name, description, created_at, is_archived, last_version
-                 FROM contexts WHERE id = ?1",
-                [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-        let (name, description, created_at, archived, last_version) =
-            row.ok_or_else(|| StorageError::NotFound(format!("no workspace with id {id}")))?;
+        with_read_tx(&self.conn, |conn| {
+            type Row = (String, Option<String>, String, i64, u32);
+            let row: Option<Row> = conn
+                .query_row(
+                    "SELECT name, description, created_at, is_archived, last_version
+                     FROM contexts WHERE id = ?1",
+                    [id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let (name, description, created_at, archived, last_version) =
+                row.ok_or_else(|| StorageError::NotFound(format!("no workspace with id {id}")))?;
 
-        let mut stmt = self.conn.prepare(
-            "SELECT version_number, created_at, capture_status, snapshot_hash, payload_json
-             FROM context_snapshots WHERE context_id = ?1 ORDER BY version_number",
-        )?;
-        let rows = stmt.query_map([id.to_string()], |r| {
-            Ok((
-                r.get::<_, u32>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })?;
-        let mut snapshots = Vec::new();
-        for row in rows {
-            let (version, created, status, hash, payload_json) = row?;
-            snapshots.push(ExportedSnapshot {
-                version,
-                created_at: parse_ts(&created)?,
-                capture_status: status.parse().map_err(StorageError::Integrity)?,
-                hash,
-                payload_json,
-            });
-        }
-        Ok(ExportedWorkspace {
-            name,
-            description,
-            created_at: parse_ts(&created_at)?,
-            is_archived: archived != 0,
-            last_version,
-            snapshots,
+            let mut stmt = conn.prepare(
+                "SELECT version_number, created_at, capture_status, snapshot_hash, payload_json
+                 FROM context_snapshots WHERE context_id = ?1 ORDER BY version_number",
+            )?;
+            let rows = stmt.query_map([id.to_string()], |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            let mut snapshots = Vec::new();
+            for row in rows {
+                let (version, created, status, hash, payload_json) = row?;
+                snapshots.push(ExportedSnapshot {
+                    version,
+                    created_at: parse_ts(&created)?,
+                    capture_status: status.parse().map_err(StorageError::Integrity)?,
+                    hash,
+                    payload_json,
+                });
+            }
+            Ok(ExportedWorkspace {
+                name,
+                description,
+                created_at: parse_ts(&created_at)?,
+                is_archived: archived != 0,
+                last_version,
+                snapshots,
+            })
         })
     }
 
-    /// Import a workspace with its full history. Every snapshot's hash and
-    /// payload are verified *before* anything is written; any failure means
-    /// nothing is imported.
-    pub fn import_workspace(
-        &mut self,
+    /// Validate one exported workspace before writing anything to SQLite.
+    fn validate_import(
         ws: &ExportedWorkspace,
         name_override: Option<&str>,
-    ) -> Result<Context> {
+    ) -> Result<(String, Option<String>, u32)> {
         let name = validate::context_name(name_override.unwrap_or(&ws.name))?;
+        let description = normalize_description(ws.description.as_deref())?;
 
         let mut seen = BTreeSet::new();
         for s in &ws.snapshots {
@@ -162,60 +163,110 @@ impl Database {
             validate::payload(&payload)?;
         }
         let last_version = ws.last_version.max(seen.last().copied().unwrap_or(0));
+        if last_version == u32::MAX {
+            return Err(StorageError::Integrity(format!(
+                "workspace '{}' has an invalid last_version ({})",
+                ws.name, last_version
+            )));
+        }
+        Ok((name, description, last_version))
+    }
 
-        let id = ContextId::new();
+    /// Import a workspace with its full history. Every snapshot's hash and
+    /// payload are verified *before* anything is written; any failure means
+    /// nothing is imported.
+    pub fn import_workspace(
+        &mut self,
+        ws: &ExportedWorkspace,
+        name_override: Option<&str>,
+    ) -> Result<Context> {
+        let mut imported = self.import_workspaces(std::slice::from_ref(ws), name_override)?;
+        Ok(imported.remove(0))
+    }
+
+    /// Atomically import one or more workspaces in a single transaction.
+    /// Every workspace and snapshot is validated before anything is written;
+    /// any failure rolls back the entire batch.
+    pub fn import_workspaces(
+        &mut self,
+        workspaces: &[ExportedWorkspace],
+        name_override: Option<&str>,
+    ) -> Result<Vec<Context>> {
+        if workspaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        if name_override.is_some() && workspaces.len() > 1 {
+            return Err(StorageError::Conflict(
+                "name_override can only be used when importing a single workspace".into(),
+            ));
+        }
+        let mut prepared = Vec::with_capacity(workspaces.len());
+        for ws in workspaces {
+            prepared.push(Self::validate_import(ws, name_override)?);
+        }
+
         let updated_at = now();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let res = tx.execute(
-            "INSERT INTO contexts
-             (id, name, description, created_at, updated_at, is_archived, last_version, is_trusted)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
-            params![
-                id.to_string(),
-                name,
-                ws.description,
-                ts(&ws.created_at),
-                ts(&updated_at),
-                ws.is_archived as i64,
-                last_version
-            ],
-        );
-        match res {
-            Ok(_) => {}
-            Err(e) if is_unique_violation(&e) => {
-                let msg = format!("a workspace named '{name}' already exists");
-                return Err(StorageError::Conflict(format!(
-                    "{msg}; import it under another name with --as"
-                )));
+        let mut contexts = Vec::with_capacity(workspaces.len());
+        for (ws, (name, description, last_version)) in workspaces.iter().zip(prepared) {
+            let id = ContextId::new();
+            let res = tx.execute(
+                "INSERT INTO contexts
+                 (id, name, description, created_at, updated_at, is_archived, last_version, is_trusted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                params![
+                    id.to_string(),
+                    name,
+                    description,
+                    ts(&ws.created_at),
+                    ts(&updated_at),
+                    ws.is_archived as i64,
+                    last_version
+                ],
+            );
+            match res {
+                Ok(_) => {}
+                Err(e) if is_unique_violation(&e) => {
+                    let msg = format!("a workspace named '{name}' already exists");
+                    return Err(StorageError::Conflict(format!(
+                        "{msg}; import it under another name with --as"
+                    )));
+                }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
-        }
-        for s in ws.snapshots.iter() {
-            let sid = SnapshotId::new();
-            insert_snapshot_row(
-                &tx,
-                sid,
+            for s in ws.snapshots.iter() {
+                let sid = SnapshotId::new();
+                insert_snapshot_row(
+                    &tx,
+                    sid,
+                    id,
+                    s.version,
+                    &s.created_at,
+                    &s.hash,
+                    s.capture_status,
+                    &s.payload_json,
+                    "manual",
+                )?;
+            }
+            contexts.push(Context {
                 id,
-                s.version,
-                &s.created_at,
-                &s.hash,
-                s.capture_status,
-                &s.payload_json,
-                "manual",
-            )?;
+                name,
+                description,
+                created_at: ws.created_at,
+                updated_at,
+                is_archived: ws.is_archived,
+            });
         }
         tx.commit()?;
-        tracing::info!(workspace = %name, snapshots = ws.snapshots.len(), "workspace imported");
-
-        Ok(Context {
-            id,
-            name,
-            description: ws.description.clone(),
-            created_at: ws.created_at,
-            updated_at,
-            is_archived: ws.is_archived,
-        })
+        for (ws, ctx) in workspaces.iter().zip(&contexts) {
+            tracing::info!(
+                workspace = %ctx.name,
+                snapshots = ws.snapshots.len(),
+                "workspace imported"
+            );
+        }
+        Ok(contexts)
     }
 }

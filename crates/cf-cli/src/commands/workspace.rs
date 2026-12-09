@@ -125,10 +125,15 @@ pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> 
     Ok(())
 }
 
-/// Show every program a workspace could start, then (with `--yes`) approve it.
+fn is_unc(path: &str) -> bool {
+    path.trim_start().starts_with(r"\\") || path.trim_start().starts_with("//")
+}
+
+/// Show every program, working directory, package AUMID, editor/terminal path,
+/// and browser URL a workspace could open or start, then (with `--yes`) approve it.
 ///
 /// Approval covers the whole workspace, and `restore --version N` can pick any
-/// snapshot, so the review lists the programs of **all** versions, not just
+/// snapshot, so the review lists the items of **all** versions, not just
 /// the latest.
 fn trust(db: &Database, name: &str, yes: bool) -> Result<()> {
     let ctx = db.find_context(name)?;
@@ -137,17 +142,86 @@ fn trust(db: &Database, name: &str, yes: bool) -> Result<()> {
         return Ok(());
     }
 
-    // (application id, executable, arguments) -> versions it appears in
-    let mut programs: BTreeMap<(String, String, String), Vec<u32>> = BTreeMap::new();
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct ProgramKey {
+        id: String,
+        exe: String,
+        args: String,
+        working_dir: Option<String>,
+        aumid: Option<String>,
+    }
+
+    let mut programs: BTreeMap<ProgramKey, Vec<u32>> = BTreeMap::new();
+    let mut opened_paths: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
+    let mut urls: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
+    let mut repos: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut unc_warnings: Vec<String> = Vec::new();
+
     for s in db.list_snapshots(ctx.id)? {
         let snapshot = db.get_snapshot(ctx.id, Some(s.version))?;
         for a in &snapshot.payload.applications {
+            let aumid = a
+                .adapter_state
+                .get("aumid")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            if is_unc(&a.executable_path) {
+                unc_warnings.push(format!("executable: {}", a.executable_path));
+            }
+            if let Some(wd) = a.working_directory.as_deref().filter(|d| is_unc(d)) {
+                unc_warnings.push(format!("working directory: {wd}"));
+            }
             programs
-                .entry((
-                    a.application_id.clone(),
-                    a.executable_path.clone(),
-                    a.launch_arguments.join(" "),
-                ))
+                .entry(ProgramKey {
+                    id: a.application_id.clone(),
+                    exe: a.executable_path.clone(),
+                    args: a.launch_arguments.join(" "),
+                    working_dir: a.working_directory.clone(),
+                    aumid,
+                })
+                .or_default()
+                .push(s.version);
+
+            if let Some((_, state)) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state) {
+                for w in &state.windows {
+                    if let Some(p) = &w.path {
+                        if is_unc(p) {
+                            unc_warnings.push(format!("{} path: {p}", a.application_id));
+                        }
+                        opened_paths
+                            .entry((a.application_id.clone(), p.clone()))
+                            .or_default()
+                            .push(s.version);
+                    }
+                    for tab in &w.tabs {
+                        if is_unc(tab) {
+                            unc_warnings.push(format!("{} tab path: {tab}", a.application_id));
+                        }
+                        opened_paths
+                            .entry((a.application_id.clone(), tab.clone()))
+                            .or_default()
+                            .push(s.version);
+                    }
+                }
+            }
+            if a.adapter_id.as_deref() == Some(cf_browser::ADAPTER_ID) {
+                if let Some(bstate) = cf_browser::BrowserAppState::from_value(&a.adapter_state) {
+                    for w in &bstate.windows {
+                        for t in &w.tabs {
+                            urls.entry((a.application_id.clone(), t.url.clone()))
+                                .or_default()
+                                .push(s.version);
+                        }
+                    }
+                }
+            }
+        }
+        for g in &snapshot.payload.git {
+            if is_unc(&g.repository_path) {
+                unc_warnings.push(format!("git repository: {}", g.repository_path));
+            }
+            repos
+                .entry(g.repository_path.clone())
                 .or_default()
                 .push(s.version);
         }
@@ -157,16 +231,50 @@ fn trust(db: &Database, name: &str, yes: bool) -> Result<()> {
     if programs.is_empty() {
         println!("  (none)");
     }
-    for ((id, exe, args), versions) in &programs {
-        println!("  {id:<20} {exe}");
-        if !args.is_empty() {
-            println!("  {:<20} arguments: {args}", "");
+    for (p, versions) in &programs {
+        println!("  {:<20} {}", p.id, p.exe);
+        if let Some(aumid) = &p.aumid {
+            println!("  {:<20} store package (AUMID): {aumid}", "");
+        }
+        if !p.args.is_empty() {
+            println!("  {:<20} arguments: {}", "", p.args);
+        }
+        if let Some(wd) = &p.working_dir {
+            println!("  {:<20} working directory: {wd}", "");
         }
         println!("  {:<20} in {}", "", fmt_versions(versions));
     }
+    if !opened_paths.is_empty() {
+        println!("\nFolders / projects / files it would open:");
+        for ((id, path), versions) in &opened_paths {
+            let tag = if is_unc(path) { " [NETWORK UNC]" } else { "" };
+            println!("  {id:<20} {path}{tag} ({})", fmt_versions(versions));
+        }
+    }
+    if !urls.is_empty() {
+        println!("\nBrowser URLs it would open:");
+        for ((id, url), versions) in &urls {
+            println!("  {id:<20} {url} ({})", fmt_versions(versions));
+        }
+    }
+    if !repos.is_empty() {
+        println!("\nGit repositories it would inspect:");
+        for (repo, versions) in &repos {
+            let tag = if is_unc(repo) { " [NETWORK UNC]" } else { "" };
+            println!("  {repo}{tag} ({})", fmt_versions(versions));
+        }
+    }
+    if !unc_warnings.is_empty() {
+        unc_warnings.sort();
+        unc_warnings.dedup();
+        println!("\nWARNING: this workspace references network (UNC) paths:");
+        for w in &unc_warnings {
+            println!("  ! {w}");
+        }
+    }
 
     if !yes {
-        println!("Nothing approved. Re-run with --yes if you trust every program listed.");
+        println!("Nothing approved. Re-run with --yes if you trust every item listed.");
         bail!("nothing approved");
     }
     db.set_trusted(ctx.id, true)?;

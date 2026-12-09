@@ -57,6 +57,10 @@ pub struct CaptureResult {
     pub excluded_windows: usize,
     /// Windows saved as minimized (they will reopen minimized).
     pub minimized_windows: usize,
+    /// The system's handle and process id of each window of
+    /// `payload.windows`, in the same order. Only good while those windows are
+    /// open, so never saved.
+    pub window_ids: Vec<(isize, u32)>,
 }
 
 impl<'a> CaptureOptions<'a> {
@@ -96,6 +100,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     // The system's handle of each window of `payload.windows`, same order.
     // Handles are only good while the windows live, so they are not saved.
     let mut handles: Vec<isize> = Vec::new();
+    let mut processes: Vec<u32> = Vec::new();
     let mut excluded_windows = 0;
     let mut minimized_windows = 0;
 
@@ -174,6 +179,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                         minimized_windows += 1;
                     }
                     handles.push(w.hwnd);
+                    processes.push(w.process_id);
                     payload.windows.push(WindowState {
                         application_id: app_id,
                         title: w.title,
@@ -289,6 +295,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         browser_tabs,
         excluded_windows,
         minimized_windows,
+        window_ids: handles.into_iter().zip(processes).collect(),
     }
 }
 
@@ -510,10 +517,18 @@ mod tests {
 
     #[test]
     fn excluded_processes_never_appear() {
-        // Exclude every process: the capture must then contain no windows,
-        // whatever happens to be open on this machine.
+        // Exclude every program that has a window open on this machine now. A
+        // window that opens during the test may still be captured, so the check
+        // is that no excluded program appears, not that the capture is empty.
+        // (An empty title pattern matches nothing, so it can't be used here.)
+        let excluded: Vec<String> = cf_windows::enumerate_windows()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|w| w.executable_path.as_deref())
+            .map(cf_engine::application_id)
+            .collect();
         let rules = CaptureConfig {
-            excluded_title_patterns: vec!["".into()],
+            excluded_processes: excluded.clone(),
             ..Default::default()
         };
         let r = capture(CaptureOptions {
@@ -528,8 +543,16 @@ mod tests {
             browser_state_dir: None,
             detect: cf_detect::Sources::default(),
         });
-        assert!(r.payload.windows.is_empty());
-        assert!(r.payload.applications.is_empty());
+        for app in &r.payload.applications {
+            assert!(
+                !excluded.contains(&app.application_id),
+                "{} was excluded but captured",
+                app.application_id
+            );
+        }
+        for w in &r.payload.windows {
+            assert!(!excluded.contains(&w.application_id));
+        }
     }
 
     /// The same desk captured twice must give the same hash, so "identical

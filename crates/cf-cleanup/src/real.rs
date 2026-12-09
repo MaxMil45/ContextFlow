@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use cf_windows::ProcessInfo;
+use cf_windows::{PlatformError, ProcessInfo};
 
-use crate::Processes;
+use crate::{Processes, TerminateError};
 
 pub struct WindowsProcesses;
 
@@ -18,15 +18,33 @@ impl Processes for WindowsProcesses {
         cf_windows::request_close(pid)
     }
 
-    fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), String> {
+    fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), TerminateError> {
         let Some(started) = expected_started_at else {
-            return Err("refused to terminate without a verified process start time".into());
+            return Err(TerminateError {
+                message: "refused to terminate without a verified process start time".into(),
+                permission_denied: false,
+            });
         };
-        cf_windows::terminate_process_checked(pid, started).map_err(|e| e.to_string())
+        cf_windows::terminate_process_checked(pid, started).map_err(|e| {
+            let permission_denied = matches!(
+                &e,
+                PlatformError::Os(io)
+                    if io.kind() == std::io::ErrorKind::PermissionDenied
+                        || io.raw_os_error() == Some(5)
+            );
+            TerminateError {
+                message: e.to_string(),
+                permission_denied,
+            }
+        })
     }
 
     fn has_open_prompt(&self, pid: u32) -> bool {
         cf_windows::has_open_prompt(pid)
+    }
+
+    fn started_at(&self, pid: u32) -> Option<u64> {
+        cf_windows::process_started_at(pid)
     }
 
     fn own_session(&self) -> Option<u32> {

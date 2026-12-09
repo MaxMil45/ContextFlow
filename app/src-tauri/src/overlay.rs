@@ -7,7 +7,6 @@
 //! web view stays in memory between captures. It loads `toast.html`, a tiny page
 //! with no framework, which asks for the current card as soon as it loads.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -29,19 +28,20 @@ const MARGIN: f64 = 16.0;
 const LINGER: Duration = Duration::from_millis(3200);
 const LINGER_PROBLEM: Duration = Duration::from_millis(9000);
 
-/// Each message gets a number, so an older one never hides a newer one.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
 #[derive(Clone, Serialize)]
 pub struct Message {
+    /// Monotonic generation so the toast page never overwrites a newer card
+    /// with a stale `current_toast` response.
+    generation: u64,
     /// `saving`, `saved` or `error`.
     kind: &'static str,
     title: String,
     body: String,
 }
 
-/// The card being shown, for a card window that has only just loaded.
-static CURRENT: Mutex<Option<Message>> = Mutex::new(None);
+/// Generation counter and current card under one lock so concurrent `show()`
+/// calls can never interleave and leave `CURRENT` stale.
+static STATE: Mutex<(u64, Option<Message>)> = Mutex::new((0, None));
 
 struct Work {
     app: AppHandle,
@@ -72,10 +72,17 @@ fn run_worker(rx: mpsc::Receiver<Work>) {
                 match rx.recv_timeout(wait) {
                     Ok(w) => Some(w),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if GENERATION.load(Ordering::SeqCst) == gen {
-                            if let Ok(mut c) = CURRENT.lock() {
-                                c.take();
+                        let should_close = if let Ok(mut s) = STATE.lock() {
+                            if s.0 == gen {
+                                s.1.take();
+                                true
+                            } else {
+                                false
                             }
+                        } else {
+                            false
+                        };
+                        if should_close {
                             if let Some(w) = active_window.take() {
                                 // Closed, not hidden: a hidden web view still holds its memory.
                                 let _ = w.close();
@@ -94,7 +101,8 @@ fn run_worker(rx: mpsc::Receiver<Work>) {
         };
         let Some(work) = next else { continue };
         // Skip messages already superseded while queued.
-        if GENERATION.load(Ordering::SeqCst) != work.generation {
+        let current_gen = STATE.lock().map(|s| s.0).unwrap_or(0);
+        if current_gen != work.generation {
             continue;
         }
         let window = match crate::ui::find_or_build(&work.app, LABEL, build) {
@@ -146,7 +154,7 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 /// The card to show, asked for by `toast.html` when it loads.
 #[tauri::command]
 pub async fn current_toast() -> crate::error::CmdResult<Option<Message>> {
-    Ok(CURRENT.lock().ok().and_then(|c| c.clone()))
+    Ok(STATE.lock().ok().and_then(|s| s.1.clone()))
 }
 
 /// Put the card in the bottom-right corner of the screen the mouse is on.
@@ -172,15 +180,19 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
 /// processed in strict order by a single background worker so an older
 /// `"saving"` progress line can never overwrite a newer `"saved"` card.
 pub fn show(app: &AppHandle, kind: &'static str, title: &str, body: &str) -> bool {
-    let message = Message {
-        kind,
-        title: title.to_string(),
-        body: body.to_string(),
+    let (generation, message) = {
+        let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
+        s.0 = s.0.saturating_add(1);
+        let generation = s.0;
+        let message = Message {
+            generation,
+            kind,
+            title: title.to_string(),
+            body: body.to_string(),
+        };
+        s.1 = Some(message.clone());
+        (generation, message)
     };
-    if let Ok(mut c) = CURRENT.lock() {
-        *c = Some(message.clone());
-    }
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     worker()
         .send(Work {
             app: app.clone(),

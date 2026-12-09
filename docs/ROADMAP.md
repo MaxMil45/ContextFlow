@@ -19,7 +19,10 @@ How the project is built is in [ARCHITECTURE.md](ARCHITECTURE.md) (short) and
   extension's tests.
 * Distribution is through GitHub for now: an unsigned installer attached to a
   Release, and a browser extension installed with Developer mode.
-* Version in the code is `0.1.0`. No release has been tagged yet.
+* Version in the code is `0.1.0`. `v0.1.0` was tagged on 9 December 2026 and
+  published as a **pre-release** ("preview"), because the real-desk pass
+  (section 2, task 1) has not been done. The first full release comes after it,
+  as the next version.
 
 **The honest evaluation.**
 
@@ -63,8 +66,8 @@ In order.
 | # | Task | How | Done when |
 |---|---|---|---|
 | 1 | **Try the current build on a real desk** | `powershell -File scripts\build-installer.ps1`, quit ContextFlow from the tray, run the installer. Then go through section O of [TESTING.md](TESTING.md). | Every line of section O behaves as written, or a problem is noted here. |
-| 2 | **Record the switch** | 15 to 20 seconds, about 1000 px wide, a few MB at most, an animated GIF (ScreenToGif exports one). Save as `docs/switch.gif` and replace the placeholder comment near the top of `README.md` with `![A one-key switch](docs/switch.gif)`. | The README shows a moving switch. |
-| 3 | **Tag the first release** | `git tag v0.1.0` then `git push origin v0.1.0`. The release workflow builds the installer and attaches it to a GitHub Release. This is the workflow's first run, so check the result. | The Releases page has `ContextFlow_0.1.0_x64-setup.exe`. |
+| 2 | **Record the switch** | An illustration is in place (`docs/images/switch.gif`, drawn by `docs/demo/switch-demo.html`). A real recording is still better once the real-desk pass is done: 15 to 20 seconds, about 900 px wide, a few MB at most (ScreenToGif exports one); save it over `docs/images/switch.gif`. | The README shows a real switch. |
+| 3 | **Tag the first release**: **done 9 December 2026 as a pre-release** | `v0.1.0` built and published by the release workflow (installer, standalone programs, checksums). For the first full release, after task 1: raise the version in `Cargo.toml`, `app/package.json` and `app/src-tauri/tauri.conf.json`, move CHANGELOG's Unreleased under it, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. | The Releases page has a release that is not marked pre-release. |
 | 4 | **Replace the placeholder app icon** | Put the real picture in `app/app-icon.png` and run `npx tauri icon app-icon.png` in `app/`. | The installer and tray show the real icon. |
 | 5 | **Install and uninstall once on a clean Windows** (a virtual machine is enough) | Run the installer, do the main flow, uninstall. | Nothing is left behind and nothing needed a developer tool. |
 

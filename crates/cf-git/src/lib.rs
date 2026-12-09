@@ -30,7 +30,12 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitError> {
     let mut cmd = Command::new("git");
-    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+    cmd.env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("--no-optional-locks")
         .arg("-c")
         .arg("core.fsmonitor=false")
@@ -132,7 +137,7 @@ pub fn inspect_with_timeout(path: &Path, timeout: Duration) -> Result<GitState, 
     }
     let status = run_git(path, &["status", "--porcelain=v2", "--branch"], remaining)?;
     let mut state = parse_status_v2(&status);
-    state.repository_path = native_path(toplevel.trim());
+    state.repository_path = native_path(toplevel.trim_end_matches(['\r', '\n']));
     tracing::debug!(
         repo = %cf_core::redact::home(&state.repository_path),
         branch = ?state.branch,

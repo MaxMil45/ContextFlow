@@ -201,12 +201,12 @@ pub fn rename_for_workspace(
     let new_file = format!("{}.lnk", file_safe_name(new_name));
     let mut out = Vec::new();
     for path in find_for_workspace(workspace_id, None)? {
-        let matches_old = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .is_some_and(|f| f.eq_ignore_ascii_case(&old_file));
+        let current_name = path.file_name().and_then(|f| f.to_str());
+        let matches_old = current_name.is_some_and(|f| f.eq_ignore_ascii_case(&old_file));
+        let same_case_insensitive =
+            current_name.is_some_and(|f| f.eq_ignore_ascii_case(&new_file) && f != new_file);
         let target = path.with_file_name(&new_file);
-        if matches_old && !target.exists() {
+        if matches_old && (!target.exists() || same_case_insensitive) {
             std::fs::rename(&path, &target)
                 .with_context(|| format!("could not rename {}", path.display()))?;
             out.push(target);

@@ -15,7 +15,7 @@ Security problems go privately instead: see [SECURITY.md](SECURITY.md).
 
 ## Building
 
-You need Windows 10 or 11, [Rust](https://rustup.rs) 1.80+ with the MSVC
+You need Windows 10 or 11, [Rust](https://rustup.rs) 1.90+ with the MSVC
 toolchain, and [Node.js](https://nodejs.org) 22.
 
 ```powershell

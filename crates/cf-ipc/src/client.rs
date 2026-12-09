@@ -22,10 +22,18 @@ pub enum CallError {
     Failed(String),
 }
 
+/// Default client I/O timeouts once connected (see
+/// [`RequestBody::reply_within`] for what [`request`] waits). Writes only need
+/// to push a small request frame.
+#[cfg(windows)]
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(windows)]
+const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// An open, verified connection to the agent.
 pub struct Client {
     #[cfg(windows)]
-    pipe: std::fs::File,
+    pipe: crate::pipe::TimedPipe,
     next_id: u64,
 }
 
@@ -52,7 +60,14 @@ impl Client {
                 server_identity(&pipe).map_err(|e| CallError::Unavailable(e.to_string()))?;
             crate::check_peer(&own, &server)
                 .map_err(|e| CallError::Unavailable(format!("refusing the pipe's server: {e}")))?;
-            Ok(Self { pipe, next_id: 1 })
+            Ok(Self {
+                pipe: crate::pipe::TimedPipe::new(
+                    pipe,
+                    DEFAULT_READ_TIMEOUT,
+                    DEFAULT_WRITE_TIMEOUT,
+                ),
+                next_id: 1,
+            })
         }
         #[cfg(not(windows))]
         {
@@ -61,6 +76,14 @@ impl Client {
                 "the agent channel needs Windows".into(),
             ))
         }
+    }
+
+    /// Override how long this client waits for a response frame after sending a request.
+    pub fn set_read_timeout(&mut self, timeout: Duration) {
+        #[cfg(windows)]
+        self.pipe.set_read_timeout(timeout);
+        #[cfg(not(windows))]
+        let _ = timeout;
     }
 
     /// Send one request and wait for its reply. Error replies that prove the
@@ -123,5 +146,7 @@ impl Client {
 
 /// Connect, send one request and return the reply.
 pub fn request(name: &str, body: RequestBody, wait: Duration) -> Result<ResponseBody, CallError> {
-    Client::connect(name, wait)?.call(body)
+    let mut client = Client::connect(name, wait)?;
+    client.set_read_timeout(body.reply_within());
+    client.call(body)
 }

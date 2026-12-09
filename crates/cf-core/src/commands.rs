@@ -43,7 +43,7 @@ pub struct WorkspaceCommands {
 }
 
 fn bad(msg: impl Into<String>) -> CoreError {
-    CoreError::InvalidCleanup(msg.into())
+    CoreError::InvalidCommand(msg.into())
 }
 
 fn clean_text(s: &str, what: &str) -> Result<String> {

@@ -82,16 +82,17 @@ pub fn import_file(
             export.workspaces.len()
         );
     }
-    let mut out = Vec::new();
-    for ws in &export.workspaces {
-        let ctx = db
-            .import_workspace(ws, rename)
-            .with_context(|| format!("importing '{}'", ws.name))?;
-        out.push(ImportedWorkspace {
+    let contexts = db
+        .import_workspaces(&export.workspaces, rename)
+        .context("importing workspaces")?;
+    let out = contexts
+        .into_iter()
+        .zip(&export.workspaces)
+        .map(|(ctx, ws)| ImportedWorkspace {
             name: ctx.name,
             snapshots: ws.snapshots.len(),
-        });
-    }
+        })
+        .collect();
     Ok(out)
 }
 

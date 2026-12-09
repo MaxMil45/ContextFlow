@@ -83,9 +83,12 @@ impl Processes for Fake {
         }
         1
     }
-    fn terminate(&self, pid: u32, _expected_started_at: Option<u64>) -> Result<(), String> {
+    fn terminate(&self, pid: u32, _expected_started_at: Option<u64>) -> Result<(), TerminateError> {
         if self.unkillable.contains(&pid) {
-            return Err("access is denied".into());
+            return Err(TerminateError {
+                message: "access is denied".into(),
+                permission_denied: true,
+            });
         }
         self.terminated.borrow_mut().push(pid);
         self.procs.borrow_mut().retain(|p| p.pid != pid);
@@ -93,6 +96,13 @@ impl Processes for Fake {
     }
     fn has_open_prompt(&self, pid: u32) -> bool {
         self.prompting.contains(&pid)
+    }
+    fn started_at(&self, pid: u32) -> Option<u64> {
+        self.procs
+            .borrow()
+            .iter()
+            .find(|p| p.pid == pid)
+            .and_then(|p| p.started_at_100ns)
     }
     fn own_session(&self) -> Option<u32> {
         Some(1)
@@ -607,6 +617,83 @@ fn run_reports_failed_not_closed_when_process_snapshot_fails() {
     );
     assert_eq!(r[0].outcome, Outcome::Failed);
     assert!(r[0].message.contains("snapshot failed"));
+}
+
+#[test]
+fn windows_protection_handles_extended_prefixes_and_mixed_groups() {
+    assert!(protected_reason("foo.exe", Some(r"\\?\C:\Windows\System32\foo.exe")).is_some());
+    assert!(protected_reason("foo.exe", Some("C:/Windows/System32/foo.exe")).is_some());
+
+    // Two processes with the same name: first unprotected, second in C:\Windows\System32.
+    let mut sys_proc = proc(20, "dup.exe", 50);
+    sys_proc.path = Some(r"C:\Windows\System32\dup.exe".into());
+    let f = Fake::with(vec![proc(10, "dup.exe", 100), sys_proc]);
+    let apps = running_apps(&f, Duration::ZERO);
+    let dup = apps.iter().find(|a| a.process == "dup").unwrap();
+    assert!(
+        dup.protected.is_some(),
+        "group must be marked protected if any process in it is protected"
+    );
+}
+
+#[test]
+fn pid_reuse_during_wait_does_not_false_fail() {
+    // Target pid 10 starts at t=100; when asked to close, it exits and a brand
+    // new process reuses pid 10 with t=999.
+    let mut target_proc = proc(10, "chat.exe", 50);
+    target_proc.started_at_100ns = Some(100);
+    let f = Fake::with(vec![target_proc]);
+    // Replace pid 10 with a reused PID started later right after request_close
+    // by overriding via a custom tiny wrapper.
+    struct ReusedPid {
+        procs: RefCell<Vec<ProcessInfo>>,
+    }
+    impl Processes for ReusedPid {
+        fn list(&self) -> Vec<ProcessInfo> {
+            self.procs.borrow().clone()
+        }
+        fn request_close(&self, pid: u32) -> usize {
+            let mut list = self.procs.borrow_mut();
+            if let Some(p) = list.iter_mut().find(|p| p.pid == pid) {
+                p.name = "unrelated.exe".into();
+                p.started_at_100ns = Some(999);
+            }
+            1
+        }
+        fn terminate(&self, _pid: u32, _s: Option<u64>) -> Result<(), TerminateError> {
+            panic!("must not terminate a reused PID");
+        }
+        fn has_open_prompt(&self, _pid: u32) -> bool {
+            panic!("must not inspect prompt on a reused PID");
+        }
+        fn started_at(&self, pid: u32) -> Option<u64> {
+            self.procs
+                .borrow()
+                .iter()
+                .find(|p| p.pid == pid)
+                .and_then(|p| p.started_at_100ns)
+        }
+        fn own_session(&self) -> Option<u32> {
+            Some(1)
+        }
+        fn protected_pids(&self) -> HashSet<u32> {
+            HashSet::new()
+        }
+        fn logical_cpus(&self) -> usize {
+            1
+        }
+        fn sleep(&self, _d: Duration) {}
+    }
+    let reused = ReusedPid {
+        procs: RefCell::new(f.procs.borrow().clone()),
+    };
+    let r = run(
+        &reused,
+        &[target("chat", CloseMode::Force)],
+        &HashSet::new(),
+        &fast(),
+    );
+    assert_eq!(r[0].outcome, Outcome::Closed);
 }
 
 /// The real check against a real dialog: a message box is opened in another

@@ -16,6 +16,8 @@ use crate::saved::normalize_url;
 
 /// The extension re-sends its state every ~20 s; anything older is stale.
 pub const FRESH_FOR: Duration = Duration::from_secs(120);
+/// Maximum tolerance for slightly future timestamps (e.g. minor NTP clock skew).
+const CLOCK_SKEW: Duration = Duration::from_secs(5);
 
 /// Fixed per-user location, independent of `--db`, because the browser starts
 /// the host and it cannot see the CLI's flags.
@@ -29,6 +31,12 @@ pub fn state_file(dir: &Path, browser: &str, profile_id: &str) -> PathBuf {
 
 /// Write atomically (temp file + rename) so readers never see a partial file.
 pub fn write_state(dir: &Path, state: &LiveState) -> std::io::Result<()> {
+    if !crate::is_browser(&state.browser) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unknown browser",
+        ));
+    }
     if !is_valid_profile_id(&state.profile_id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -41,19 +49,54 @@ pub fn write_state(dir: &Path, state: &LiveState) -> std::io::Result<()> {
 }
 
 /// Write `bytes` to `path` so a reader sees the old file or the new one, never
-/// half of one: written next to it, flushed to disk, then renamed over it.
+/// half of one: written to a unique sibling temp file, flushed to disk, then
+/// renamed over `path`.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "state".into());
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 pub fn remove_state(dir: &Path, browser: &str, profile_id: &str) {
-    if is_valid_profile_id(profile_id) {
+    if crate::is_browser(browser) && is_valid_profile_id(profile_id) {
         let _ = std::fs::remove_file(state_file(dir, browser, profile_id));
+    }
+}
+
+/// Remove the state file only if it was last written by `host_id`, so an
+/// exiting native host never deletes a fresher state written by a reconnected
+/// successor host.
+pub(crate) fn remove_state_if_host(dir: &Path, browser: &str, profile_id: &str, host_id: &str) {
+    if !crate::is_browser(browser) || !is_valid_profile_id(profile_id) {
+        return;
+    }
+    let path = state_file(dir, browser, profile_id);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    let Ok(state) = serde_json::from_slice::<LiveState>(&bytes) else {
+        return;
+    };
+    if state.host_id.as_deref() == Some(host_id) {
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -77,11 +120,14 @@ pub fn read_live_states_at(dir: &Path, browser: &str, now: DateTime<Utc>) -> Vec
         .filter_map(|bytes| serde_json::from_slice::<LiveState>(&bytes).ok())
         .filter(|s| s.browser == browser)
         .filter(|s| {
-            now.signed_duration_since(s.updated_at)
-                .to_std()
-                .map(|age| age <= FRESH_FOR)
-                // A timestamp slightly in the future (clock skew) counts as fresh.
-                .unwrap_or(true)
+            let delta = now.signed_duration_since(s.updated_at);
+            if let Ok(age) = delta.to_std() {
+                age <= FRESH_FOR
+            } else {
+                // Allow minor future clock skew, but never accept far-future
+                // timestamps as permanently fresh.
+                (-delta).to_std().is_ok_and(|ahead| ahead <= CLOCK_SKEW)
+            }
         })
         .collect();
     out.sort_by_key(|s| s.updated_at);
@@ -115,9 +161,11 @@ mod tests {
             browser: browser.into(),
             profile_id: profile.into(),
             updated_at: at,
+            host_id: None,
             windows: vec![LiveWindow {
                 focused: true,
                 bounds: None,
+                active_title: None,
                 state: "normal".into(),
                 tabs: urls
                     .iter()

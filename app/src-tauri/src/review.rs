@@ -35,11 +35,15 @@ pub async fn discover_capture(
     blocking(move || {
         let db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
-        let repos: Vec<PathBuf> = latest(&db, &ctx)?
-            .iter()
-            .flat_map(|s| s.payload.git.iter())
-            .map(|g| PathBuf::from(&g.repository_path))
-            .collect();
+        let repos: Vec<PathBuf> = if db.is_trusted(ctx.id)? {
+            latest(&db, &ctx)?
+                .iter()
+                .flat_map(|s| s.payload.git.iter())
+                .map(|g| PathBuf::from(&g.repository_path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let r = capture_now(&cfg, &repos, Vec::new());
         let p = &r.payload;
         let apps = p
@@ -283,12 +287,15 @@ pub async fn compare_snapshots(
                 ))
             }
             None => {
-                let repos: Vec<PathBuf> = base
-                    .payload
-                    .git
-                    .iter()
-                    .map(|g| PathBuf::from(&g.repository_path))
-                    .collect();
+                let repos: Vec<PathBuf> = if db.is_trusted(ctx.id)? {
+                    base.payload
+                        .git
+                        .iter()
+                        .map(|g| PathBuf::from(&g.repository_path))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let notes = latest(&db, &ctx)?
                     .map(|s| s.payload.notes)
                     .unwrap_or_default();

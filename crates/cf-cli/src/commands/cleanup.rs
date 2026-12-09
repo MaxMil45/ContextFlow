@@ -110,6 +110,7 @@ pub(crate) fn leave(
     })?;
     let out = match reply {
         ResponseBody::Left(out) => out,
+        ResponseBody::Busy => return Err(session::RestoreBusy.into()),
         ResponseBody::Error(e) => anyhow::bail!("{}", e.message),
         other => anyhow::bail!("unexpected reply from the ContextFlow app: {other:?}"),
     };
@@ -122,6 +123,13 @@ pub(crate) fn leave(
         (Some(v), _) => println!("Saved '{name}' as v{v}."),
         (None, Some(why)) => println!("'{name}' was not saved: {why}"),
         (None, None) => {}
+    }
+    for cmd in &out.commands {
+        let mark = if cmd.ok { "ok" } else { "FAILED" };
+        println!(
+            "  [{mark}] {} command ({}): {} — {}",
+            cmd.phase, cmd.workspace, cmd.command, cmd.message
+        );
     }
     match &out.cleanup {
         Some(report) => print_cleanup(report),

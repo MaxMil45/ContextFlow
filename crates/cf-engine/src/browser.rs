@@ -339,8 +339,11 @@ pub(crate) fn started_report(
             duration_ms: began.elapsed().as_millis() as u64,
         };
     }
+    let nothing_launched = out.claimed.is_empty() && out.tabs_opened == 0;
     let mut message = if out.claimed.is_empty() && !out.failures.is_empty() {
         out.failures.join("; ")
+    } else if nothing_launched {
+        format!("not started; no {} could be opened", wording.noun)
     } else {
         format!(
             "started; {} {} opened in {} window(s), {} arranged",
@@ -364,7 +367,7 @@ pub(crate) fn started_report(
             "WINDOW_TIMEOUT"
         };
         (RestoreStatus::Failed, Some(code))
-    } else if !out.failures.is_empty() {
+    } else if nothing_launched || !out.failures.is_empty() {
         (RestoreStatus::PartialSuccess, Some(wording.partial_code))
     } else {
         (RestoreStatus::Success, None)

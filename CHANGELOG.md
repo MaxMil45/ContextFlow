@@ -8,14 +8,69 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- The installer puts `contextflow` on your PATH (your user only, through a
+  `bin` folder that holds only the command-line programs), and the uninstaller
+  takes it off again. Other PATH entries are left exactly as they were.
+- Uninstalling takes the workspace icons ContextFlow put on your Desktop off
+  it (they would no longer work) and keeps them in
+  `%APPDATA%\ContextFlow\desktop-icons`. Installing again, or upgrading (which
+  uninstalls the old version first), puts them back.
+- `contextflow capture --allow-empty` saves a workspace even when nothing is
+  open.
+- CI checks that the workspace still builds with the minimum Rust version
+  (1.90), and the Rust toolchain is pinned in `rust-toolchain.toml` so a new
+  Rust release can't break the build overnight.
+- Releases include `contextflow-cli-<version>-windows-x64.zip` (the three
+  command-line programs, which need each other) and `SHA256SUMS.txt`.
 - Licence files (MIT and Apache-2.0), contributing guide, security policy,
   code of conduct, issue and pull request templates, and Dependabot updates.
 
 ### Fixed
 
-- The README's command for building the installer had a broken path.
+- The README's command for building the installer had a broken path, and
+  `docs/NEXT_TASKS.md` had a stray NUL byte that made GitHub show it as binary.
+- The minimum Rust version is now stated as 1.90, which Tauri needs; it said
+  1.80.
+- The README starts with installing, and says where installer users find the
+  browser extension's folder.
+- Leave rules no longer run when saving the workspace you leave failed, so a
+  failed save can never be followed by its programs being closed.
+- Automatic saves no longer take in the windows the previous workspace left
+  open, nor those windows' browser tabs or editor folders, also when both
+  workspaces use the same program. Windows you open after switching are saved
+  as usual, even of a program that was already open.
+- A capture that finds nothing to save is refused instead of becoming the
+  newest version (which the next switch would then restore as an empty desk).
+  `contextflow capture --only` names a program that isn't open in a warning.
+- A restore or checkpoint started by ContextFlow running as administrator is
+  now seen by one that isn't, so the two never overlap and a second restore
+  reports "already running" instead of "Access is denied".
+- A background checkpoint and a restore or switch can no longer run at the
+  same time (they now share a lock and the switch waits for a running save).
+- Start and stop commands share one minute per switch instead of a minute
+  each, and a cancelled switch starts no more of them. Once the minute is used
+  up the remaining commands are not started (they may need the earlier ones),
+  and each says so in the switch report.
+- When a switch ran the old workspace's stop commands but then failed to
+  restore the new one, the old workspace is no longer shown as active.
+- The release workflow checks the tag before using it, and no longer uploads
+  the bare program next to the installer.
+- Switching from a desktop icon or the command line while the app runs no
+  longer reports a failure after five minutes when a long restore is still
+  going; the wait now matches what the switch may take.
+- Saving a browser tab whose address has non-English letters near the start
+  no longer crashes the address cleaner.
+- Re-ordering pinned browser tabs no longer misplaces some of them when
+  several move at once.
+- Many robustness fixes across storage (atomic imports and backups), the
+  named-pipe connection (time limits on every read and write), cleanup
+  (a reused process id is never closed), terminal folders, the browser
+  extension's profile detection, and the settings and switcher windows.
 
-## [0.1.0]
+## [0.1.0] - 2026-12-09
+
+Published as a preview: the features below pass their tests but most have not
+yet been through a real desk (see [docs/ROADMAP.md](docs/ROADMAP.md), section 3).
 
 The first version: everything in the [README](README.md).
 

@@ -163,12 +163,15 @@ pub(crate) fn diff(
     let ctx = db.find_context(workspace)?;
     let base = db.get_snapshot(ctx.id, Some(from))?;
     let (label, target) = if live {
-        let repos: Vec<PathBuf> = base
-            .payload
-            .git
-            .iter()
-            .map(|g| PathBuf::from(&g.repository_path))
-            .collect();
+        let repos: Vec<PathBuf> = if db.is_trusted(ctx.id)? {
+            base.payload
+                .git
+                .iter()
+                .map(|g| PathBuf::from(&g.repository_path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let notes = latest(db, &ctx)?
             .map(|s| s.payload.notes)
             .unwrap_or_default();

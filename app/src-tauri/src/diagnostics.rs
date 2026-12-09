@@ -122,7 +122,10 @@ pub async fn save_diagnostics(
             text.push_str(&format!("[{}] {}: {}\n", c.status, c.name, c.message));
         }
         text.push_str("\n== Settings (config.toml)\n");
-        text.push_str(&cfg.to_toml());
+        match cfg.to_toml() {
+            Ok(toml) => text.push_str(&toml),
+            Err(e) => text.push_str(&format!("# could not serialize config: {e}\n")),
+        }
         text.push_str(
             "\n== End of the newest log (logs never contain window titles, addresses or notes)\n",
         );

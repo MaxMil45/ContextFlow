@@ -60,6 +60,20 @@ impl RequestBody {
     pub fn has_side_effects(&self) -> bool {
         !matches!(self, RequestBody::Hello { .. })
     }
+
+    /// The longest a client waits for the reply. A switch is bounded by the
+    /// app's own limits: up to 20 s for a background save to finish, a minute
+    /// of stop commands, the restore itself (`timeouts.restore_overall_secs`,
+    /// at most 30 minutes) and a minute of start commands, plus saving and
+    /// closing programs. Waiting less would report a switch that is still
+    /// going (and will finish) as failed.
+    pub fn reply_within(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            RequestBody::Hello { .. } | RequestBody::Shutdown => 30,
+            RequestBody::Leave(_) => 10 * 60,
+            RequestBody::Restore(_) => 40 * 60,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -423,6 +437,22 @@ pub fn write_message<T: Serialize>(w: &mut impl Write, msg: &T) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client must wait at least as long as the longest switch the app may
+    /// run (the longest restore the config allows, 1800 s, plus up to 20 s for
+    /// a background save and a minute each of stop and start commands), or it
+    /// reports a switch that will still finish as failed.
+    #[test]
+    fn a_switch_is_waited_for_as_long_as_it_may_take() {
+        let switch = RequestBody::Restore(RestoreRequest::switch_to("A"));
+        assert!(switch.reply_within().as_secs() >= 1800 + 20 + 60 + 60 + 60);
+        assert!(
+            RequestBody::Leave(LeaveRequest::default())
+                .reply_within()
+                .as_secs()
+                >= 20 + 60 + 60
+        );
+    }
 
     fn roundtrip(req: &Request) -> Request {
         let mut buf = Vec::new();

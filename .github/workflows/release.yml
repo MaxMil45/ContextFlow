@@ -13,10 +13,39 @@ jobs:
   installer:
     name: installer (Windows, per-user NSIS)
     runs-on: windows-latest
+    # The tag reaches scripts only through this variable, never pasted into
+    # their text, so a tag name can't inject a command.
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      # A tag must look like a version and match the version in all three
+      # places it is written, or the installer would be named and labelled with
+      # a different version.
+      - name: Check the tag matches the version
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
+            Write-Error "Tags must look like v1.2.3 or v1.2.3-beta.1, not '$env:TAG'."
+            exit 1
+          }
+          $tag = $env:TAG.Substring(1)
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $npm = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          "tag $tag, Cargo.toml $cargo, app/package.json $npm, tauri.conf.json $tauri"
+          if ($tag -ne $cargo -or $tag -ne $npm -or $tag -ne $tauri) {
+            Write-Error "The tag and the versions in the code differ: set all three to $tag, or tag v$cargo."
+            exit 1
+          }
+
+      # The Rust version comes from rust-toolchain.toml.
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@v2
 
@@ -33,13 +62,19 @@ jobs:
           CONTEXTFLOW_SIGN_THUMBPRINT: ${{ secrets.CONTEXTFLOW_SIGN_THUMBPRINT }}
         run: ./scripts/build-installer.ps1
 
-      # The installer, the standalone command-line program, and their checksums.
+      # The installer, the command-line programs without the app, and checksums.
+      # The three programs go together: `contextflow browser install` and
+      # desktop icons look for the other two next to `contextflow.exe`.
       - name: Collect release files
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist-release | Out-Null
+          New-Item -ItemType Directory -Force dist-release, cli | Out-Null
           Copy-Item target/release/bundle/nsis/*.exe dist-release/
-          Copy-Item target/release/contextflow.exe dist-release/contextflow-${{ github.ref_name }}-x64.exe
+          foreach ($name in 'contextflow', 'contextflow-launch', 'contextflow-browser-host') {
+            Copy-Item "target/release/$name.exe" cli/
+          }
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, README.md cli/
+          Compress-Archive -Path cli/* -DestinationPath "dist-release/contextflow-cli-$env:TAG-windows-x64.zip"
           Get-ChildItem dist-release -File | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content -Encoding ascii dist-release/SHA256SUMS.txt

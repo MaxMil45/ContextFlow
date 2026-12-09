@@ -189,5 +189,100 @@ vm.runInContext(src, ctx);
   await Promise.all([vm.runInContext("applyPins()", ctx), vm.runInContext("applyPins()", ctx)]);
   assert.deepStrictEqual(grouped, [[[51], null], [[52], 102]], JSON.stringify(grouped));
 
+  // MV3 service worker restart: persisted session state is restored on startup,
+  // re-sent seen requests don't wipe storage, and deleted groups recover cleanly.
+  {
+    const sessionStore = {
+      pinRequests: [
+        {
+          id: "persisted-1",
+          urls: ["https://resume.example"],
+          allPinUrls: ["https://resume.example"],
+          groups: [],
+          until: Date.now() + 30000,
+        },
+      ],
+      seenRequests: ["persisted-1", "already-done"],
+    };
+    const swTabs = [
+      { id: 91, windowId: 1, index: 0, url: "https://resume.example/", pinned: false, groupId: -1 },
+      { id: 92, windowId: 1, index: 1, url: "https://dup.example/", pinned: false, groupId: -1 },
+    ];
+    const swUpdates = [];
+    const swMoves = [];
+    let swPortListener;
+    const swChrome = {
+      storage: {
+        local: { get: async () => ({ profileId: "p" }), set: async () => {} },
+        session: {
+          get: async () => JSON.parse(JSON.stringify(sessionStore)),
+          set: async (obj) => Object.assign(sessionStore, JSON.parse(JSON.stringify(obj))),
+        },
+      },
+      windows: { getAll: async () => [{ incognito: false, tabs: swTabs }], onCreated: ev("wc2"), onRemoved: ev("wr2") },
+      tabs: {
+        update: async (id, props) => {
+          swUpdates.push([id, props.pinned]);
+          swTabs.find((t) => t.id === id).pinned = true;
+        },
+        move: async (id, { index }) => {
+          swMoves.push([id, index]);
+          const t = swTabs.find((x) => x.id === id);
+          if (t) t.index = index;
+        },
+        group: async () => 200,
+        onCreated: ev("tc2"), onRemoved: ev("tr2"), onMoved: ev("tm2"), onAttached: ev("ta2"),
+        onDetached: ev("td2"), onActivated: ev("tac2"), onReplaced: ev("trp2"), onUpdated: ev("tu2"),
+      },
+      runtime: {
+        connectNative: () => ({
+          postMessage: () => {},
+          onMessage: { addListener: (f) => (swPortListener = f) },
+          onDisconnect: { addListener: () => {} },
+        }),
+        onStartup: ev("s2"), onInstalled: ev("i2"), lastError: undefined,
+      },
+      tabGroups: {
+        get: async () => { throw new Error("gone"); },
+        update: async () => {},
+        onCreated: ev("gc2"), onUpdated: ev("gu2"), onRemoved: ev("gr2"),
+      },
+      alarms: { create: () => {}, onAlarm: ev("a2") },
+    };
+    const swCtx = {
+      chrome: swChrome,
+      navigator: { userAgent: "Chrome/130" },
+      crypto: { randomUUID: () => "y" },
+      setTimeout, clearTimeout, setInterval: () => 0, console, Date,
+    };
+    vm.createContext(swCtx);
+    vm.runInContext(src, swCtx);
+    // Immediately re-send an already-seen request before session load finishes:
+    // it must be deduplicated instead of wiping sessionStore.
+    swPortListener({ type: "pin", id: "already-done", browser: "chrome", urls: ["https://dup.example/"] });
+    await new Promise((r) => setTimeout(r, 450));
+    assert.deepStrictEqual(swUpdates, [[91, true]], "persisted request ran and already-done was skipped");
+
+    // Out-of-order pin loading reorders tabs to match saved order.
+    swTabs.length = 0;
+    swTabs.push(
+      { id: 101, windowId: 1, index: 0, url: "https://second.example/", pinned: false, groupId: -1 },
+    );
+    swUpdates.length = 0;
+    swMoves.length = 0;
+    swPortListener({
+      type: "pin",
+      id: "order-1",
+      browser: "chrome",
+      urls: ["https://first.example/", "https://second.example/"],
+    });
+    await new Promise((r) => setTimeout(r, 450));
+    swTabs.push({ id: 102, windowId: 1, index: 1, url: "https://first.example/", pinned: false, groupId: -1 });
+    await vm.runInContext("applyPins()", swCtx);
+    assert.deepStrictEqual(swUpdates, [[101, true], [102, true]]);
+    assert.strictEqual(swTabs.find((t) => t.id === 102).index, 0, "first URL moved to slot 0");
+    assert.strictEqual(swTabs.find((t) => t.id === 101).index, 1, "second URL moved to slot 1");
+  }
+
   console.log("extension pinning and groups: all checks passed");
 })().catch((e) => { console.error(e); process.exit(1); });

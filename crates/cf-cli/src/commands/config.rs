@@ -15,7 +15,7 @@ pub(crate) fn config_cmd(cmd: &ConfigCmd, path: &Path, cfg: Option<&Config>) -> 
         ConfigCmd::Show => {
             let cfg = cfg.expect("config loaded for show");
             println!("# effective configuration ({})", path.display());
-            print!("{}", cfg.to_toml());
+            print!("{}", cfg.to_toml()?);
         }
         ConfigCmd::Init { force } => {
             if path.exists() && !force {

@@ -361,21 +361,17 @@ pub(crate) fn is_dir(path: &str) -> bool {
 /// Only plain, absolute local or network paths are ever saved or reopened:
 /// nothing that could be read as a command-line switch.
 pub fn is_safe_path(path: &str) -> bool {
-    // Registry values can end with trailing NUL padding; strip that before
-    // checking for control characters, but reject leading/trailing newlines or
-    // other control characters on the untrimmed string.
-    let p = path.trim_end_matches('\0');
-    if p.chars().any(char::is_control) {
+    if path.len() > MAX_PATH_LEN || path.chars().any(char::is_control) {
         return false;
     }
-    let p = p.trim();
+    let p = path.trim();
     let b = p.as_bytes();
     let drive = b.len() >= 3
         && b[0].is_ascii_alphabetic()
         && b[1] == b':'
         && (b[2] == b'\\' || b[2] == b'/');
     let unc = p.starts_with("\\\\") && p.len() > 4;
-    (drive || unc) && p.len() <= MAX_PATH_LEN && !p.contains('"')
+    (drive || unc) && !p.contains('"')
 }
 
 impl App {
@@ -500,10 +496,10 @@ mod tests {
     #[test]
     fn only_plain_absolute_paths_are_safe() {
         assert!(is_safe_path(r"C:\Users\me\App.sln"));
-        assert!(is_safe_path("C:\\Users\\me\\App.sln\0"));
         assert!(is_safe_path(r"C:\"));
         assert!(is_safe_path(r"\\server\share\App.sln"));
         for bad in [
+            "C:\\Users\\me\\App.sln\0",
             "--help",
             r#"C:\a" /run"#,
             "relative\\path",
@@ -514,6 +510,8 @@ mod tests {
         ] {
             assert!(!is_safe_path(bad), "{bad}");
         }
+        let padded = format!("{}C:\\work", " ".repeat(MAX_PATH_LEN));
+        assert!(!is_safe_path(&padded));
     }
 
     #[test]

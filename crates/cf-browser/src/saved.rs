@@ -98,13 +98,19 @@ pub struct MatchResult {
 /// "and N more pages" and the profile), so a desktop window matches a live
 /// window when its title starts with that window's active-tab title.
 fn title_matches(win_title: &str, live: &LiveWindow) -> bool {
-    let active = live
-        .tabs
-        .iter()
-        .find(|t| t.active)
-        .or_else(|| live.tabs.first());
-    let Some(active) = active else { return false };
-    let wanted = active.title.trim().to_lowercase();
+    let title = live
+        .active_title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            live.tabs
+                .iter()
+                .find(|t| t.active)
+                .or_else(|| live.tabs.first())
+                .map(|t| t.title.as_str())
+        });
+    let Some(title) = title else { return false };
+    let wanted = title.trim().to_lowercase();
     !wanted.is_empty() && win_title.trim().to_lowercase().starts_with(&wanted)
 }
 
@@ -257,6 +263,7 @@ mod tests {
         LiveWindow {
             focused: false,
             bounds: None,
+            active_title: None,
             state: "normal".into(),
             tabs: tabs
                 .iter()
@@ -276,6 +283,7 @@ mod tests {
             browser: "chrome".into(),
             profile_id: "p".into(),
             updated_at: Utc::now(),
+            host_id: None,
             windows,
         }]
     }
@@ -314,6 +322,7 @@ mod tests {
             browser: "chrome".into(),
             profile_id: id.into(),
             updated_at: Utc::now(),
+            host_id: None,
             windows: vec![live_window(&[(tab, "Same", true)])],
         };
         let l = vec![
@@ -505,5 +514,33 @@ mod tests {
         assert_eq!(BrowserAppState::from_value(&serde_json::Value::Null), None);
         let future = serde_json::json!({"schema_version": 99, "browser": "chrome", "windows": []});
         assert_eq!(BrowserAppState::from_value(&future), None);
+    }
+
+    #[test]
+    fn active_non_web_tab_still_matches_window_and_saves_its_web_tabs() {
+        let msg: crate::protocol::IncomingMessage = serde_json::from_str(
+            r#"{
+                "type": "state",
+                "browser": "chrome",
+                "profile_id": "p1",
+                "windows": [{
+                    "focused": true,
+                    "state": "normal",
+                    "tabs": [
+                        {"url": "https://docs.rs/serde", "title": "Docs.rs", "active": false, "pinned": false},
+                        {"url": "chrome://newtab/", "title": "New Tab", "active": true, "pinned": false}
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let state = crate::protocol::sanitize(msg, Utc::now()).unwrap();
+        assert_eq!(state.windows[0].active_title.as_deref(), Some("New Tab"));
+        assert_eq!(state.windows[0].tabs.len(), 1);
+        let desktop = desk(&["New Tab - Google Chrome".to_string()]);
+        let r = match_windows("chrome", &desktop, &[state], &[], &|_| None);
+        assert_eq!(r.state.windows.len(), 1);
+        assert_eq!(r.state.windows[0].tabs[0].url, "https://docs.rs/serde");
+        assert_eq!(r.unmatched_live, 0);
     }
 }

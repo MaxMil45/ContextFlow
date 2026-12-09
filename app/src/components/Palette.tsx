@@ -53,9 +53,10 @@ export function Palette({
   }, [onSearch, query]);
 
   const all = useMemo(() => [...matches, ...found], [matches, found]);
+  const activeIndex = all.length > 0 ? Math.min(index, all.length - 1) : 0;
   useEffect(() => {
-    list.current?.children[index]?.scrollIntoView({ block: "nearest" });
-  }, [index]);
+    list.current?.children[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
 
   const run = (c: PaletteCommand | undefined) => {
     if (!c) return;
@@ -82,11 +83,11 @@ export function Palette({
             input.current?.focus();
           } else if (e.key === "ArrowDown") {
             e.preventDefault();
-            setIndex((i) => Math.min(i + 1, all.length - 1));
+            setIndex((i) => Math.min(Math.min(i, Math.max(0, all.length - 1)) + 1, Math.max(0, all.length - 1)));
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
-            setIndex((i) => Math.max(i - 1, 0));
-          } else if (e.key === "Enter") run(all[index]);
+            setIndex((i) => Math.max(Math.min(i, Math.max(0, all.length - 1)) - 1, 0));
+          } else if (e.key === "Enter") run(all[activeIndex]);
         }}
       >
         <div className="palette-input-wrap">
@@ -108,7 +109,7 @@ export function Palette({
             <button
               key={c.id}
               role="option"
-              aria-selected={i === index}
+              aria-selected={i === activeIndex}
               className="palette-item"
               tabIndex={-1}
               onMouseMove={() => setIndex(i)}

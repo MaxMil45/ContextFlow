@@ -227,6 +227,75 @@ pub(crate) fn with_immediate_tx<T>(
     Ok(out)
 }
 
+/// Run a multi-query read inside a `SAVEPOINT` so all statements see a single
+/// consistent snapshot (safe both standalone and nested inside a transaction).
+pub(crate) fn with_read_tx<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    struct ReleaseOnDrop<'a>(&'a Connection, bool);
+    impl Drop for ReleaseOnDrop<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = self
+                    .0
+                    .execute_batch("ROLLBACK TO SAVEPOINT cf_read; RELEASE SAVEPOINT cf_read");
+            }
+        }
+    }
+    conn.execute_batch("SAVEPOINT cf_read")?;
+    let mut guard = ReleaseOnDrop(conn, true);
+    let out = f(conn)?;
+    conn.execute_batch("RELEASE SAVEPOINT cf_read")?;
+    guard.1 = false;
+    Ok(out)
+}
+
+pub(crate) fn normalize_description(description: Option<&str>) -> Result<Option<String>> {
+    let trimmed = description.map(str::trim).filter(|d| !d.is_empty());
+    if trimmed.is_some_and(|d| d.chars().count() > 500) {
+        return Err(StorageError::Conflict(
+            "a description can be at most 500 characters".into(),
+        ));
+    }
+    Ok(trimmed.map(String::from))
+}
+
+fn path_utf8(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| {
+        StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "database path must be valid UTF-8",
+        ))
+    })
+}
+
+/// Atomically publish `tmp` to `dest` without overwriting an existing `dest`.
+/// Uses `hard_link` + unlink on filesystems that support it, falling back to
+/// `rename` only if hard links are unsupported (e.g. FAT32/exFAT).
+fn publish_no_overwrite(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(tmp, dest) {
+        Ok(()) => {
+            remove_sqlite_files(tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::Unsupported
+                || matches!(e.raw_os_error(), Some(1 | 50)) =>
+        {
+            if dest.exists() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "destination already exists",
+                ));
+            }
+            std::fs::rename(tmp, dest)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Before a newer ContextFlow changes the schema of an existing database, keep
 /// a consistent copy next to it (`contextflow.db.before-schema-8.bak`), so an
 /// update can always be undone. A new, empty database needs none.
@@ -250,7 +319,8 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
         "{name}.before-schema-{latest}.{}.tmp",
         uuid::Uuid::new_v4()
     ));
-    let vacuum_res = conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]);
+    let tmp_str = path_utf8(&tmp)?;
+    let vacuum_res = conn.execute("VACUUM INTO ?1", [tmp_str]);
     if let Err(e) = vacuum_res {
         remove_sqlite_files(&tmp);
         return Err(e.into());
@@ -259,11 +329,22 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
         remove_sqlite_files(&tmp);
         return Err(e);
     }
-    if dest.exists() {
-        remove_sqlite_files(&tmp);
-        return Ok(());
+    // Confirm another process didn't already migrate the live DB before our
+    // VACUUM INTO snapshot was taken.
+    let backed_up_version = Connection::open(&tmp)
+        .and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)));
+    match backed_up_version {
+        Ok(v) if v > 0 && v < latest => {}
+        Ok(_) => {
+            remove_sqlite_files(&tmp);
+            return Ok(());
+        }
+        Err(e) => {
+            remove_sqlite_files(&tmp);
+            return Err(e.into());
+        }
     }
-    match std::fs::rename(&tmp, &dest) {
+    match publish_no_overwrite(&tmp, &dest) {
         Ok(()) => {
             tracing::info!(
                 from = current,
@@ -272,7 +353,7 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
                 "database copied before updating its schema"
             );
         }
-        Err(_) if dest.exists() => {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || dest.exists() => {
             // Another process won the race to write the same pre-migration backup.
             remove_sqlite_files(&tmp);
         }
@@ -364,14 +445,12 @@ impl Database {
 
     pub fn create_context(&self, name: &str, description: Option<&str>) -> Result<Context> {
         let name = validate::context_name(name)?;
+        let description = normalize_description(description)?;
         let now = now();
         let ctx = Context {
             id: ContextId::new(),
             name,
-            description: description
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
+            description,
             created_at: now,
             updated_at: now,
             is_archived: false,
@@ -479,7 +558,7 @@ impl Database {
     /// Look a workspace up by id or (case-insensitive) name.
     pub fn find_context(&self, key: &str) -> Result<Context> {
         let key = key.trim();
-        let found = if let Ok(id) = Uuid::parse_str(key) {
+        let by_id = if let Ok(id) = Uuid::parse_str(key) {
             self.conn
                 .query_row(
                     &format!("SELECT {CONTEXT_COLS} FROM contexts WHERE id = ?1"),
@@ -488,13 +567,18 @@ impl Database {
                 )
                 .optional()?
         } else {
-            self.conn
+            None
+        };
+        let found = match by_id {
+            Some(ctx) => Some(ctx),
+            None => self
+                .conn
                 .query_row(
                     &format!("SELECT {CONTEXT_COLS} FROM contexts WHERE name = ?1"),
                     [key],
                     row_to_context,
                 )
-                .optional()?
+                .optional()?,
         };
         found.ok_or_else(|| StorageError::NotFound(format!("no workspace named '{key}'")))
     }
@@ -545,12 +629,7 @@ impl Database {
 
     /// Set or clear a workspace's description (blank clears it).
     pub fn set_description(&self, id: ContextId, description: Option<&str>) -> Result<Context> {
-        let description = description.map(str::trim).filter(|d| !d.is_empty());
-        if description.is_some_and(|d| d.chars().count() > 500) {
-            return Err(StorageError::Conflict(
-                "a description can be at most 500 characters".into(),
-            ));
-        }
+        let description = normalize_description(description)?;
         let n = self.conn.execute(
             "UPDATE contexts SET description = ?1, updated_at = ?2 WHERE id = ?3",
             params![description, ts(&now()), id.to_string()],
@@ -951,9 +1030,12 @@ impl Database {
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
     ) -> Result<Vec<SnapshotSummary>> {
-        let pinned = self.pinned_version(context_id)?;
-        let autos = self.auto_versions(context_id)?;
-        let all = self.list_snapshots(context_id)?;
+        let (pinned, autos, all) = with_read_tx(&self.conn, |_| {
+            let pinned = self.pinned_version(context_id)?;
+            let autos = self.auto_versions(context_id)?;
+            let all = self.list_snapshots(context_id)?;
+            Ok((pinned, autos, all))
+        })?;
         // Saves made on purpose and automatic saves are counted separately, so a
         // day of switching never pushes out the versions you chose to keep. The
         // newest AUTO_SAVES_KEPT auto-saves are kept whatever the rules say.
@@ -1027,6 +1109,7 @@ impl Database {
     /// scrubbing per-workspace environment variables (which may hold secrets).
     /// Refuses to overwrite an existing file.
     pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let _ = path_utf8(dest)?;
         if dest.exists() {
             return Err(StorageError::Conflict(format!(
                 "{} already exists; choose another file",
@@ -1038,11 +1121,36 @@ impl Database {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        self.conn
-            .execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
-        if let Err(e) = scrub_backup_secrets(dest) {
-            remove_sqlite_files(dest);
+        // Write to a sibling temp file and scrub secrets BEFORE publishing to
+        // `dest`, so plaintext secrets never appear at `dest` (even briefly,
+        // e.g. in a synced folder or on crash).
+        let name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("contextflow.db");
+        let tmp = dest.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4()));
+        let tmp_str = path_utf8(&tmp)?;
+        if let Err(e) = self.conn.execute("VACUUM INTO ?1", [tmp_str]) {
+            remove_sqlite_files(&tmp);
+            return Err(e.into());
+        }
+        if let Err(e) = scrub_backup_secrets(&tmp) {
+            remove_sqlite_files(&tmp);
             return Err(e);
+        }
+        match publish_no_overwrite(&tmp, dest) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                remove_sqlite_files(&tmp);
+                return Err(StorageError::Conflict(format!(
+                    "{} already exists; choose another file",
+                    dest.display()
+                )));
+            }
+            Err(e) => {
+                remove_sqlite_files(&tmp);
+                return Err(e.into());
+            }
         }
         tracing::info!(
             dest = %cf_core::redact::home(&dest.display().to_string()),

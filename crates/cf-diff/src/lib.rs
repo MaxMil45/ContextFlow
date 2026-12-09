@@ -64,6 +64,9 @@ pub struct GitRepoDiff {
     pub staged: Option<FieldChange<u32>>,
     pub modified: Option<FieldChange<u32>>,
     pub untracked: Option<FieldChange<u32>>,
+    pub conflicted: Option<FieldChange<u32>>,
+    pub ahead: Option<FieldChange<Option<u32>>>,
+    pub behind: Option<FieldChange<Option<u32>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -136,9 +139,19 @@ impl DiffReport {
                         ("staged", &g.staged),
                         ("modified", &g.modified),
                         ("untracked", &g.untracked),
+                        ("conflicted", &g.conflicted),
                     ] {
                         if let Some(c) = c {
                             parts.push(format!("{label} {} -> {}", c.before, c.after));
+                        }
+                    }
+                    for (label, c) in [("ahead", &g.ahead), ("behind", &g.behind)] {
+                        if let Some(c) = c {
+                            parts.push(format!(
+                                "{label} {} -> {}",
+                                opt_u32(c.before),
+                                opt_u32(c.after)
+                            ));
                         }
                     }
                     out.push(format!(
@@ -172,6 +185,13 @@ impl DiffReport {
             if let Some(s) = &w.display_state {
                 line.push_str(&format!(" {} -> {}", s.before.as_str(), s.after.as_str()));
             }
+            if let Some(m) = &w.monitor {
+                line.push_str(&format!(
+                    " monitor {} -> {}",
+                    m.before.as_deref().unwrap_or("(none)"),
+                    m.after.as_deref().unwrap_or("(none)")
+                ));
+            }
             if let Some(t) = &w.title_change {
                 line.push_str(&format!(" (was \"{}\")", t.before));
             }
@@ -186,6 +206,10 @@ impl DiffReport {
 
 fn opt(v: &Option<String>) -> &str {
     v.as_deref().unwrap_or("(detached)")
+}
+
+fn opt_u32(v: Option<u32>) -> String {
+    v.map(|n| n.to_string()).unwrap_or_else(|| "(none)".into())
 }
 
 fn short(v: &Option<String>) -> String {
@@ -275,6 +299,9 @@ fn diff_git(before: &[GitState], after: &[GitState]) -> Vec<GitRepoDiff> {
             staged: None,
             modified: None,
             untracked: None,
+            conflicted: None,
+            ahead: None,
+            behind: None,
         };
         match (b.get(key), a.get(key)) {
             (Some(old), None) => out.push(entry(&old.repository_path, ItemStatus::Removed)),
@@ -286,13 +313,19 @@ fn diff_git(before: &[GitState], after: &[GitState]) -> Vec<GitRepoDiff> {
                     staged: change(&old.staged, &new.staged),
                     modified: change(&old.modified, &new.modified),
                     untracked: change(&old.untracked, &new.untracked),
+                    conflicted: change(&old.conflicted, &new.conflicted),
+                    ahead: change(&old.ahead, &new.ahead),
+                    behind: change(&old.behind, &new.behind),
                     ..entry(&new.repository_path, ItemStatus::Changed)
                 };
                 let changed = d.branch.is_some()
                     || d.head_commit.is_some()
                     || d.staged.is_some()
                     || d.modified.is_some()
-                    || d.untracked.is_some();
+                    || d.untracked.is_some()
+                    || d.conflicted.is_some()
+                    || d.ahead.is_some()
+                    || d.behind.is_some();
                 if changed {
                     out.push(d);
                 }
@@ -406,6 +439,12 @@ fn notices(r: &DiffReport) -> Vec<String> {
                 if g.head_commit.is_some() && g.branch.is_none() {
                     out.push(format!(
                         "Repository {} has moved to a different commit since the snapshot. Your newer work is kept as is.",
+                        g.repository_path
+                    ));
+                }
+                if g.conflicted.as_ref().is_some_and(|c| c.after > 0) {
+                    out.push(format!(
+                        "Repository {} has unresolved merge conflicts.",
                         g.repository_path
                     ));
                 }

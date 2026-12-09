@@ -121,12 +121,25 @@ export function WorkspaceDialogs({
             onChanged();
             if (target) onSwitchTo(target, note);
           }}
-          onLeave={(note) =>
-            void api.leaveWorkspace(note).then(() => {
-              onReloadHistory();
-              onChanged();
-            })
-          }
+          onLeave={async (note) => {
+            const r = await api.leaveWorkspace(note);
+            if (r.saveProblem) {
+              toast.show(`Left “${name}”, but it couldn't be saved. ${r.saveNote ?? ""}`, {
+                tone: "bad",
+                ms: 8000,
+              });
+            }
+            const failed = r.commands.filter((c) => !c.ok);
+            if (failed.length) {
+              toast.show(`A stop command didn't work: ${failed[0]!.command} (${failed[0]!.message})`, {
+                tone: "bad",
+                ms: 9000,
+              });
+            }
+            onLeaveReport(r.cleanup);
+            onReloadHistory();
+            onChanged();
+          }}
           onClose={onClose}
         />
       )}
@@ -313,7 +326,7 @@ function ParkDialog({
   name: string;
   others: WorkspaceSummary[];
   onParked: (target: string | undefined, note: string) => void;
-  onLeave: (note: string) => void;
+  onLeave: (note: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [note, setNote] = useState("");
@@ -326,8 +339,8 @@ function ParkDialog({
         await api.parkCurrent(note);
         if (target) onParked(target, note);
         else {
+          await onLeave(note);
           onParked(undefined, note);
-          onLeave(note);
         }
       }}
       onClose={onClose}

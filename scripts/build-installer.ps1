@@ -30,11 +30,14 @@ $signConfig = $null
 if ($env:CONTEXTFLOW_SIGN_THUMBPRINT) {
     $timestamp = if ($env:CONTEXTFLOW_SIGN_TIMESTAMP_URL) { $env:CONTEXTFLOW_SIGN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
     $signConfig = Join-Path $env:TEMP 'contextflow-sign.conf.json'
-    @{ bundle = @{ windows = @{
+    $signJson = @{ bundle = @{ windows = @{
         certificateThumbprint = $env:CONTEXTFLOW_SIGN_THUMBPRINT
         digestAlgorithm = 'sha256'
         timestampUrl = $timestamp
-    } } } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $signConfig
+    } } } | ConvertTo-Json -Depth 5
+    # Write UTF-8 without BOM: PowerShell 5.1's `Set-Content -Encoding utf8`
+    # prepends a BOM that Rust's serde_json rejects.
+    [System.IO.File]::WriteAllText($signConfig, $signJson, [System.Text.UTF8Encoding]::new($false))
     $configs += @('--config', $signConfig)
     Write-Host "Signing with certificate $($env:CONTEXTFLOW_SIGN_THUMBPRINT)" -ForegroundColor Cyan
 } else {

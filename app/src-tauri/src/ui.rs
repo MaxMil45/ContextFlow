@@ -38,13 +38,27 @@ pub struct UiAction {
 static PENDING: Mutex<Option<UiAction>> = Mutex::new(None);
 
 fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("ContextFlow")
         .inner_size(1100.0, 720.0)
         .min_inner_size(760.0, 520.0)
         .center()
         .visible(false)
-        .build()
+        .build()?;
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if !handle
+                .state::<crate::state::AppState>()
+                .config()
+                .app
+                .close_to_tray
+            {
+                handle.exit(0);
+            }
+        }
+    });
+    Ok(window)
 }
 
 /// The window called `label`, built with `build` if there is none.

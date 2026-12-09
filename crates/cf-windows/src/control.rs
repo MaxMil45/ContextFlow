@@ -179,7 +179,9 @@ pub fn focus_window(hwnd: isize) -> bool {
         if front_thread == 0 || front_thread == ours || IsHungAppWindow(front) != 0 {
             return false;
         }
-        AttachThreadInput(ours, front_thread, 1);
+        if AttachThreadInput(ours, front_thread, 1) == 0 {
+            return false;
+        }
         let done = SetForegroundWindow(target) != 0;
         AttachThreadInput(ours, front_thread, 0);
         done

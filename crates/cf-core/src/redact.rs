@@ -8,6 +8,10 @@
 ///
 /// `https://user:pw@example.com/a/b?token=x#frag` -> `https://example.com/a/b?[redacted]`
 pub fn url(s: &str) -> String {
+    // `get`, not `[..5]`: byte 5 may fall inside a multi-byte character.
+    if s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+        return "data:[redacted]".into();
+    }
     let cut_at = s.find(['?', '#']);
     let base = cut_at.map_or(s, |i| &s[..i]);
     let suffix = if cut_at.is_some() { "?[redacted]" } else { "" };
@@ -102,6 +106,11 @@ mod tests {
         );
         assert_eq!(url("not a url?q=1"), "not a url?[redacted]");
         assert!(!url("https://x.io/cb?code=SECRET123").contains("SECRET123"));
+        assert_eq!(url("data:text/html;base64,U0VDUkVU"), "data:[redacted]");
+        assert_eq!(url("DATA:text/plain,secret"), "data:[redacted]");
+        // Byte 5 is inside a character: must not panic.
+        assert_eq!(url("日本.example/a?q=1"), "日本.example/a?[redacted]");
+        assert_eq!(url("a€b"), "a€b");
     }
 
     #[test]

@@ -83,6 +83,7 @@ export function WorkspaceHistoryTab({
           <VersionDetails
             snapshot={snapshot.data}
             pinned={snapshot.data.version === workspace.pinnedVersion}
+            trusted={workspace.isTrusted}
             onPin={onPin}
             onDelete={() => onDeleteVersion(snapshot.data!.version)}
             onCompareNow={() => onCompare(snapshot.data!.version)}
@@ -148,12 +149,14 @@ function HistoryRow({
 function VersionDetails({
   snapshot,
   pinned,
+  trusted,
   onPin,
   onDelete,
   onCompareNow,
 }: {
   snapshot: SnapshotDetail;
   pinned: boolean;
+  trusted: boolean;
   onPin: () => void;
   onDelete: () => void;
   onCompareNow: () => void;
@@ -167,7 +170,16 @@ function VersionDetails({
           <Badge tone={captureStatusTone[snapshot.captureStatus]}>{statusLabel[snapshot.captureStatus]}</Badge>
         </h3>
         <div className="actions">
-          <button className="ghost" onClick={onCompareNow} data-tip="What changed on your screen since this was saved?">
+          <button
+            className="ghost"
+            onClick={onCompareNow}
+            disabled={!trusted}
+            data-tip={
+              trusted
+                ? "What changed on your screen since this was saved?"
+                : "Approve this imported workspace before comparing with your live screen"
+            }
+          >
             <GitCompareArrows size={15} aria-hidden /> Compare with now
           </button>
           <button

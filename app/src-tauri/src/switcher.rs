@@ -133,7 +133,20 @@ pub async fn quick_switch(
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.close();
     }
+    // Atomically claim the switch slot before showing the toast or spawning,
+    // so a double Enter/click never clobbers an in-flight switch or its guard.
+    if SWITCHING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    struct SwitchingGuard;
+    impl Drop for SwitchingGuard {
+        fn drop(&mut self) {
+            SWITCHING.store(false, Ordering::SeqCst);
+        }
+    }
+    let switching_guard = SwitchingGuard;
     tauri::async_runtime::spawn(async move {
+        let _switching_guard = switching_guard;
         crate::overlay::show(
             &app,
             "saving",
@@ -147,15 +160,7 @@ pub async fn quick_switch(
             dry_run: Some(false),
             leave_note: note,
         };
-        struct SwitchingGuard;
-        impl Drop for SwitchingGuard {
-            fn drop(&mut self) {
-                SWITCHING.store(false, Ordering::SeqCst);
-            }
-        }
         let state = app.state::<AppState>();
-        SWITCHING.store(true, Ordering::SeqCst);
-        let _switching_guard = SwitchingGuard;
         let result = run_restore(app.clone(), &state, request, Feedback::Card).await;
         drop(_switching_guard);
         match result {

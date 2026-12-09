@@ -16,9 +16,30 @@ use sha2::{Digest, Sha256};
 
 /// Largest picture accepted, before conversion.
 pub const MAX_INPUT_BYTES: usize = 20 * 1024 * 1024;
+/// Maximum accepted image width or height (guards against decompression/dimension bombs).
+const MAX_DIMENSION: u32 = 8192;
+/// Maximum memory `image` may allocate while decoding a single icon source.
+const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
+/// Largest icon frame dimension.
+const MAX_ICON_SIDE: u32 = 256;
 
 /// Sizes Windows picks from for desktop, taskbar and Explorer views.
 const SIZES: [u32; 5] = [16, 24, 32, 48, 256];
+
+fn is_safe_workspace_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn validate_workspace_id(id: &str) -> Result<()> {
+    if !is_safe_workspace_id(id) {
+        bail!("invalid workspace id for icon storage");
+    }
+    Ok(())
+}
 
 /// Where custom icons live: next to the database.
 pub fn icon_dir(db_path: &Path) -> PathBuf {
@@ -35,6 +56,9 @@ fn prefix(workspace_id: &str) -> String {
 
 /// The workspace's custom icon, if one has been set.
 pub fn custom_icon(dir: &Path, workspace_id: &str) -> Option<PathBuf> {
+    if !is_safe_workspace_id(workspace_id) {
+        return None;
+    }
     let prefix = prefix(workspace_id);
     std::fs::read_dir(dir)
         .ok()?
@@ -65,9 +89,14 @@ pub fn to_ico(bytes: &[u8]) -> Result<Vec<u8>> {
     ) {
         bail!("{format:?} pictures aren't supported; use PNG, JPEG, BMP or ICO");
     }
-    let img = image::load_from_memory_with_format(bytes, format)
-        .context("the picture could not be read")?;
-    let square = squared(img);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    let img = reader.decode().context("the picture could not be read")?;
+    let square = squared_icon(img);
 
     let frames = SIZES
         .iter()
@@ -89,16 +118,24 @@ pub fn to_ico(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-fn squared(img: DynamicImage) -> DynamicImage {
-    let (w, h) = (img.width(), img.height());
+/// Scale `img` down to fit within `MAX_ICON_SIDE x MAX_ICON_SIDE` BEFORE
+/// padding onto a square canvas, so extreme aspect ratios (e.g. 8192x1) never
+/// allocate an 8192x8192 canvas.
+fn squared_icon(img: DynamicImage) -> DynamicImage {
+    let fitted = if img.width() > MAX_ICON_SIDE || img.height() > MAX_ICON_SIDE {
+        img.resize(MAX_ICON_SIDE, MAX_ICON_SIDE, FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let (w, h) = (fitted.width(), fitted.height());
     if w == h {
-        return img;
+        return fitted;
     }
     let side = w.max(h);
     let mut canvas = image::RgbaImage::new(side, side);
     image::imageops::overlay(
         &mut canvas,
-        &img.to_rgba8(),
+        &fitted.to_rgba8(),
         i64::from((side - w) / 2),
         i64::from((side - h) / 2),
     );
@@ -108,6 +145,7 @@ fn squared(img: DynamicImage) -> DynamicImage {
 /// Save `picture` as the workspace's icon, replacing any earlier one.
 /// Returns the path of the new `.ico`.
 pub fn set_custom_icon(dir: &Path, workspace_id: &str, picture: &[u8]) -> Result<PathBuf> {
+    validate_workspace_id(workspace_id)?;
     let ico = to_ico(picture)?;
     let hash = hex::encode(&Sha256::digest(&ico)[..4]);
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -123,6 +161,9 @@ pub fn set_custom_icon(dir: &Path, workspace_id: &str, picture: &[u8]) -> Result
 
 /// Go back to the default icon.
 pub fn clear_custom_icon(dir: &Path, workspace_id: &str) {
+    if !is_safe_workspace_id(workspace_id) {
+        return;
+    }
     remove_others(dir, workspace_id, None);
 }
 
@@ -184,5 +225,20 @@ mod tests {
             Some(other),
             "other workspaces untouched"
         );
+    }
+
+    #[test]
+    fn extreme_dimensions_and_traversal_workspace_ids_are_refused() {
+        // 10_000 x 1 exceeds MAX_DIMENSION and must be refused without OOMing.
+        let bomb = png(10_000, 1);
+        assert!(to_ico(&bomb).is_err());
+        // Wide-but-valid images scale down before squaring.
+        assert!(to_ico(&png(2000, 10)).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let pic = png(32, 32);
+        assert!(set_custom_icon(dir.path(), "../evil", &pic).is_err());
+        assert!(set_custom_icon(dir.path(), "a\\b", &pic).is_err());
+        assert_eq!(custom_icon(dir.path(), "../evil"), None);
     }
 }

@@ -404,7 +404,7 @@ export function WorkspaceView({
               <CaptureCard
                 workspace={id}
                 label={name}
-                disabled={workspace.isArchived}
+                disabled={workspace.isArchived || !workspace.isTrusted}
                 openKey={captureKey}
                 onOpenKeyHandled={() => setCaptureKey(undefined)}
                 onCaptured={() => {

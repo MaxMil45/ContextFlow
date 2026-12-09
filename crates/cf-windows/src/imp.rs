@@ -5,8 +5,8 @@ use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -117,6 +117,9 @@ unsafe fn build_discovered_window(
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 {
+        return None;
+    }
 
     let display_state = if IsIconic(hwnd) != 0 {
         DisplayState::Minimized
@@ -125,20 +128,25 @@ unsafe fn build_discovered_window(
     } else {
         DisplayState::Normal
     };
-    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    let monitor = monitor_device_name(mon);
-    let monitor_id = monitor.as_ref().map(|(name, _)| name.clone());
 
     // For maximized/minimized windows store the *restored* rectangle in
     // screen coordinates, so restoring can place the window and then
     // maximize/minimize it correctly even with a top or left taskbar.
+    // For minimized windows (whose live rect is at -32000,-32000), resolve
+    // the monitor from `rcNormalPosition` so we get the right display and
+    // taskbar workspace offset.
     let mut rect = rect_from(&r);
+    let mut mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     if display_state != DisplayState::Normal {
         let mut wp: WINDOWPLACEMENT = zeroed();
         wp.length = size_of::<WINDOWPLACEMENT>() as u32;
         if GetWindowPlacement(hwnd, &mut wp) != 0 {
             let normal = rect_from(&wp.rcNormalPosition);
             if normal.width > 0 && normal.height > 0 {
+                if display_state == DisplayState::Minimized {
+                    mon = MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST);
+                }
+                let monitor = monitor_device_name(mon);
                 let is_tool = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0;
                 rect = if is_tool {
                     normal
@@ -150,9 +158,20 @@ unsafe fn build_discovered_window(
                 } else {
                     normal
                 };
+                return Some(DiscoveredWindow {
+                    hwnd: hwnd as isize,
+                    process_id: pid,
+                    executable_path: process_image_path(pid),
+                    title,
+                    class_name: class,
+                    rect,
+                    display_state,
+                    monitor_id: monitor.map(|(name, _)| name),
+                });
             }
         }
     }
+    let monitor_id = monitor_device_name(mon).map(|(name, _)| name);
 
     Some(DiscoveredWindow {
         hwnd: hwnd as isize,

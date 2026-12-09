@@ -14,7 +14,7 @@ is saved for later. Windows only, and everything stays on your computer.
 [![Release](https://img.shields.io/github/v/release/MaxMil45/ContextFlow?include_prereleases&sort=semver)](https://github.com/MaxMil45/ContextFlow/releases)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows)
-![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange?logo=rust)
+![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange?logo=rust)
 
 [Install](#install) · [What comes back](#what-comes-back) · [Desktop app](#the-desktop-app) · [Commands](docs/COMMANDS.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
@@ -22,6 +22,47 @@ is saved for later. Windows only, and everything stays on your computer.
 <br><sub>An illustration of a switch. <a href="docs/demo/switch-demo.html">docs/demo</a> has the source.</sub>
 
 </div>
+
+## Install
+
+1. **Download** `ContextFlow_<version>_x64-setup.exe` from the
+   [Releases page](../../releases) and run it. It installs for your user only,
+   with no admin prompt.
+2. The installer is not code-signed yet, so Windows SmartScreen may say it
+   protected your PC. Click **More info**, then **Run anyway**.
+3. **For browser tabs** (optional, once): the extension isn't in the Chrome or
+   Edge store yet. In ContextFlow open **Settings → Capture → Open extension
+   folder**, then in `chrome://extensions` (or `edge://extensions`) turn on
+   **Developer mode**, click **Load unpacked** and pick that folder.
+
+The installer also puts `contextflow` on your PATH (its `bin` folder, for your
+user only), so it works in any terminal you open afterwards. Uninstall from
+**Settings → Apps** in Windows: it takes ContextFlow off your PATH and takes
+the workspace icons it made off your Desktop. Your saved workspaces (and those
+icons) stay in `%APPDATA%\ContextFlow` until you delete them, so installing
+again or upgrading brings everything back.
+
+<details>
+<summary>Other ways to install</summary>
+
+**Command-line programs only** (no desktop app): download
+`contextflow-cli-<version>-windows-x64.zip` from the Releases page and unzip
+the three programs into one folder on your PATH, or build them with Rust 1.90+
+(MSVC toolchain):
+
+```bash
+cargo install --path crates/cf-cli
+```
+
+**Build the installer yourself** from this source (see [app/README.md](app/README.md)):
+
+```bash
+powershell -File scripts\build-installer.ps1
+```
+
+Every download has its SHA-256 in `SHA256SUMS.txt` on the release.
+
+</details>
 
 ## Try it
 
@@ -52,31 +93,6 @@ contextflow restore "Focus"
 `contextflow shortcut "Focus"` puts an icon on your Desktop that does the same
 switch with a double-click, and `restore --dry-run` shows what a switch would do
 without doing it.
-
-## Install
-
-**Download the installer** from the [Releases page](../../releases): run
-`ContextFlow_<version>_x64-setup.exe`. It installs for your user only, with no
-admin prompt.
-
-The installer is not code-signed yet, so Windows SmartScreen may say it
-protected your PC. Click **More info**, then **Run anyway**. The source is all
-here, and you can build the same installer yourself:
-
-```bash
-powershell -File scripts\build-installer.ps1
-```
-
-(see [app/README.md](app/README.md)). Or install just the command-line
-programs (`contextflow` and the windowless `contextflow-launch`), with Rust
-1.80+ (MSVC toolchain):
-
-```bash
-cargo install --path crates/cf-cli
-```
-
-Browser tabs need a one-time setup (the extension isn't in the Chrome or Edge
-store yet): see [Reopening browser tabs](#reopening-browser-tabs-one-time-setup).
 
 ## What comes back
 
@@ -140,11 +156,15 @@ Store apps such as Teams and Claude are started by their package id. **Chrome an
 
 ### Reopening browser tabs (one-time setup)
 
+The installer has already registered ContextFlow with Chrome and Edge and
+unpacked the extension; open its folder from **Settings → Capture → Open
+extension folder**. Without the installer, run:
+
 ```bash
 contextflow browser install
 ```
 
-Then in Chrome or Edge open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked** and choose the folder the command printed. `contextflow browser status` should then say the extension is connected. After that, `capture` saves each browser window's tabs and the desktop icon reopens them. The extension sees only tab addresses and titles; it cannot read cookies, history, passwords or page content, and it ignores private windows. Keep a tab out of saves with `excluded_url_patterns` in the config.
+Then in Chrome or Edge open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked** and choose that folder. `contextflow browser status` should then say the extension is connected. After that, `capture` saves each browser window's tabs and the desktop icon reopens them. The extension sees only tab addresses and titles; it cannot read cookies, history, passwords or page content, and it ignores private windows. Keep a tab out of saves with `excluded_url_patterns` in the config.
 
 ## Commands
 

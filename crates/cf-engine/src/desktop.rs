@@ -92,6 +92,8 @@ pub(crate) struct Timed<'a> {
     stack_order: &'a [WindowState],
     /// (place in the stack, window) for each window of the snapshot put on one.
     stack: RefCell<Vec<(usize, isize)>>,
+    /// Every window put in place, minimized ones too, first time first.
+    claimed: RefCell<Vec<isize>>,
     began: Instant,
     /// When the first window was put in place, after `began`.
     first_placed: Cell<Option<Duration>>,
@@ -106,6 +108,7 @@ impl<'a> Timed<'a> {
             inner,
             stack_order,
             stack: RefCell::default(),
+            claimed: RefCell::default(),
             began: Instant::now(),
             first_placed: Cell::default(),
             scan: Cell::default(),
@@ -146,6 +149,14 @@ impl<'a> Timed<'a> {
         if let Some(top) = top {
             self.focus(top);
         }
+    }
+
+    /// The windows put in place, each once (see [`crate::RestoreRun::placed_windows`]).
+    pub(crate) fn placed_windows(&self) -> Vec<isize> {
+        let mut seen = std::collections::HashSet::new();
+        let mut windows = self.claimed.borrow().clone();
+        windows.retain(|h| seen.insert(*h));
+        windows
     }
 
     /// Milliseconds until the first window was in place, if one was.
@@ -256,6 +267,7 @@ impl Desktop for Timed<'_> {
         timed(&self.place, || self.inner.focus(hwnd));
     }
     fn placed(&self, saved: &WindowState, hwnd: isize) {
+        self.claimed.borrow_mut().push(hwnd);
         // Minimized windows stay minimized; they are not part of the stack.
         if saved.display_state == DisplayState::Minimized {
             return;

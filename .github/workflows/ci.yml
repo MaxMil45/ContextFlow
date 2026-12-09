@@ -20,9 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # The Rust version comes from rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@v2
 
@@ -75,6 +77,44 @@ jobs:
           name: contextflow-windows-x64
           path: target/release/contextflow.exe
 
+  # `rust-version` in Cargo.toml is a promise: the code builds with that Rust.
+  # Warnings are allowed here; the pinned toolchain above enforces them.
+  msrv:
+    name: Minimum Rust version (Windows)
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the minimum Rust
+        shell: pwsh
+        run: |
+          $msrv = (Select-String -Path Cargo.toml -Pattern '^rust-version = "(.+)"').Matches[0].Groups[1].Value
+          "Minimum Rust: $msrv"
+          rustup toolchain install $msrv --profile minimal
+          "MSRV=$msrv" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build frontend
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Check with the minimum Rust
+        shell: pwsh
+        run: cargo "+$env:MSRV" check --workspace --all-targets --locked
+
   installer:
     name: installer (Windows, per-user NSIS)
     needs: check
@@ -82,7 +122,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      # The Rust version comes from rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@v2
 

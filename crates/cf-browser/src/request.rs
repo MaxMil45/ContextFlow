@@ -31,6 +31,8 @@ pub const REQUEST_TTL: Duration = Duration::from_secs(60);
 pub const MAX_PINS: usize = 100;
 /// Larger files are ignored (and deleted) unread.
 const MAX_REQUEST_BYTES: u64 = 256 * 1024;
+/// Chrome/Edge native messaging host-to-extension message limit (1 MiB).
+const MAX_NATIVE_OUT_BYTES: usize = 1024 * 1024;
 const PREFIX: &str = "pin-";
 
 /// The most groups one request may carry.
@@ -141,16 +143,36 @@ pub fn write_request(
     if (urls.is_empty() && groups.is_empty()) || !crate::is_browser(browser) {
         return Ok(None);
     }
-    let request = PinRequest {
+    let mut request = PinRequest {
         id: uuid::Uuid::new_v4().to_string(),
         browser: browser.to_string(),
         created_at: now.timestamp_millis(),
         urls,
         groups,
     };
+    // Ensure the serialized file always fits inside MAX_REQUEST_BYTES (and well
+    // below Chrome's 1 MiB host-to-extension native messaging limit) so
+    // `pending_requests` never discards a request we just wrote.
+    let mut bytes = serde_json::to_vec(&request)?;
+    while bytes.len() as u64 > MAX_REQUEST_BYTES {
+        if let Some(last_group) = request.groups.last_mut() {
+            last_group.urls.pop();
+            if last_group.urls.is_empty() {
+                request.groups.pop();
+            }
+        } else if !request.urls.is_empty() {
+            request.urls.pop();
+        } else {
+            return Ok(None);
+        }
+        bytes = serde_json::to_vec(&request)?;
+    }
+    if request.urls.is_empty() && request.groups.is_empty() {
+        return Ok(None);
+    }
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{PREFIX}{}.json", request.id));
-    crate::state::write_atomic(&path, &serde_json::to_vec(&request)?)?;
+    crate::state::write_atomic(&path, &bytes)?;
     Ok(Some(request))
 }
 
@@ -170,6 +192,7 @@ pub fn pending_requests(
     let ttl = REQUEST_TTL.as_millis() as i64;
     let mut out = Vec::new();
     let mut on_disk = HashSet::new();
+    let mut had_io_error = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -181,7 +204,10 @@ pub fn pending_requests(
         };
         let Ok(meta) = entry.metadata() else {
             // Transient I/O error (e.g. antivirus scan or concurrent rename):
-            // leave the file alone and retry on the next poll.
+            // leave the file alone and keep its stem in `on_disk` so we don't
+            // evict an already-sent ID from `sent`.
+            on_disk.insert(stem.to_string());
+            had_io_error = true;
             continue;
         };
         if meta.len() > MAX_REQUEST_BYTES {
@@ -190,7 +216,11 @@ pub fn pending_requests(
         }
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
-            Err(_) => continue, // transient read/lock error: keep the file
+            Err(_) => {
+                on_disk.insert(stem.to_string());
+                had_io_error = true;
+                continue; // transient read/lock error: keep the file and sent record
+            }
         };
         let Ok(mut request) = serde_json::from_slice::<PinRequest>(&bytes) else {
             let _ = std::fs::remove_file(&path);
@@ -216,18 +246,33 @@ pub fn pending_requests(
         }
     }
     // Keep `sent` bounded to request IDs that still exist on disk so a
-    // long-running browser session does not grow memory without bound.
-    sent.retain(|id| on_disk.contains(id));
+    // long-running browser session does not grow memory without bound, unless
+    // a transient I/O error prevented inspecting every file on this poll.
+    if !had_io_error {
+        sent.retain(|id| on_disk.contains(id));
+    }
     out.sort_by_key(|r| r.created_at);
     out
 }
 
 /// A native messaging frame: the length as 4 little-endian bytes, then JSON.
-pub fn frame(message: &serde_json::Value) -> Vec<u8> {
-    let body = serde_json::to_vec(message).unwrap_or_default();
+/// Returns `None` if the encoded body exceeds Chrome's 1 MiB host-to-extension
+/// native messaging limit.
+pub fn try_frame(message: &serde_json::Value) -> Option<Vec<u8>> {
+    let body = serde_json::to_vec(message).ok()?;
+    if body.len() > MAX_NATIVE_OUT_BYTES {
+        return None;
+    }
     let mut out = (body.len() as u32).to_le_bytes().to_vec();
     out.extend(body);
-    out
+    Some(out)
+}
+
+/// [`try_frame`] for tests, which only frame small messages. Never send its
+/// output to a browser: an oversized message becomes an empty frame.
+#[cfg(test)]
+pub(crate) fn frame(message: &serde_json::Value) -> Vec<u8> {
+    try_frame(message).unwrap_or_else(|| 0u32.to_le_bytes().to_vec())
 }
 
 #[cfg(test)]

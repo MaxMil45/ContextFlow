@@ -21,6 +21,13 @@ use serde::Serialize;
 pub use protection::protected_reason;
 pub use real::WindowsProcesses;
 
+/// Why ending a process failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminateError {
+    pub message: String,
+    pub permission_denied: bool,
+}
+
 /// The system, as far as cleanup needs it.
 pub trait Processes {
     fn list(&self) -> Vec<ProcessInfo>;
@@ -28,10 +35,12 @@ pub trait Processes {
     fn request_close(&self, pid: u32) -> usize;
     /// End `pid`, verifying its creation time when provided so a reused PID
     /// cannot kill an unrelated newly spawned process.
-    fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), String>;
+    fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), TerminateError>;
     /// Whether the process is showing a dialog box (most likely "save your
     /// changes?"). Ending it then would throw that work away.
     fn has_open_prompt(&self, pid: u32) -> bool;
+    /// Creation time of `pid` (100 ns ticks), if still running and inspectable.
+    fn started_at(&self, pid: u32) -> Option<u64>;
     /// The session cleanup may act in; processes in other sessions are left alone.
     fn own_session(&self) -> Option<u32>;
     /// ContextFlow itself and the programs that started it: never closed.
@@ -75,7 +84,7 @@ fn eligible(p: &ProcessInfo, own_session: Option<u32>, protected: &HashSet<u32>)
     p.path.is_some()
         && p.pid > 4
         && !protected.contains(&p.pid)
-        && (own_session.is_none() || p.session_id == own_session)
+        && matches!((own_session, p.session_id), (Some(own), Some(s)) if own == s)
 }
 
 /// Programs that are running ContextFlow: the name of every process that
@@ -125,11 +134,14 @@ pub fn running_apps(procs: &dyn Processes, sample: Duration) -> Vec<RunningApp> 
             process_count: 0,
             ram_bytes: 0,
             cpu_percent: 0.0,
-            protected: protected_reason(&p.name, p.path.as_deref())
-                .or_else(|| hosts.contains(&stem(&p.name)).then_some(HOST_REASON))
-                .map(String::from),
+            protected: None,
             executables: Vec::new(),
         });
+        if g.protected.is_none() {
+            g.protected = protected_reason(&p.name, p.path.as_deref())
+                .or_else(|| hosts.contains(&stem(&p.name)).then_some(HOST_REASON))
+                .map(String::from);
+        }
         if let Some(path) = &p.path {
             if !g.executables.iter().any(|e| e.eq_ignore_ascii_case(path)) {
                 g.executables.push(path.clone());
@@ -320,7 +332,7 @@ impl System {
             .filter(|p| {
                 p.pid > 4
                     && !self.protected.contains(&p.pid)
-                    && (self.own_session.is_none() || p.session_id == self.own_session)
+                    && matches!((self.own_session, p.session_id), (Some(own), Some(s)) if own == s)
                     && stem(&p.name) == process
             })
             .collect()
@@ -344,7 +356,7 @@ struct Asked<'a> {
     /// Its processes that are still running, paired with their creation times.
     remaining: Vec<(u32, u64)>,
     /// Why some of them could not be ended, if they could not.
-    errors: Vec<String>,
+    errors: Vec<TerminateError>,
     /// Processes that were left running because they are showing a dialog.
     held_back: Vec<u32>,
 }
@@ -434,11 +446,18 @@ pub fn run(
         .iter()
         .map(|t| {
             let pids = check(&system, t, &keep_norm)?;
-            let asked = pids.iter().map(|&(p, _)| procs.request_close(p)).sum();
+            let mut asked = 0usize;
+            let mut live_pids = Vec::with_capacity(pids.len());
+            for (p, started) in pids {
+                if procs.started_at(p) == Some(started) {
+                    asked += procs.request_close(p);
+                    live_pids.push((p, started));
+                }
+            }
             Ok(Asked {
                 target: t,
                 asked,
-                remaining: pids,
+                remaining: live_pids,
                 errors: Vec::new(),
                 held_back: Vec::new(),
             })
@@ -450,7 +469,9 @@ pub fn run(
     loop {
         if let Ok(running) = procs.pids() {
             for a in steps.iter_mut().flatten() {
-                a.remaining.retain(|(p, _)| running.contains(p));
+                a.remaining.retain(|&(p, started)| {
+                    running.contains(&p) && procs.started_at(p) == Some(started)
+                });
             }
         }
         let waiting = steps.iter().flatten().any(Asked::waits);
@@ -470,6 +491,9 @@ pub fn run(
     for a in steps.iter_mut().flatten() {
         if a.target.mode == CloseMode::Force {
             for &(pid, started) in &a.remaining {
+                if procs.started_at(pid) != Some(started) {
+                    continue;
+                }
                 if procs.has_open_prompt(pid) {
                     a.held_back.push(pid);
                     continue;
@@ -508,8 +532,10 @@ pub fn run(
             let left: Vec<u32> = a
                 .remaining
                 .iter()
+                .filter(|&&(p, started)| {
+                    running.contains(&p) && procs.started_at(p) == Some(started)
+                })
                 .map(|&(p, _)| p)
-                .filter(|p| running.contains(p))
                 .collect();
             if !a.held_back.is_empty() && a.held_back.iter().any(|p| left.contains(p)) {
                 return result(
@@ -542,11 +568,11 @@ pub fn run(
             }
             tracing::warn!(process = %t.process, errors = ?a.errors, "cleanup could not end a program");
             // Windows refuses to let a normal program end an elevated one.
-            let hint = a
-                .errors
-                .first()
-                .filter(|e| e.to_lowercase().contains("denied"))
-                .map_or("", |_| " (it may be running as administrator)");
+            let hint = if a.errors.iter().any(|e| e.permission_denied) {
+                " (it may be running as administrator)"
+            } else {
+                ""
+            };
             result(
                 t,
                 Outcome::Failed,
@@ -554,7 +580,7 @@ pub fn run(
                     "could not end it{}{hint}",
                     a.errors
                         .first()
-                        .map(|e| format!(": {e}"))
+                        .map(|e| format!(": {}", e.message))
                         .unwrap_or_default()
                 ),
             )

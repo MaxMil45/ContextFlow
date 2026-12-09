@@ -118,7 +118,7 @@ impl AppState {
         }
         let text = format!(
             "# Written by the ContextFlow app's Settings. Comments are not kept.\n{}",
-            config.to_toml()
+            config.to_toml()?
         );
         let tmp = path.with_extension(format!("toml.{}.partial", cf_core::ContextId::new()));
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;

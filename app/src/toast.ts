@@ -7,14 +7,25 @@ import { watchTheme } from "./themeCore";
 
 watchTheme();
 
-type ToastMessage = { kind: "saving" | "saved" | "error"; title: string; body: string };
+type ToastMessage = { generation?: number; kind: "saving" | "saved" | "error"; title: string; body: string };
 
 const card = document.getElementById("toast")!;
 const icon = document.getElementById("toast-icon")!;
 const title = document.getElementById("toast-title")!;
 const body = document.getElementById("toast-body")!;
 
-function render(m: ToastMessage) {
+let lastGeneration = 0;
+let receivedEvent = false;
+
+function render(m: ToastMessage, fromEvent: boolean) {
+  const gen = m.generation ?? 0;
+  if (fromEvent) {
+    receivedEvent = true;
+  } else if (receivedEvent && gen === 0) {
+    return;
+  }
+  if (gen > 0 && gen < lastGeneration) return;
+  if (gen > lastGeneration) lastGeneration = gen;
   card.className = `toast-${m.kind}`;
   icon.textContent = m.kind === "saved" ? "✓" : m.kind === "error" ? "!" : "";
   title.textContent = m.title;
@@ -25,5 +36,5 @@ function render(m: ToastMessage) {
 
 // The window is created for a card and closed after it: the card it was opened
 // for may already have been sent before this page loaded, so ask for it.
-void invoke<ToastMessage | null>("current_toast").then((m) => m && render(m));
-void listen<ToastMessage>("toast://show", ({ payload }) => render(payload));
+void invoke<ToastMessage | null>("current_toast").then((m) => m && render(m, false));
+void listen<ToastMessage>("toast://show", ({ payload }) => render(payload, true));

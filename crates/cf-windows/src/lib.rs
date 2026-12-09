@@ -307,6 +307,21 @@ pub fn focus_window(hwnd: isize) -> bool {
     }
 }
 
+/// Whether any process holds the lock called `name` right now. It only looks:
+/// unlike taking and dropping the lock, it can't make someone else's
+/// [`try_lock_instance`] fail at the same moment. Always `false` off Windows.
+pub fn is_instance_locked(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        lock::is_locked(name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 /// Take a machine-wide (per login session) lock called `name`, e.g.
 /// `Local\ContextFlow.Restore`. `Ok(None)` means another process holds it. The
 /// lock is released when the returned guard is dropped or the process exits.
@@ -378,8 +393,21 @@ pub fn packaged_app_id_with(
 fn pick_manifest_application(manifest: &str, relative: &str) -> Option<String> {
     fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         let key = format!("{name}=\"");
-        let i = tag.find(&key)? + key.len();
-        Some(&tag[i..i + tag[i..].find('"')?])
+        let mut search_from = 0;
+        while let Some(rel) = tag[search_from..].find(&key) {
+            let start = search_from + rel;
+            let preceded_by_ws = start > 0
+                && tag[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace);
+            if preceded_by_ws {
+                let val_start = start + key.len();
+                return Some(&tag[val_start..val_start + tag[val_start..].find('"')?]);
+            }
+            search_from = start + 1;
+        }
+        None
     }
     let wanted = relative.replace('/', "\\").to_lowercase();
     let mut candidates: Vec<(bool, String)> = Vec::new();
@@ -418,9 +446,15 @@ pub fn launch_packaged(app_user_model_id: &str) -> std::io::Result<()> {
             "not a valid app package id",
         ));
     }
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
     // explorer.exe resolves the id and activates the app, then exits.
-    Command::new("explorer.exe")
+    // Resolve from SystemRoot so CWD/PATH cannot hijack explorer.exe.
+    let explorer = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe");
+    Command::new(explorer)
         .arg(format!("shell:AppsFolder\\{app_user_model_id}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -2,12 +2,52 @@
 //! answer their requests in order, one thread per connection.
 
 use std::io;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::time::Duration;
 
 #[cfg(windows)]
 use crate::protocol::{decode_request, read_frame, write_message, ErrorCode, Response};
 use crate::protocol::{RequestBody, ResponseBody};
 use crate::Identity;
+
+/// Maximum concurrent client connections the pipe server will spawn threads for.
+#[cfg(windows)]
+const MAX_CONNECTIONS: usize = 32;
+/// How long a connected client may stall while sending a request frame.
+#[cfg(windows)]
+const SERVER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long writing a response frame may block before dropping the connection.
+#[cfg(windows)]
+const SERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(windows)]
+struct ConnSlot(Arc<AtomicUsize>);
+
+#[cfg(windows)]
+impl ConnSlot {
+    fn try_acquire(counter: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut cur = counter.load(Ordering::Relaxed);
+        loop {
+            if cur >= MAX_CONNECTIONS {
+                return None;
+            }
+            match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(Self(counter.clone())),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Answers requests. Runs on the connection's thread; may block (a restore
 /// takes seconds).
@@ -164,6 +204,7 @@ impl Server {
             } = self;
             let handler: Arc<dyn Handler> = Arc::new(handler);
             let own = Arc::new(own);
+            let connections = Arc::new(AtomicUsize::new(0));
             loop {
                 if control.is_done() {
                     break;
@@ -180,10 +221,24 @@ impl Server {
                 if control.is_done() {
                     break;
                 }
+                let Some(slot) = ConnSlot::try_acquire(&connections) else {
+                    tracing::warn!(
+                        limit = MAX_CONNECTIONS,
+                        "agent pipe: dropping connection because concurrency limit was reached"
+                    );
+                    drop(pipe);
+                    continue;
+                };
                 // Connections are not joined: an idle client holding one open
                 // must never keep a stopping agent alive.
                 let (handler, own, control) = (handler.clone(), own.clone(), control.clone());
                 std::thread::spawn(move || {
+                    let _slot = slot;
+                    let pipe = crate::pipe::TimedPipe::new(
+                        pipe,
+                        SERVER_READ_TIMEOUT,
+                        SERVER_WRITE_TIMEOUT,
+                    );
                     if let Err(e) = serve_connection(pipe, &own, own_elevated, &*handler, &control)
                     {
                         tracing::debug!("agent pipe: connection ended: {e}");
@@ -204,7 +259,7 @@ impl Server {
 
 #[cfg(windows)]
 fn serve_connection(
-    mut pipe: std::fs::File,
+    mut pipe: crate::pipe::TimedPipe,
     own: &Identity,
     own_elevated: bool,
     handler: &dyn Handler,
@@ -215,7 +270,7 @@ fn serve_connection(
         // Identify the client once it has written something (impersonation
         // needs that), before acting on anything it sent.
         if !checked {
-            let verdict = crate::pipe::client_identity(&pipe)
+            let verdict = crate::pipe::client_identity(pipe.as_file())
                 .map_err(|e| e.to_string())
                 .and_then(|(peer, peer_elevated)| {
                     crate::check_client(own, own_elevated, &peer, peer_elevated)

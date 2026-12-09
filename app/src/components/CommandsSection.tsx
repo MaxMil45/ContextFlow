@@ -35,14 +35,14 @@ const SIDES = [
   {
     key: "onEnter" as const,
     title: "When I enter this workspace",
-    hint: "Start what you need: a dev server, containers, a VPN. They open in their own window so you can see and stop them.",
+    hint: "Start what you need: a dev server, containers, a VPN. They open in their own window so you can see and stop them. Ones you wait for get a minute in all; after that the rest aren't started.",
     icon: Play,
     waitDefault: false,
   },
   {
     key: "onLeave" as const,
     title: "When I leave this workspace",
-    hint: "Stop what you started. They run hidden and are waited for (up to a minute) before anything else closes.",
+    hint: "Stop what you started. They run hidden and are waited for (up to a minute in all) before anything else closes.",
     icon: Square,
     waitDefault: true,
   },

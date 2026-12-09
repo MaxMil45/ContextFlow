@@ -24,6 +24,7 @@ const noteLabel = document.getElementById("note-label")!;
 let all: Workspace[] = [];
 let shown: Workspace[] = [];
 let index = 0;
+let switching = false;
 
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 function ago(iso: string): string {
@@ -97,9 +98,12 @@ function filter() {
 }
 
 function choose(w: Workspace | undefined) {
-  if (!w || !switchable(w)) return;
+  if (switching || !w || !switchable(w)) return;
+  switching = true;
   // A note for the workspace you're leaving, shown first when you come back.
-  void invoke("quick_switch", { target: w.id, note: note.value.trim() || null });
+  void invoke("quick_switch", { target: w.id, note: note.value.trim() || null }).catch(() => {
+    switching = false;
+  });
 }
 
 async function open() {
@@ -129,7 +133,10 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     index = Math.max(index - 1, 0);
     mark();
-  } else if (e.key === "Enter") choose(shown[index]);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    choose(shown[index]);
+  }
 });
 
 // The picker is a fresh window each time it opens.

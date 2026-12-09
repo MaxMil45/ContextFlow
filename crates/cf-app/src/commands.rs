@@ -6,20 +6,54 @@
 //!
 //! * Commands that don't wait open in their own console window, so a dev
 //!   server can be seen and stopped like any other window.
-//! * Commands that wait run hidden, for up to a minute, and report how they
-//!   ended. One still running after that is left running and reported.
+//! * Commands that wait run hidden and report how they ended. All the commands
+//!   of one phase (a workspace's stop commands, say) share one minute, and the
+//!   switch's Cancel stops the waiting: a command still running then is left
+//!   running and reported, and the ones after it are not started. A switch
+//!   waits for its stop commands, so without this a few slow ones would hold
+//!   the new desk back for minutes.
 //!
 //! Nothing is ever elevated: a program that needs administrator rights fails
 //! to start and says so.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cf_core::{CommandSpec, WorkspaceEnv};
 
-/// Longest a waiting command is waited for.
-const WAIT_LIMIT: Duration = Duration::from_secs(60);
+/// Longest all the waiting commands of one phase are waited for together.
+pub const PHASE_LIMIT: Duration = Duration::from_secs(60);
+
+/// How long the commands of one phase may still take, and whether the switch
+/// they belong to was cancelled.
+#[derive(Debug, Clone)]
+pub struct Limit {
+    deadline: Instant,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Limit {
+    /// `total` from now, stopped early by `cancel`.
+    pub fn new(total: Duration, cancel: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            deadline: Instant::now() + total,
+            cancel,
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+
+    fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandResult {
@@ -75,13 +109,29 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
         .find_map(|dir| with_exts(&dir.join(program)))
 }
 
-/// Run one command, optionally injecting workspace environment variables on
-/// the child process only.
-pub fn run(
+/// One command on its own, waited for up to [`PHASE_LIMIT`] (for tests: a
+/// switch runs its commands together with [`run_all`]).
+#[cfg(test)]
+fn run(
     spec: &CommandSpec,
     env: &WorkspaceEnv,
     workspace: &str,
     phase: &'static str,
+) -> CommandResult {
+    run_limited(spec, env, workspace, phase, &Limit::new(PHASE_LIMIT, None))
+}
+
+/// Run one command, optionally injecting workspace environment variables on
+/// the child process only. A waiting command is waited for no longer than
+/// `limit` allows; once `limit` has run out (or the switch was cancelled) the
+/// command isn't started, even one that wouldn't be waited for, because it
+/// may need the ones before it to have finished.
+pub fn run_limited(
+    spec: &CommandSpec,
+    env: &WorkspaceEnv,
+    workspace: &str,
+    phase: &'static str,
+    limit: &Limit,
 ) -> CommandResult {
     let result = |ok: bool, message: String| CommandResult {
         phase,
@@ -90,6 +140,15 @@ pub fn run(
         ok,
         message,
     };
+    if limit.cancelled() {
+        return result(false, "not run: the switch was cancelled".into());
+    }
+    if limit.expired() {
+        return result(
+            false,
+            "not run: the commands before it used up the minute they share".into(),
+        );
+    }
     let Some(program) = resolve_program(&spec.program) else {
         return result(
             false,
@@ -97,7 +156,7 @@ pub fn run(
         );
     };
     let mut cmd = Command::new(&program);
-    cmd.args(&spec.args).stdin(Stdio::null());
+    cmd.args(&spec.args);
     if !env.is_empty() {
         cmd.envs(env.vars.iter().map(|v| (v.name.as_str(), v.value.as_str())));
     }
@@ -118,8 +177,13 @@ pub fn run(
             CREATE_NEW_CONSOLE
         });
     }
+    // Only redirect stdio when waiting in a hidden process; leaving all three
+    // handles unconfigured for `!spec.wait` lets `CREATE_NEW_CONSOLE` attach
+    // fresh console handles instead of inheriting redirected parent pipes or NUL stdin.
     if spec.wait {
-        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -158,8 +222,20 @@ pub fn run(
                     ),
                 )
             }
-            Ok(None) if began.elapsed() >= WAIT_LIMIT => {
-                return result(false, "still running after a minute; left running".into())
+            Ok(None) if limit.cancelled() => {
+                return result(
+                    false,
+                    "still running when the switch was cancelled; left running".into(),
+                )
+            }
+            Ok(None) if limit.expired() => {
+                return result(
+                    false,
+                    format!(
+                        "still running after {:.0} s; left running so the switch could go on",
+                        began.elapsed().as_secs_f32()
+                    ),
+                )
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => return result(false, format!("couldn't wait for it: {e}")),
@@ -168,11 +244,14 @@ pub fn run(
 }
 
 /// Run a list of commands in order, logging each (never logging env values).
+/// They share `limit`: once it runs out (or the switch is cancelled) the rest
+/// are reported as not run.
 pub fn run_all(
     specs: &[CommandSpec],
     env: &WorkspaceEnv,
     workspace: &str,
     phase: &'static str,
+    limit: &Limit,
     log: &mut dyn FnMut(&str),
 ) -> Vec<CommandResult> {
     specs
@@ -182,7 +261,7 @@ pub fn run_all(
                 "running {phase} command for “{workspace}”: {}",
                 display(s)
             ));
-            run(s, env, workspace, phase)
+            run_limited(s, env, workspace, phase, limit)
         })
         .collect()
 }
@@ -232,6 +311,52 @@ mod tests {
             "stop",
         );
         assert!(!missing.ok && missing.message.contains("couldn't find"));
+    }
+
+    /// Slow stop commands must not hold a switch back: they share one limit,
+    /// the one running when it ends is left running, and the rest don't start.
+    #[test]
+    fn the_commands_of_a_phase_share_one_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("second-ran.txt");
+        // `ping -n 6` takes about five seconds and needs no shell.
+        let slow = spec("ping", &["-n", "6", "127.0.0.1"], true);
+        let second = spec(
+            "cmd",
+            &["/d", "/c", "type", "nul", ">", marker.to_str().unwrap()],
+            true,
+        );
+        let began = Instant::now();
+        let results = run_all(
+            &[slow, second],
+            &WorkspaceEnv::default(),
+            "W",
+            "stop",
+            &Limit::new(Duration::from_secs(1), None),
+            &mut |_| {},
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "waited {:?}",
+            began.elapsed()
+        );
+        assert!(!results[0].ok && results[0].message.contains("left running"));
+        assert!(!results[1].ok && results[1].message.starts_with("not run"));
+        assert!(!marker.exists(), "the second command must not start");
+    }
+
+    #[test]
+    fn a_cancelled_switch_starts_no_more_commands() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let r = run_all(
+            &[spec("cmd", &["/d", "/c", "exit", "0"], true)],
+            &WorkspaceEnv::default(),
+            "W",
+            "start",
+            &Limit::new(PHASE_LIMIT, Some(cancel)),
+            &mut |_| {},
+        );
+        assert!(!r[0].ok && r[0].message.contains("cancelled"), "{r:?}");
     }
 
     #[test]

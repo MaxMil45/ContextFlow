@@ -75,9 +75,9 @@ pub fn start_checkpoints(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || loop {
         let minutes = app.state::<AppState>().config().app.checkpoint_minutes;
-        // Re-read each round, so a change in Settings takes effect.
+        // Re-read after sleeping too, so disabling checkpoints takes effect immediately.
         std::thread::sleep(Duration::from_secs(60 * u64::from(minutes.max(1))));
-        if minutes == 0 {
+        if app.state::<AppState>().config().app.checkpoint_minutes == 0 {
             continue;
         }
         checkpoint(&app);
@@ -88,10 +88,12 @@ fn checkpoint(app: &AppHandle) {
     let state = app.state::<AppState>();
     // Never capture a desktop that is half way through a restore, whoever
     // started it: the window and switcher here, or the desktop icon or CLI
-    // (served by this app over the pipe, or running on their own).
-    if cf_app::session::restore_running() {
+    // (served by this app over the pipe, or running on their own). The guard
+    // is held until the save is done, and a restore that starts meanwhile
+    // waits for it, so the two never overlap.
+    let Some(_capturing) = cf_app::session::background_capture() else {
         return;
-    }
+    };
     let cfg = state.config();
     let Ok(mut db) = cf_storage::Database::open(&state.paths.db) else {
         return;

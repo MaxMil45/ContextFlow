@@ -119,6 +119,10 @@ pub struct LiveState {
     pub browser: String,
     pub profile_id: String,
     pub updated_at: DateTime<Utc>,
+    /// Instance token of the native host that wrote this file, so an exiting
+    /// older host never deletes a fresher state written by a reconnected host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
     pub windows: Vec<LiveWindow>,
 }
 
@@ -130,6 +134,11 @@ pub struct LiveWindow {
     /// older state files).
     #[serde(default)]
     pub bounds: Option<Bounds>,
+    /// Cleaned title of the window's active tab before filtering out
+    /// non-restorable URLs (e.g. `chrome://newtab`, Settings, PDFs), so
+    /// Win32 window-title matching still finds the window's web tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_title: Option<String>,
     pub tabs: Vec<LiveTab>,
 }
 
@@ -200,37 +209,48 @@ pub fn sanitize(msg: IncomingMessage, now: DateTime<Utc>) -> Result<LiveState, P
     let windows = msg
         .windows
         .into_iter()
-        .map(|w| LiveWindow {
-            focused: w.focused,
-            state: match w.state.as_str() {
-                "maximized" | "minimized" | "fullscreen" => w.state,
-                _ => "normal".into(),
-            },
-            bounds: w.bounds.and_then(clean_bounds),
-            tabs: w
+        .map(|w| {
+            let active_title = w
                 .tabs
-                .into_iter()
+                .iter()
                 .take(MAX_TABS_PER_WINDOW)
-                .filter(|t| is_restorable_url(&t.url))
-                .map(|t| LiveTab {
-                    url: t.url,
-                    title: clean_title(&t.title),
-                    pinned: t.pinned,
-                    active: t.active,
-                    // A pinned tab can't be in a group, so a group is only
-                    // believed for an unpinned one.
-                    group: t
-                        .group
-                        .filter(|_| !t.pinned)
-                        .and_then(|g| TabGroup::checked(&g.title, &g.color)),
-                })
-                .collect(),
+                .find(|t| t.active)
+                .map(|t| clean_title(&t.title))
+                .filter(|t| !t.trim().is_empty());
+            LiveWindow {
+                focused: w.focused,
+                state: match w.state.as_str() {
+                    "maximized" | "minimized" | "fullscreen" => w.state,
+                    _ => "normal".into(),
+                },
+                bounds: w.bounds.and_then(clean_bounds),
+                active_title,
+                tabs: w
+                    .tabs
+                    .into_iter()
+                    .take(MAX_TABS_PER_WINDOW)
+                    .filter(|t| is_restorable_url(&t.url))
+                    .map(|t| LiveTab {
+                        url: t.url,
+                        title: clean_title(&t.title),
+                        pinned: t.pinned,
+                        active: t.active,
+                        // A pinned tab can't be in a group, so a group is only
+                        // believed for an unpinned one.
+                        group: t
+                            .group
+                            .filter(|_| !t.pinned)
+                            .and_then(|g| TabGroup::checked(&g.title, &g.color)),
+                    })
+                    .collect(),
+            }
         })
         .collect();
     Ok(LiveState {
         browser: msg.browser,
         profile_id: msg.profile_id,
         updated_at: now,
+        host_id: None,
         windows,
     })
 }

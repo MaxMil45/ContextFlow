@@ -55,8 +55,20 @@ fn fails(dir: &Path, args: &[&str]) -> String {
     stderr(&o)
 }
 
+/// A snapshot that doesn't depend on what is open on this desktop: no
+/// windows, so empty, which has to be asked for.
 fn capture(dir: &Path, workspace: &str, note: &str) -> String {
-    ok(dir, &["capture", workspace, "--no-windows", "--note", note])
+    ok(
+        dir,
+        &[
+            "capture",
+            workspace,
+            "--no-windows",
+            "--allow-empty",
+            "--note",
+            note,
+        ],
+    )
 }
 
 fn snapshot_lines(dir: &Path, workspace: &str) -> Vec<String> {
@@ -65,6 +77,31 @@ fn snapshot_lines(dir: &Path, workspace: &str) -> Vec<String> {
         .filter(|l| l.starts_with('v'))
         .map(String::from)
         .collect()
+}
+
+/// An empty capture would become the version the next switch restores, so it
+/// is refused unless asked for, and a mistyped --only says what went wrong.
+#[test]
+fn an_empty_capture_is_refused_unless_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["workspace", "create", "A"]);
+    let err = fails(d, &["capture", "A", "--no-windows"]);
+    assert!(
+        err.contains("nothing to save") && err.contains("--allow-empty"),
+        "{err}"
+    );
+    let err = fails(d, &["capture", "A", "--only", "surely-not-open-xyz"]);
+    assert!(err.contains("not open: surely-not-open-xyz"), "{err}");
+    assert!(err.contains("--only"), "{err}");
+    let err = fails(
+        d,
+        &["capture", "A", "--only", "surely-not-open-xyz", "--dry-run"],
+    );
+    assert!(err.contains("nothing to save"), "{err}");
+    assert!(snapshot_lines(d, "A").is_empty(), "nothing was saved");
+    ok(d, &["capture", "A", "--no-windows", "--allow-empty"]);
+    assert_eq!(snapshot_lines(d, "A").len(), 1);
 }
 
 #[test]

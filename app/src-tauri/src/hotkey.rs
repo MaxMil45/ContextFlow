@@ -111,17 +111,20 @@ pub fn register(app: &AppHandle, capture: &str, switcher: &str) -> HotkeyStatus 
 pub fn target_workspace(db: &Database) -> CmdResult<Context> {
     if let Some(active) = db.active_context()? {
         if let Ok(ctx) = db.find_context(&active.to_string()) {
-            if !ctx.is_archived {
+            if !ctx.is_archived && db.is_trusted(ctx.id).unwrap_or(false) {
                 return Ok(ctx);
             }
         }
     }
-    db.list_contexts(false)?.into_iter().next().ok_or_else(|| {
-        CommandError::new(
-            ErrorCode::NotFound,
-            "There is no workspace to save into yet. Create one in ContextFlow first.",
-        )
-    })
+    db.list_contexts(false)?
+        .into_iter()
+        .find(|c| db.is_trusted(c.id).unwrap_or(false))
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::NotFound,
+                "There is no approved workspace to save into yet. Create or approve one in ContextFlow first.",
+            )
+        })
 }
 
 /// What a notification should say about a saved snapshot.

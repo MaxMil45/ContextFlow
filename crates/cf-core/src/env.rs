@@ -20,6 +20,10 @@ pub const MAX_ENV_VARS: usize = 64;
 pub const MAX_ENV_NAME: usize = 128;
 /// Longest variable value (in characters).
 pub const MAX_ENV_VALUE: usize = 8192;
+/// Maximum combined UTF-16 code units across all workspace variables
+/// (`NAME=value\0` per entry), leaving headroom below Windows' 32,767-unit
+/// `CreateProcessW` environment block limit.
+pub const MAX_ENV_TOTAL_UTF16: usize = 24_000;
 
 /// Reserved Windows / editor variables whose wholesale replacement breaks
 /// process resolution, the OS shell, or Electron-based editors.
@@ -66,7 +70,25 @@ impl fmt::Debug for WorkspaceEnv {
 }
 
 fn bad(msg: impl Into<String>) -> CoreError {
-    CoreError::InvalidCleanup(msg.into())
+    CoreError::InvalidEnv(msg.into())
+}
+
+fn entry_utf16_units(name: &str, value: &str) -> usize {
+    // NAME=value\0
+    name.encode_utf16().count() + 1 + value.encode_utf16().count() + 1
+}
+
+fn check_total_size(vars: &[EnvVar]) -> Result<()> {
+    let total: usize = vars
+        .iter()
+        .map(|v| entry_utf16_units(&v.name, &v.value))
+        .sum();
+    if total > MAX_ENV_TOTAL_UTF16 {
+        return Err(bad(format!(
+            "workspace environment variables exceed the combined size limit ({MAX_ENV_TOTAL_UTF16} characters)"
+        )));
+    }
+    Ok(())
 }
 
 /// Validate and normalize one variable name.
@@ -156,6 +178,7 @@ impl WorkspaceEnv {
             }
             self.vars.push(EnvVar { name, value });
         }
+        check_total_size(&self.vars)?;
         Ok(self)
     }
 
@@ -189,6 +212,7 @@ impl WorkspaceEnv {
                 value: var.value,
             });
         }
+        check_total_size(&out)?;
         Ok(Self { vars: out })
     }
 }

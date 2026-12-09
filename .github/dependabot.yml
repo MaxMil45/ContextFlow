@@ -1,4 +1,6 @@
 # Weekly update pull requests, grouped so there is one per ecosystem.
+# Major versions are left out: they change APIs and need a person to port the
+# code (Tauri, the windows crates, Vite), so a bot pull request only fails CI.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -9,6 +11,13 @@ updates:
     groups:
       cargo-minor:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Tauri's Rust crates and npm packages must share a minor version, or the
+      # build stops. Move them together by hand; patch updates still come.
+      - dependency-name: "tauri*"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: npm
     directory: /app
@@ -18,6 +27,11 @@ updates:
     groups:
       npm-minor:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@tauri-apps/*"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

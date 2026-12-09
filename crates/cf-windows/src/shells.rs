@@ -107,6 +107,14 @@ unsafe fn read(process: HANDLE, from: usize, into: *mut u8, len: usize) -> bool 
 
 /// The current folder of process `pid`, or `None` when it can't be read
 /// (elevated, protected, gone, or a 32-bit program).
+#[cfg(not(target_pointer_width = "64"))]
+pub(crate) fn process_cwd(_pid: u32) -> Option<String> {
+    None
+}
+
+/// The current folder of process `pid`, or `None` when it can't be read
+/// (elevated, protected, gone, or a 32-bit program).
+#[cfg(target_pointer_width = "64")]
 pub(crate) fn process_cwd(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed on every path; every read is bounds-checked
     // by length and validated afterwards.
@@ -132,29 +140,26 @@ pub(crate) fn process_cwd(pid: u32) -> Option<String> {
             if status < 0 || info.peb.is_null() {
                 return None;
             }
+            let params_addr = (info.peb as usize).checked_add(PEB_PARAMETERS)?;
             let mut params = 0usize;
             if !read(
                 process,
-                info.peb as usize + PEB_PARAMETERS,
+                params_addr,
                 (&mut params as *mut usize).cast(),
                 size_of::<usize>(),
             ) || params == 0
             {
                 return None;
             }
+            let cwd_addr = params.checked_add(PARAMETERS_CURRENT_DIR)?;
             // UNICODE_STRING: length in bytes (u16), capacity (u16), padding, buffer.
             let mut text = [0u8; 16];
-            if !read(
-                process,
-                params + PARAMETERS_CURRENT_DIR,
-                text.as_mut_ptr(),
-                16,
-            ) {
+            if !read(process, cwd_addr, text.as_mut_ptr(), 16) {
                 return None;
             }
             let length = u16::from_le_bytes([text[0], text[1]]) as usize;
             let buffer = usize::from_le_bytes(text[8..16].try_into().ok()?);
-            if length == 0 || length > 32_768 || length % 2 != 0 || buffer == 0 {
+            if length == 0 || length > 32_768 || !length.is_multiple_of(2) || buffer == 0 {
                 return None;
             }
             let mut wide = vec![0u16; length / 2];
@@ -175,22 +180,18 @@ pub(crate) fn process_cwd(pid: u32) -> Option<String> {
     }
 }
 
-fn started_at(pid: u32) -> u64 {
+fn started_at(pid: u32) -> Option<u64> {
     // SAFETY: handle closed before returning.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return u64::MAX;
+            return None;
         }
         let (mut created, mut a, mut b, mut c): (FILETIME, FILETIME, FILETIME, FILETIME) =
             (zeroed(), zeroed(), zeroed(), zeroed());
         let ok = GetProcessTimes(process, &mut created, &mut a, &mut b, &mut c) != 0;
         CloseHandle(process);
-        if ok {
-            (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
-        } else {
-            u64::MAX
-        }
+        ok.then_some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 }
 
@@ -231,15 +232,19 @@ pub(crate) fn reported_folder(text: &str, written: u64, process_started: u64) ->
 fn decode_report(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         return String::from_utf16_lossy(&units);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
             .collect();
         return String::from_utf16_lossy(&units);
     }
@@ -248,7 +253,8 @@ fn decode_report(bytes: &[u8]) -> String {
 }
 
 /// What shell `pid` reported, from `dir`, if it reported anything believable.
-fn reported_by(dir: &std::path::Path, pid: u32, process_started: u64) -> Option<String> {
+fn reported_by(dir: &std::path::Path, pid: u32, process_started: Option<u64>) -> Option<String> {
+    let process_started = process_started?;
     let path = dir.join(format!("{pid}.txt"));
     let meta = std::fs::metadata(&path).ok()?;
     if meta.len() > 4096 {
@@ -350,7 +356,7 @@ fn shells_of_window(
                 .any(|p| p.pid == *pid && SHELLS.iter().any(|s| p.name.eq_ignore_ascii_case(s)))
         };
         let mut shells: Vec<u32> = owned.into_iter().filter(is_shell).collect();
-        shells.sort_by_key(|&p| started_at(p));
+        shells.sort_by_key(|&p| started_at(p).unwrap_or(u64::MAX));
         // Tag bit 63 distinguishes window handles from fallback process IDs.
         let key = (1u64 << 63) | ((hwnd as u64) & 0x7FFF_FFFF_FFFF_FFFF);
         return Some((key, shells));
@@ -365,12 +371,15 @@ fn shells_of_window(
     let root_started = started_at(pid);
     let mut shells: Vec<u32> = shells_under(table, pid)
         .into_iter()
-        .filter(|&s| {
-            let t = started_at(s);
-            t == 0 || root_started == 0 || t >= root_started
+        .filter(|&s| match (started_at(s), root_started) {
+            (Some(t), Some(root)) => t >= root,
+            // If the root terminal can't be inspected (e.g. elevated), keep live
+            // shells whose start time can be read; drop dead/uninspectable PIDs.
+            (Some(_), None) => true,
+            (None, _) => false,
         })
         .collect();
-    shells.sort_by_key(|&p| started_at(p));
+    shells.sort_by_key(|&p| started_at(p).unwrap_or(u64::MAX));
     Some((u64::from(pid), shells))
 }
 
@@ -567,7 +576,7 @@ mod tests {
         std::fs::write(dir.path().join("42.txt"), "C:\\work\\api").unwrap();
         std::fs::write(dir.path().join("43.txt"), vec![b'x'; 5_000]).unwrap();
         assert_eq!(
-            reported_by(dir.path(), 42, 0).as_deref(),
+            reported_by(dir.path(), 42, Some(0)).as_deref(),
             Some("C:\\work\\api")
         );
         // The file was written just now: a process "started" in the far future is newer.
@@ -575,12 +584,17 @@ mod tests {
             reported_by(
                 dir.path(),
                 42,
-                filetime(std::time::SystemTime::now()) + 10_000_000_000
+                Some(filetime(std::time::SystemTime::now()) + 10_000_000_000)
             ),
             None
         );
-        assert_eq!(reported_by(dir.path(), 43, 0), None, "too large");
-        assert_eq!(reported_by(dir.path(), 44, 0), None, "no file");
+        assert_eq!(
+            reported_by(dir.path(), 42, None),
+            None,
+            "unknown start time"
+        );
+        assert_eq!(reported_by(dir.path(), 43, Some(0)), None, "too large");
+        assert_eq!(reported_by(dir.path(), 44, Some(0)), None, "no file");
     }
 
     #[test]
@@ -626,5 +640,30 @@ mod tests {
     #[test]
     fn a_stale_window_has_no_shells() {
         assert!(window_shell_folders(0x10).is_none());
+    }
+
+    #[test]
+    fn reports_are_read_in_every_encoding_powershell_writes() {
+        let folder = "C:\\Users\\Zoë\\proj";
+        let le: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(folder.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let be: Vec<u8> = [0xFE, 0xFF]
+            .into_iter()
+            .chain(folder.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(decode_report(&le), folder);
+        assert_eq!(decode_report(&be), folder);
+        // A cut-off last byte is dropped, not turned into a character.
+        let mut odd = le.clone();
+        odd.push(0x41);
+        assert_eq!(decode_report(&odd), folder);
+        let bom: Vec<u8> = [0xEF, 0xBB, 0xBF]
+            .into_iter()
+            .chain(folder.bytes())
+            .collect();
+        assert_eq!(decode_report(&bom), folder);
+        assert_eq!(decode_report(folder.as_bytes()), folder);
     }
 }

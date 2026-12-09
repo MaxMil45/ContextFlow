@@ -259,15 +259,18 @@ pub(crate) fn do_capture(
 ) -> CmdResult<CaptureReport> {
     let mut db = open(path)?;
     let ctx = db.find_context(&request.workspace)?;
+    let trusted = db.is_trusted(ctx.id)?;
     let previous = latest(&db, &ctx)?;
-    // Repositories: the ones chosen in the review, else those of the last snapshot.
+    // Repositories: the ones chosen in the review, else those of the last snapshot
+    // (never inspect imported repository paths before the workspace is trusted).
     let repos: Vec<PathBuf> = match &request.repos {
         Some(chosen) => chosen.iter().map(PathBuf::from).collect(),
-        None => previous
+        None if trusted => previous
             .iter()
             .flat_map(|p| p.payload.git.iter())
             .map(|g| PathBuf::from(&g.repository_path))
             .collect(),
+        None => Vec::new(),
     };
     let only: Vec<String> = request.only.clone().unwrap_or_default();
     if request.only.is_some() && only.is_empty() && repos.is_empty() {
@@ -288,6 +291,18 @@ pub(crate) fn do_capture(
         unminimize: request.unminimize.unwrap_or(false),
         ..capture::CaptureOptions::from_config(cfg, &repos, notes)
     });
+    // An empty capture would become the version the next switch restores:
+    // nothing would come back, after the workspace left had been closed.
+    if result.payload.applications.is_empty() && result.payload.git.is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            if only.is_empty() {
+                "Nothing is open to save, so nothing was saved."
+            } else {
+                "None of the programs you picked are open any more, so nothing was saved."
+            },
+        ));
+    }
 
     let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
     let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);

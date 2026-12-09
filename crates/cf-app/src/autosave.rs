@@ -22,6 +22,157 @@ use serde_json::Value;
 
 use crate::capture;
 
+/// Where [`remember_entry`] keeps the windows that were open when a workspace
+/// was entered but are not its own:
+/// `{"workspace": "<id>", "windows": [[<handle>, <process id>, "<app id>"], ...]}`.
+const ENTERED_WITH: &str = "autosave.entered_with";
+
+/// A window: its handle, its process id and the application it belongs to.
+/// All three must match, so a handle Windows hands out again (after the window
+/// closed, or after a restart) is never taken for the old window.
+pub type OpenWindow = (isize, u32, String);
+
+/// The windows open before a switch entered a workspace that are not that
+/// workspace's own: what was left open by whatever came before (often the
+/// workspace just left, whose programs a switch doesn't close). Its automatic
+/// saves leave them out ([`leave_out_foreign`]); otherwise each workspace
+/// would slowly take in the programs and tabs of all the others.
+///
+/// * `before`: the windows open just before the restore began;
+/// * `placed`: the windows the restore put in place
+///   ([`cf_engine::RestoreRun::placed_windows`]). One it found already open
+///   and took over is the workspace's own;
+/// * `open_now`: the windows open now, to know which programs `placed` are of
+///   and which of `before` are still there.
+///
+/// A window of a program the workspace has (`restored`) is only left out when
+/// the restore did put a window of that program in place: if it couldn't (the
+/// program runs as administrator, say), the windows already open may be the
+/// very ones the workspace wants, so they are kept.
+pub fn foreign_windows(
+    restored: &SnapshotPayload,
+    before: &[OpenWindow],
+    placed: &[isize],
+    open_now: &[OpenWindow],
+) -> Vec<OpenWindow> {
+    let placed: HashSet<isize> = placed.iter().copied().collect();
+    let own: HashSet<&str> = restored
+        .applications
+        .iter()
+        .map(|a| a.application_id.as_str())
+        .collect();
+    let in_place: HashSet<&str> = open_now
+        .iter()
+        .filter(|w| placed.contains(&w.0))
+        .map(|w| w.2.as_str())
+        .collect();
+    let still_open: HashSet<&OpenWindow> = open_now.iter().collect();
+    let mut foreign: Vec<OpenWindow> = before
+        .iter()
+        .filter(|w| still_open.contains(w) && !placed.contains(&w.0))
+        .filter(|w| !own.contains(w.2.as_str()) || in_place.contains(w.2.as_str()))
+        .cloned()
+        .collect();
+    foreign.sort();
+    foreign.dedup();
+    foreign
+}
+
+/// Record the [`foreign_windows`] of the workspace a switch has just entered.
+/// Windows opened after entering are saved as usual, even of a program that
+/// was already open, and so is everything in a save you ask for yourself
+/// ("Save what's open now", quick capture).
+pub fn remember_entry(db: &Database, workspace: ContextId, foreign: &[OpenWindow]) {
+    let value = serde_json::json!({ "workspace": workspace.to_string(), "windows": foreign });
+    if let Err(e) = db.set_state_value(ENTERED_WITH, Some(&value.to_string())) {
+        tracing::warn!("could not record the windows open on entering a workspace: {e}");
+    }
+}
+
+/// The windows [`remember_entry`] recorded for `workspace` (none if the last
+/// workspace entered was another one, or the record can't be read).
+fn open_on_entry(db: &Database, workspace: ContextId) -> HashSet<OpenWindow> {
+    let Some(value) = db
+        .state_value(ENTERED_WITH)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    else {
+        return HashSet::new();
+    };
+    if value["workspace"].as_str() != Some(workspace.to_string().as_str()) {
+        return HashSet::new();
+    }
+    serde_json::from_value(value["windows"].clone()).unwrap_or_default()
+}
+
+/// Take the `foreign` windows (see [`foreign_windows`]) out of an automatic
+/// save: the windows themselves, a program left with none of its windows, and
+/// in a program that stays, what those windows had open (a browser window's
+/// tabs, an editor window's folder). `ids` are the captured windows' handles
+/// and process ids, in the order of `captured.windows`
+/// ([`capture::CaptureResult::window_ids`]). (With window capture switched
+/// off, capture finds no programs at all, so there is nothing to take out.)
+pub fn leave_out_foreign(
+    captured: &mut SnapshotPayload,
+    ids: &[(isize, u32)],
+    foreign: HashSet<OpenWindow>,
+) {
+    // Without the ids of every window, they can't be told apart: keep all.
+    if foreign.is_empty() || ids.len() != captured.windows.len() {
+        return;
+    }
+    // (application, title) of each window taken out.
+    let mut dropped: Vec<(String, String)> = Vec::new();
+    let mut i = 0;
+    captured.windows.retain(|w| {
+        let (hwnd, pid) = ids[i];
+        i += 1;
+        if foreign.contains(&(hwnd, pid, w.application_id.clone())) {
+            dropped.push((w.application_id.clone(), w.title.clone()));
+            false
+        } else {
+            true
+        }
+    });
+    if dropped.is_empty() {
+        return;
+    }
+    let left: HashSet<(String, String)> = captured
+        .windows
+        .iter()
+        .map(|w| (w.application_id.clone(), w.title.clone()))
+        .collect();
+    let left_apps: HashSet<&str> = left.iter().map(|(a, _)| a.as_str()).collect();
+    let dropped_apps: HashSet<&str> = dropped.iter().map(|(a, _)| a.as_str()).collect();
+    captured.applications.retain(|a| {
+        let id = a.application_id.as_str();
+        !dropped_apps.contains(id) || left_apps.contains(id)
+    });
+    // What the dropped windows had open, matched by title, as capture matched
+    // it. A title a kept window also has can't be told apart, so it stays.
+    for app in &mut captured.applications {
+        let Some(saved) = app
+            .adapter_state
+            .get_mut("windows")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for (_, title) in dropped
+            .iter()
+            .filter(|(a, t)| *a == app.application_id && !left.contains(&(a.clone(), t.clone())))
+        {
+            if let Some(at) = saved
+                .iter()
+                .position(|w| w["window_title"].as_str() == Some(title.as_str()))
+            {
+                saved.remove(at);
+            }
+        }
+    }
+}
+
 /// What happened to the workspace being left.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AutoSave {
@@ -216,7 +367,12 @@ pub fn save_active(
     let notes: Vec<String> = new_note.or(previous_note).into_iter().collect();
 
     log(&format!("Saving “{}”", prev.name));
-    let result = capture::capture(capture::CaptureOptions::from_config(cfg, &repos, notes));
+    let mut result = capture::capture(capture::CaptureOptions::from_config(cfg, &repos, notes));
+    leave_out_foreign(
+        &mut result.payload,
+        &result.window_ids,
+        open_on_entry(db, prev.id),
+    );
 
     let decision = match decide(previous.as_ref().map(|s| &s.payload), &result.payload) {
         Decision::Unchanged if note_changed => Decision::Save,
@@ -407,5 +563,167 @@ mod tests {
             save_active(&mut db, &Config::default(), Some(a.id), None, &mut |_| {}),
             AutoSave::default()
         );
+    }
+
+    fn w(hwnd: isize, app: &str) -> OpenWindow {
+        (hwnd, 100 + hwnd as u32, app.to_string())
+    }
+
+    fn ids(handles: &[isize]) -> Vec<(isize, u32)> {
+        handles.iter().map(|h| (*h, 100 + *h as u32)).collect()
+    }
+
+    fn set(windows: &[OpenWindow]) -> HashSet<OpenWindow> {
+        windows.iter().cloned().collect()
+    }
+
+    fn browser(windows: &[&str]) -> ApplicationState {
+        let mut chrome = app("chrome");
+        chrome.adapter_state = serde_json::json!({
+            "schema_version": 1,
+            "browser": "chrome",
+            "windows": windows
+                .iter()
+                .map(|t| serde_json::json!({ "window_title": t, "tabs": [] }))
+                .collect::<Vec<_>>(),
+        });
+        chrome
+    }
+
+    fn saved_titles(a: &ApplicationState) -> Vec<&str> {
+        a.adapter_state["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["window_title"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn what_the_last_workspace_left_open_is_foreign() {
+        // Entering B (code). A's chrome and notes were open before.
+        let b = payload(&["code"], vec![window("code", 0, "B")]);
+        let before = [w(1, "chrome"), w(2, "notes")];
+        let now = [w(1, "chrome"), w(2, "notes"), w(3, "code")];
+        assert_eq!(
+            foreign_windows(&b, &before, &[3], &now),
+            vec![w(1, "chrome"), w(2, "notes")]
+        );
+    }
+
+    #[test]
+    fn a_window_the_restore_took_over_is_its_own() {
+        // B has chrome too. Window 1 was open and the restore placed it; window
+        // 2 (A's other chrome window) it left alone.
+        let b = payload(&["chrome"], vec![window("chrome", 0, "B's tabs")]);
+        let before = [w(1, "chrome"), w(2, "chrome")];
+        assert_eq!(
+            foreign_windows(&b, &before, &[1], &before),
+            vec![w(2, "chrome")]
+        );
+    }
+
+    #[test]
+    fn windows_of_a_program_the_restore_could_not_place_are_kept() {
+        // B has an admin tool the restore couldn't move: its open windows may
+        // be the very ones B wants.
+        let b = payload(&["admin"], vec![window("admin", 0, "B")]);
+        let before = [w(1, "admin")];
+        assert!(foreign_windows(&b, &before, &[], &before).is_empty());
+    }
+
+    #[test]
+    fn windows_closed_during_the_switch_are_not_recorded() {
+        let b = payload(&["code"], vec![]);
+        let before = [w(1, "chrome"), w(2, "notes")];
+        let now = [w(2, "notes")];
+        assert_eq!(foreign_windows(&b, &before, &[], &now), vec![w(2, "notes")]);
+    }
+
+    #[test]
+    fn programs_left_open_by_the_last_workspace_are_not_taken_in() {
+        let mut captured = payload(
+            &["code", "chrome"],
+            vec![window("code", 0, "B"), window("chrome", 10, "A's tabs")],
+        );
+        leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(2, "chrome")]));
+        assert_eq!(captured.applications, vec![app("code")]);
+        assert_eq!(captured.windows, vec![window("code", 0, "B")]);
+    }
+
+    #[test]
+    fn a_window_opened_after_entering_is_kept_with_its_tabs_and_the_old_ones_go() {
+        let mut captured = SnapshotPayload {
+            applications: vec![app("code"), browser(&["A's tabs", "B's tabs"])],
+            windows: vec![
+                window("code", 0, "B"),
+                window("chrome", 10, "A's tabs"),
+                window("chrome", 20, "B's tabs"),
+            ],
+            ..Default::default()
+        };
+        leave_out_foreign(&mut captured, &ids(&[1, 2, 3]), set(&[w(2, "chrome")]));
+        assert_eq!(
+            captured.windows,
+            vec![window("code", 0, "B"), window("chrome", 20, "B's tabs")]
+        );
+        assert_eq!(saved_titles(&captured.applications[1]), vec!["B's tabs"]);
+    }
+
+    #[test]
+    fn a_title_a_kept_window_shares_keeps_its_tabs() {
+        let hidden = crate::capture::HIDDEN_TITLE;
+        let mut captured = SnapshotPayload {
+            applications: vec![browser(&[hidden, hidden])],
+            windows: vec![window("chrome", 0, hidden), window("chrome", 10, hidden)],
+            ..Default::default()
+        };
+        leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(1, "chrome")]));
+        assert_eq!(captured.windows, vec![window("chrome", 10, hidden)]);
+        assert_eq!(saved_titles(&captured.applications[0]).len(), 2);
+    }
+
+    #[test]
+    fn a_reused_handle_is_not_taken_for_the_old_window() {
+        let mut captured = payload(&["chrome"], vec![window("chrome", 0, "tabs")]);
+        let before = captured.clone();
+        // Same handle and program, another process: a new window.
+        leave_out_foreign(&mut captured, &[(1, 999)], set(&[w(1, "chrome")]));
+        assert_eq!(captured, before);
+        // Same handle and process, another program.
+        leave_out_foreign(&mut captured, &ids(&[1]), set(&[w(1, "code")]));
+        assert_eq!(captured, before);
+    }
+
+    #[test]
+    fn without_an_id_for_every_window_nothing_is_left_out() {
+        let mut captured = payload(&["chrome"], vec![window("chrome", 0, "tabs")]);
+        let before = captured.clone();
+        leave_out_foreign(&mut captured, &[], set(&[w(1, "chrome")]));
+        assert_eq!(captured, before);
+    }
+
+    #[test]
+    fn the_windows_open_on_entry_are_remembered_for_that_workspace_only() {
+        let db = Database::open_in_memory().unwrap();
+        let a = db.create_context("A", None).unwrap();
+        let b = db.create_context("B", None).unwrap();
+        remember_entry(&db, b.id, &[w(2, "chrome")]);
+        assert_eq!(open_on_entry(&db, b.id), set(&[w(2, "chrome")]));
+        assert!(open_on_entry(&db, a.id).is_empty());
+        // Entering another workspace replaces the record.
+        remember_entry(&db, a.id, &[w(3, "code")]);
+        assert!(open_on_entry(&db, b.id).is_empty());
+        assert_eq!(open_on_entry(&db, a.id), set(&[w(3, "code")]));
+        // A record in an older shape is ignored, not misread.
+        db.set_state_value(
+            ENTERED_WITH,
+            Some(
+                &serde_json::json!({ "workspace": a.id.to_string(), "windows": [[3, "code"]] })
+                    .to_string(),
+            ),
+        )
+        .unwrap();
+        assert!(open_on_entry(&db, a.id).is_empty());
     }
 }

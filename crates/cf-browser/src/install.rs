@@ -87,8 +87,16 @@ pub fn host_manifest_json(host_exe: &Path) -> String {
     .expect("manifest serialises")
 }
 
+fn reg_exe() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32")
+        .join("reg.exe")
+}
+
 fn reg(args: &[&str]) -> Result<std::process::Output, InstallError> {
-    let mut cmd = Command::new("reg");
+    let mut cmd = Command::new(reg_exe());
     cmd.args(args).stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -96,6 +104,27 @@ fn reg(args: &[&str]) -> Result<std::process::Output, InstallError> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     Ok(cmd.output()?)
+}
+
+/// Resolve `host_exe` to an absolute path without the Windows `\\?\` verbatim
+/// prefix (Chrome resolves relative manifest paths against the manifest's
+/// folder rather than CWD, and does not accept `\\?\` paths).
+fn absolute_host_exe(host_exe: &Path) -> Result<PathBuf, InstallError> {
+    let abs = std::fs::canonicalize(host_exe).or_else(|_| {
+        if host_exe.is_absolute() {
+            Ok(host_exe.to_path_buf())
+        } else {
+            std::env::current_dir().map(|cwd| cwd.join(host_exe))
+        }
+    })?;
+    let s = abs.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+        Ok(PathBuf::from(format!(r"\\{stripped}")))
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        Ok(PathBuf::from(stripped))
+    } else {
+        Ok(abs)
+    }
 }
 
 #[derive(Debug)]
@@ -114,10 +143,11 @@ pub fn install(host_exe: &Path) -> Result<InstallReport, InstallError> {
             format!("{} was not found", host_exe.display()),
         )));
     }
+    let host_exe = absolute_host_exe(host_exe)?;
     let extension_dir = write_extension()?;
     let manifest = manifest_path()?;
     std::fs::create_dir_all(manifest.parent().expect("has parent"))?;
-    std::fs::write(&manifest, host_manifest_json(host_exe))?;
+    std::fs::write(&manifest, host_manifest_json(&host_exe))?;
 
     let mut registered = Vec::new();
     for (name, base) in REGISTRY_KEYS {
@@ -151,8 +181,22 @@ pub fn install(host_exe: &Path) -> Result<InstallReport, InstallError> {
 pub fn uninstall() -> Result<(), InstallError> {
     for (_, base) in REGISTRY_KEYS {
         let key = format!(r"{base}\{HOST_NAME}");
-        // Not present is fine.
-        let _ = reg(&["delete", &key, "/f"])?;
+        let out = reg(&["delete", &key, "/f"])?;
+        if !out.status.success() {
+            // Only ignore "not found": if the key still exists, deletion truly failed
+            // (e.g. ERROR_ACCESS_DENIED).
+            let still_exists = reg(&["query", &key, "/ve"])
+                .map(|q| q.status.success())
+                .unwrap_or(false);
+            if still_exists {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(InstallError::Registry(if err.is_empty() {
+                    format!("could not delete {key}")
+                } else {
+                    err
+                }));
+            }
+        }
     }
     if let Ok(m) = manifest_path() {
         let _ = std::fs::remove_file(m);

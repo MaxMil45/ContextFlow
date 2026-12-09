@@ -423,6 +423,28 @@ fn fewer_windows_than_saved_is_partial() {
     assert!(s.message.contains("1 of 2"), "{}", s.message);
 }
 
+/// The run names every window it put in place, found open or opened, and no
+/// other: an extra window of the same program (left open by another
+/// workspace) or one that couldn't be moved is not among them.
+#[test]
+fn the_windows_put_in_place_are_reported() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![
+            open_window(1, "code", "main.rs"),
+            open_window(2, "chrome", "Docs"),
+            open_window(9, "chrome", "Another workspace's tabs"),
+        ]),
+        denied: [1].into(),
+        on_launch: vec![("notes".into(), vec![open_window(3, "notes", "Todo")])],
+        ..Default::default()
+    };
+    let result = run(&d, &payload(), &fast());
+    let mut placed = result.placed_windows.clone();
+    placed.sort();
+    assert_eq!(placed, vec![2, 3]);
+}
+
 #[test]
 fn elevated_windows_require_user_intervention() {
     let p = SnapshotPayload {
@@ -731,8 +753,8 @@ fn cancel_before_start_launches_nothing() {
         "{result:#?}"
     );
     assert!(d.launched.borrow().is_empty() && d.events.borrow().is_empty());
-    // Nothing failed, so the run is not reported as a failure.
-    assert_eq!(result.overall, RestoreStatus::Success);
+    // A cancelled restore that restored nothing must not report Success.
+    assert_eq!(result.overall, RestoreStatus::Failed);
 }
 
 #[test]

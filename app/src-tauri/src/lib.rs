@@ -150,12 +150,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while starting ContextFlow")
         .run(|app, event| {
-            // "Close to tray": closing the window really closes it (freeing its
-            // web view), and ContextFlow carries on in the tray. Quit in the tray
-            // menu still exits, because that asks with an exit code.
+            // Keep the tray app alive whenever an overlay (toast/switcher) or a
+            // close-to-tray main window closes (code == None). When close_to_tray
+            // is off, closing the main window calls app.exit(0) (code == Some(0))
+            // directly in ui.rs, and Quit in the tray menu does the same.
             match event {
                 tauri::RunEvent::ExitRequested { api, code, .. } => {
-                    if code.is_none() && app.state::<state::AppState>().config().app.close_to_tray {
+                    if code.is_none() {
                         api.prevent_exit();
                     } else {
                         recovery::on_quit(app);
@@ -169,4 +170,19 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod installer_hook_tests {
+    /// NSIS cuts strings off at 1024 characters (NSIS_MAX_STRLEN) when the
+    /// installer runs, without an error, so a long PowerShell command in the
+    /// hooks would quietly stop working. Measured as NSIS sees it: `$$` is `$`.
+    #[test]
+    fn every_installer_hook_line_fits_in_an_nsis_string() {
+        let hooks = include_str!("../windows/hooks.nsh");
+        for (i, line) in hooks.lines().enumerate() {
+            let len = line.replace("$$", "$").chars().count();
+            assert!(len < 1000, "hooks.nsh line {} is {len} characters", i + 1);
+        }
+    }
 }

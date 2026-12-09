@@ -124,60 +124,85 @@ pub async fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> CmdResult<Settings> {
-    let next = apply_settings(&state.config(), &settings);
-    next.validate().map_err(conflict)?;
+    let _ = state;
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let next = apply_settings(&state.config(), &settings);
+        next.validate().map_err(conflict)?;
 
-    // Take the new shortcut first: if another program owns it, nothing is saved.
-    let old = state.config().app;
-    let hotkey_changed = next.app.capture_hotkey != old.capture_hotkey
-        || next.app.switcher_hotkey != old.switcher_hotkey;
-    if hotkey_changed {
-        let status =
-            crate::hotkey::register(&app, &next.app.capture_hotkey, &next.app.switcher_hotkey);
-        // Only a shortcut you just changed can stop the save; one that was already
-        // unavailable stays reported in Settings.
-        let changed_problem = [
-            (
-                next.app.capture_hotkey != old.capture_hotkey,
-                status.capture,
-            ),
-            (
-                next.app.switcher_hotkey != old.switcher_hotkey,
-                status.switcher,
-            ),
-        ]
-        .into_iter()
-        .find_map(|(changed, problem)| problem.filter(|_| changed));
-        if let Some(problem) = changed_problem {
-            // Put the old shortcuts back, so a failed change doesn't leave none.
-            let _ = crate::hotkey::register(&app, &old.capture_hotkey, &old.switcher_hotkey);
-            return Err(conflict(problem));
-        }
-    }
-    state.save_config(next.clone()).map_err(|e| {
+        // Take the new shortcut first: if another program owns it, nothing is saved.
+        let old = state.config().app;
+        let hotkey_changed = next.app.capture_hotkey != old.capture_hotkey
+            || next.app.switcher_hotkey != old.switcher_hotkey;
         if hotkey_changed {
-            let _ = crate::hotkey::register(&app, &old.capture_hotkey, &old.switcher_hotkey);
+            let status =
+                crate::hotkey::register(&app, &next.app.capture_hotkey, &next.app.switcher_hotkey);
+            // Only a shortcut you just changed can stop the save; one that was already
+            // unavailable stays reported in Settings.
+            let changed_problem = [
+                (
+                    next.app.capture_hotkey != old.capture_hotkey,
+                    status.capture,
+                ),
+                (
+                    next.app.switcher_hotkey != old.switcher_hotkey,
+                    status.switcher,
+                ),
+            ]
+            .into_iter()
+            .find_map(|(changed, problem)| problem.filter(|_| changed));
+            if let Some(problem) = changed_problem {
+                // Put the old shortcuts back, so a failed change doesn't leave none.
+                let _ = crate::hotkey::register(&app, &old.capture_hotkey, &old.switcher_hotkey);
+                return Err(conflict(problem));
+            }
         }
-        CommandError::from(e)
-    })?;
 
-    let manager = app.autolaunch();
-    let enabled = manager.is_enabled().unwrap_or(false);
-    if settings.app.start_with_windows != enabled {
-        let res = if settings.app.start_with_windows {
-            manager.enable()
-        } else {
-            manager.disable()
-        };
-        res.map_err(|e| conflict(format!("could not change start with Windows: {e}")))?;
-    }
-    tracing::info!("settings saved");
-    Ok(settings_from(
-        &next,
-        manager
-            .is_enabled()
-            .unwrap_or(settings.app.start_with_windows),
-    ))
+        // Apply autostart BEFORE writing config.toml so a registry failure
+        // leaves neither config.toml nor hotkeys half-updated.
+        let manager = app.autolaunch();
+        let prev_autostart = manager.is_enabled().unwrap_or(false);
+        let autostart_changed = settings.app.start_with_windows != prev_autostart;
+        if autostart_changed {
+            let res = if settings.app.start_with_windows {
+                manager.enable()
+            } else {
+                manager.disable()
+            };
+            if let Err(e) = res {
+                if hotkey_changed {
+                    let _ =
+                        crate::hotkey::register(&app, &old.capture_hotkey, &old.switcher_hotkey);
+                }
+                return Err(conflict(format!(
+                    "could not change start with Windows: {e}"
+                )));
+            }
+        }
+
+        state.save_config(next.clone()).map_err(|e| {
+            if hotkey_changed {
+                let _ = crate::hotkey::register(&app, &old.capture_hotkey, &old.switcher_hotkey);
+            }
+            if autostart_changed {
+                let _ = if prev_autostart {
+                    manager.enable()
+                } else {
+                    manager.disable()
+                };
+            }
+            CommandError::from(e)
+        })?;
+
+        tracing::info!("settings saved");
+        Ok(settings_from(
+            &next,
+            manager
+                .is_enabled()
+                .unwrap_or(settings.app.start_with_windows),
+        ))
+    })
+    .await
 }
 
 // ------------------------------------------------------------ browser setup
@@ -268,11 +293,19 @@ pub async fn open_folder(state: State<'_, AppState>, which: String) -> CmdResult
         "backups" => state.paths.backups.clone(),
         other => return Err(conflict(format!("unknown folder '{other}'"))),
     };
-    std::fs::create_dir_all(&dir).map_err(conflict)?;
-    let mut cmd = std::process::Command::new("explorer.exe");
-    cmd.arg(&dir);
-    cmd.spawn().map_err(conflict)?;
-    Ok(())
+    blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(conflict)?;
+        let explorer = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("explorer.exe");
+        std::process::Command::new(explorer)
+            .arg(&dir)
+            .spawn()
+            .map_err(conflict)?;
+        Ok(())
+    })
+    .await
 }
 
 // ------------------------------------------------------------ data actions
@@ -525,7 +558,7 @@ mod tests {
         base.storage.database_path = Some("D:\\data\\cf.db".into());
         let cfg = apply_settings(&base, &s);
         cfg.validate().unwrap();
-        std::fs::write(&path, cfg.to_toml()).unwrap();
+        std::fs::write(&path, cfg.to_toml().unwrap()).unwrap();
 
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded, cfg);

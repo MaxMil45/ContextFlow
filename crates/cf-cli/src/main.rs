@@ -79,6 +79,11 @@ pub(crate) enum Command {
         /// Show what would be captured without saving it.
         #[arg(long)]
         dry_run: bool,
+        /// Save even when nothing is open (a workspace that starts empty).
+        /// Without it an empty capture is refused, so a mistyped --only can't
+        /// become the version the next switch restores.
+        #[arg(long)]
+        allow_empty: bool,
     },
 
     /// Reopen a workspace's applications and put their windows back.
@@ -469,7 +474,15 @@ fn main() -> Result<()> {
     let mut db = Database::open(&paths.db)
         .with_context(|| format!("opening database {}", paths.db.display()))?;
 
-    let result = run(cli.command, &mut db, &cfg, &paths, &cli.db, pipe.as_deref());
+    let result = run(
+        cli.command,
+        &mut db,
+        &cfg,
+        &paths,
+        &cli.db,
+        &cli.config,
+        pipe.as_deref(),
+    );
     if let Err(e) = &result {
         tracing::error!(target: logging::EXIT_TARGET, "{e:#}");
     }
@@ -482,6 +495,7 @@ fn run(
     cfg: &Config,
     paths: &Paths,
     db_flag: &Option<PathBuf>,
+    config_flag: &Option<PathBuf>,
     pipe: Option<&str>,
 ) -> Result<()> {
     match command {
@@ -494,8 +508,18 @@ fn run(
             no_windows,
             unminimize,
             dry_run,
+            allow_empty,
         } => commands::capture_cmd::capture_cmd(
-            db, cfg, &workspace, only, repos, note, no_windows, unminimize, dry_run,
+            db,
+            cfg,
+            &workspace,
+            only,
+            repos,
+            note,
+            no_windows,
+            unminimize,
+            dry_run,
+            allow_empty,
         ),
         Command::Cleanup(cmd) => {
             commands::cleanup::cleanup_cmd(db, cmd, &cfg.capture.normalized_always_on())
@@ -537,6 +561,7 @@ fn run(
             db,
             paths,
             db_flag,
+            config_flag,
             &workspace,
             commands::restore::ShortcutOpts {
                 name,

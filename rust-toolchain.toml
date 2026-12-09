@@ -1,0 +1,9 @@
+# The Rust that CI, releases and local builds use. Pinned so a new Rust
+# release (with new Clippy lints) can't turn CI red without a code change.
+# Upgrade it on purpose: change the version, run scripts\check.ps1, fix what
+# Clippy reports. The oldest Rust the code supports is `rust-version` in
+# Cargo.toml, checked by the "Minimum Rust version" CI job.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

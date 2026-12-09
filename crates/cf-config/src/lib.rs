@@ -152,7 +152,8 @@ impl CaptureConfig {
         let title = title.to_lowercase();
         self.excluded_title_patterns
             .iter()
-            .any(|p| title.contains(&p.to_lowercase()))
+            .filter(|p| !p.trim().is_empty())
+            .any(|p| title.contains(&p.trim().to_lowercase()))
     }
 }
 
@@ -272,6 +273,7 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         let cfg: Config = toml::from_str(text).map_err(|e| ConfigError::Parse {
             path: PathBuf::from("config.toml"),
             message: e.to_string().trim().to_string(),
@@ -349,16 +351,25 @@ impl Config {
             .capture
             .excluded_processes
             .iter()
-            .chain(&self.capture.excluded_title_patterns)
+            .chain(&self.capture.always_on)
+            .any(|s| normalize_process(s).is_empty())
+        {
+            return invalid("capture process entries must not be empty".into());
+        }
+        if self
+            .capture
+            .excluded_title_patterns
+            .iter()
+            .chain(&self.capture.hidden_title_patterns)
             .any(|s| s.trim().is_empty())
         {
-            return invalid("capture exclusion entries must not be empty".into());
+            return invalid("capture title pattern entries must not be empty".into());
         }
         Ok(())
     }
 
-    pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).expect("config always serialises")
+    pub fn to_toml(&self) -> Result<String, ConfigError> {
+        toml::to_string_pretty(self).map_err(|e| ConfigError::Invalid(e.to_string()))
     }
 }
 
@@ -580,6 +591,32 @@ capture_hotkey = \"\"
         let mut cfg = Config::default();
         cfg.retention.keep_last = Some(5);
         cfg.storage.database_path = Some(PathBuf::from(r"C:\data\cf.db"));
-        assert_eq!(Config::parse(&cfg.to_toml()).unwrap(), cfg);
+        assert_eq!(Config::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);
+    }
+
+    #[test]
+    fn parses_utf8_bom_and_validates_capture_lists() {
+        let with_bom = "\u{FEFF}[retention]\nkeep_last = 7\n";
+        assert_eq!(
+            Config::parse(with_bom).unwrap().retention.keep_last,
+            Some(7)
+        );
+
+        let mut cfg = Config::default();
+        cfg.capture.excluded_title_patterns = vec![" Private ".into(), "".into()];
+        assert!(cfg.capture.title_is_excluded("My Private Doc"));
+        assert!(!cfg.capture.title_is_excluded("Public Doc"));
+
+        for bad in [
+            "[capture]\nexcluded_processes = [\".exe\"]",
+            "[capture]\nalways_on = [\".exe\"]",
+            "[capture]\nalways_on = [\"  \"]",
+            "[capture]\nhidden_title_patterns = [\"  \"]",
+        ] {
+            assert!(
+                matches!(Config::parse(bad), Err(ConfigError::Invalid(_))),
+                "{bad}"
+            );
+        }
     }
 }

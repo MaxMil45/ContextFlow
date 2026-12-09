@@ -13,6 +13,12 @@ pub enum CoreError {
     #[error("invalid cleanup rule: {0}")]
     InvalidCleanup(String),
 
+    #[error("invalid environment variable: {0}")]
+    InvalidEnv(String),
+
+    #[error("invalid workspace command: {0}")]
+    InvalidCommand(String),
+
     #[error("serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
 }

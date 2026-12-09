@@ -18,7 +18,7 @@ jobs:
     name: fmt / clippy / test (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The Rust version comes from rust-toolchain.toml.
       - name: Install Rust
@@ -30,7 +30,7 @@ jobs:
 
       # The Tauri crate embeds app/dist at compile time, so the frontend must be
       # built before clippy/test can compile the workspace.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -72,7 +72,7 @@ jobs:
       - name: Build release CLI
         run: cargo build --release -p cf-cli
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: contextflow-windows-x64
           path: target/release/contextflow.exe
@@ -85,7 +85,7 @@ jobs:
     env:
       RUSTFLAGS: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install the minimum Rust
         shell: pwsh
@@ -99,7 +99,7 @@ jobs:
         with:
           key: msrv
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -120,7 +120,7 @@ jobs:
     needs: check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The Rust version comes from rust-toolchain.toml.
       - name: Install Rust
@@ -130,7 +130,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -144,7 +144,7 @@ jobs:
           CONTEXTFLOW_SIGN_THUMBPRINT: ${{ secrets.CONTEXTFLOW_SIGN_THUMBPRINT }}
         run: ./scripts/build-installer.ps1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: contextflow-installer
           path: target/release/bundle/nsis/*.exe

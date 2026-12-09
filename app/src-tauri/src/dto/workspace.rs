@@ -514,7 +514,22 @@ pub struct ProgramEntry {
     pub application_id: String,
     pub executable_path: String,
     pub arguments: String,
+    pub working_directory: Option<String>,
+    /// The Store package id, when the program is a Store app.
+    pub aumid: Option<String>,
     /// Snapshot versions that contain it.
+    pub versions: Vec<u32>,
+}
+
+/// A folder, project, file or web address a program would open.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct OpenedEntry {
+    pub application_id: String,
+    pub target: String,
+    /// On a network share (`\server\share`).
+    pub network: bool,
     pub versions: Vec<u32>,
 }
 
@@ -526,6 +541,65 @@ pub struct ProgramEntry {
 pub struct TrustReview {
     pub workspace: String,
     pub programs: Vec<ProgramEntry>,
+    /// Folders, projects and files editors, terminals and Explorer would open.
+    pub opened: Vec<OpenedEntry>,
+    /// Web addresses browsers would open.
+    pub addresses: Vec<OpenedEntry>,
+    /// Git repositories that would be inspected.
+    pub repos: Vec<OpenedEntry>,
+    /// Every network path involved, described. Empty when all stays local.
+    pub network_paths: Vec<String>,
+}
+
+impl From<cf_app::trust::TrustReview> for TrustReview {
+    fn from(r: cf_app::trust::TrustReview) -> Self {
+        TrustReview {
+            workspace: r.workspace,
+            programs: r
+                .programs
+                .into_iter()
+                .map(|p| ProgramEntry {
+                    application_id: p.application_id,
+                    executable_path: p.executable_path,
+                    arguments: p.arguments,
+                    working_directory: p.working_directory,
+                    aumid: p.aumid,
+                    versions: p.versions,
+                })
+                .collect(),
+            opened: r
+                .opened
+                .into_iter()
+                .map(|o| OpenedEntry {
+                    application_id: o.application_id,
+                    target: o.path,
+                    network: o.network,
+                    versions: o.versions,
+                })
+                .collect(),
+            addresses: r
+                .addresses
+                .into_iter()
+                .map(|a| OpenedEntry {
+                    application_id: a.application_id,
+                    target: a.url,
+                    network: false,
+                    versions: a.versions,
+                })
+                .collect(),
+            repos: r
+                .repos
+                .into_iter()
+                .map(|g| OpenedEntry {
+                    application_id: String::new(),
+                    target: g.path,
+                    network: g.network,
+                    versions: g.versions,
+                })
+                .collect(),
+            network_paths: r.network_paths,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

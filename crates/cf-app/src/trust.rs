@@ -1,0 +1,351 @@
+//! What approving an imported workspace would allow, in one place.
+//!
+//! Approval covers the whole workspace, and a restore can pick any snapshot,
+//! so the review lists what **all** versions could start or open. The command
+//! line (`workspace trust`) and the desktop approval dialog both show this, so
+//! what a person is asked to approve does not depend on where they approve it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cf_storage::Database;
+
+/// True for a network path (`\\server\share` or `//server/share`). Opening one
+/// can run a program from another machine or hand this computer's credentials
+/// to it, so the review points them out.
+pub fn is_unc(path: &str) -> bool {
+    let p = path.trim_start();
+    // `\\?\C:\x` and `\\.\C:\x` are local; `\\?\UNC\server\share` is not.
+    if let Some(rest) = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
+        return rest
+            .get(..4)
+            .is_some_and(|x| x.eq_ignore_ascii_case(r"UNC\"));
+    }
+    p.starts_with(r"\\") || p.starts_with("//")
+}
+
+/// One program the workspace could start.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Program {
+    pub application_id: String,
+    pub executable_path: String,
+    pub arguments: String,
+    pub working_directory: Option<String>,
+    /// The Store package id, when the program is a Store app.
+    pub aumid: Option<String>,
+    /// Snapshot versions that contain it.
+    pub versions: Vec<u32>,
+}
+
+/// A folder, project or file an editor, terminal or Explorer window would open.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Opened {
+    pub application_id: String,
+    pub path: String,
+    pub network: bool,
+    pub versions: Vec<u32>,
+}
+
+/// A web address a browser would open.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address {
+    pub application_id: String,
+    pub url: String,
+    pub versions: Vec<u32>,
+}
+
+/// A git repository the workspace would look at.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Repo {
+    pub path: String,
+    pub network: bool,
+    pub versions: Vec<u32>,
+}
+
+/// Everything approving the workspace would allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustReview {
+    pub workspace: String,
+    pub programs: Vec<Program>,
+    pub opened: Vec<Opened>,
+    pub addresses: Vec<Address>,
+    pub repos: Vec<Repo>,
+    /// Every network path above, described, in a stable order. Empty when the
+    /// workspace stays on this computer.
+    pub network_paths: Vec<String>,
+}
+
+fn sorted(mut versions: Vec<u32>) -> Vec<u32> {
+    versions.sort_unstable();
+    versions
+}
+
+/// Read the review for `workspace` (a name or id).
+pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
+    let ctx = db.find_context(workspace)?;
+
+    type ProgramKey = (String, String, String, Option<String>, Option<String>);
+    let mut programs: BTreeMap<ProgramKey, Vec<u32>> = BTreeMap::new();
+    let mut opened: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
+    let mut addresses: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
+    let mut repos: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut network: BTreeSet<String> = BTreeSet::new();
+
+    for s in db.list_snapshots(ctx.id)? {
+        let snapshot = db.get_snapshot(ctx.id, Some(s.version))?;
+        for a in &snapshot.payload.applications {
+            let aumid = a
+                .adapter_state
+                .get("aumid")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            if is_unc(&a.executable_path) {
+                network.insert(format!("program: {}", a.executable_path));
+            }
+            if let Some(wd) = a.working_directory.as_deref().filter(|d| is_unc(d)) {
+                network.insert(format!("working directory: {wd}"));
+            }
+            programs
+                .entry((
+                    a.application_id.clone(),
+                    a.executable_path.clone(),
+                    a.launch_arguments.join(" "),
+                    a.working_directory.clone(),
+                    aumid,
+                ))
+                .or_default()
+                .push(s.version);
+
+            if let Some((_, state)) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state) {
+                for w in &state.windows {
+                    for path in w.path.iter().chain(w.tabs.iter()) {
+                        if is_unc(path) {
+                            network.insert(format!("{}: {path}", a.application_id));
+                        }
+                        opened
+                            .entry((a.application_id.clone(), path.clone()))
+                            .or_default()
+                            .push(s.version);
+                    }
+                }
+            }
+            if a.adapter_id.as_deref() == Some(cf_browser::ADAPTER_ID) {
+                if let Some(state) = cf_browser::BrowserAppState::from_value(&a.adapter_state) {
+                    for t in state.windows.iter().flat_map(|w| &w.tabs) {
+                        addresses
+                            .entry((a.application_id.clone(), t.url.clone()))
+                            .or_default()
+                            .push(s.version);
+                    }
+                }
+            }
+        }
+        for g in &snapshot.payload.git {
+            if is_unc(&g.repository_path) {
+                network.insert(format!("git repository: {}", g.repository_path));
+            }
+            repos
+                .entry(g.repository_path.clone())
+                .or_default()
+                .push(s.version);
+        }
+    }
+
+    Ok(TrustReview {
+        workspace: ctx.name,
+        programs: programs
+            .into_iter()
+            .map(
+                |(
+                    (application_id, executable_path, arguments, working_directory, aumid),
+                    versions,
+                )| {
+                    Program {
+                        application_id,
+                        executable_path,
+                        arguments,
+                        working_directory,
+                        aumid,
+                        versions: sorted(versions),
+                    }
+                },
+            )
+            .collect(),
+        opened: opened
+            .into_iter()
+            .map(|((application_id, path), versions)| Opened {
+                network: is_unc(&path),
+                application_id,
+                path,
+                versions: sorted(versions),
+            })
+            .collect(),
+        addresses: addresses
+            .into_iter()
+            .map(|((application_id, url), versions)| Address {
+                application_id,
+                url,
+                versions: sorted(versions),
+            })
+            .collect(),
+        repos: repos
+            .into_iter()
+            .map(|(path, versions)| Repo {
+                network: is_unc(&path),
+                path,
+                versions: sorted(versions),
+            })
+            .collect(),
+        network_paths: network.into_iter().collect(),
+    })
+}
+
+/// Approve `workspace` so it can be restored.
+///
+/// A workspace that reaches for network paths needs `allow_network` as well:
+/// opening a program or folder on another computer can run code from it or hand
+/// this computer's sign-in details to it, so a plain "yes" to the review is not
+/// taken as a yes to that. Workspaces captured here never need approval.
+pub fn approve(db: &Database, workspace: &str, allow_network: bool) -> anyhow::Result<()> {
+    let review = review(db, workspace)?;
+    if !allow_network && !review.network_paths.is_empty() {
+        anyhow::bail!(
+            "'{}' uses network paths ({}), which can run programs from another computer. \
+             Approve it only if you trust where it came from, and say so explicitly",
+            review.workspace,
+            review.network_paths.join("; ")
+        );
+    }
+    let ctx = db.find_context(workspace)?;
+    db.set_trusted(ctx.id, true)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_paths_are_recognised() {
+        assert!(is_unc(r"\\server\share\tool.exe"));
+        assert!(is_unc("//server/share"));
+        assert!(is_unc(r"  \\server\share"));
+        assert!(!is_unc(r"C:\Program Files\tool.exe"));
+        assert!(
+            !is_unc(r"\\?\C:\long"),
+            "an extended local path is not a network path"
+        );
+        assert!(is_unc(r"\\?\UNC\server\share"));
+    }
+
+    use cf_core::{ApplicationState, CaptureStatus, GitState, SnapshotPayload};
+
+    fn program(id: &str, exe: &str, dir: Option<&str>) -> ApplicationState {
+        ApplicationState {
+            application_id: id.into(),
+            executable_path: exe.into(),
+            launch_arguments: vec!["--flag".into()],
+            working_directory: dir.map(String::from),
+            adapter_id: None,
+            adapter_state: serde_json::json!({ "aumid": "Pkg_1!App" }),
+        }
+    }
+
+    #[test]
+    fn the_review_lists_everything_and_flags_network_paths() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Imported", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![
+                program(
+                    "tool",
+                    r"\\server\share\tool.exe",
+                    Some(r"\\server\share\work"),
+                ),
+                program("local", r"C:\Apps\local.exe", None),
+            ],
+            git: vec![GitState {
+                repository_path: r"\\server\share\repo".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload.clone(), CaptureStatus::Complete)
+            .unwrap();
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+
+        let review = review(&db, "Imported").unwrap();
+        assert_eq!(review.workspace, "Imported");
+        assert_eq!(review.programs.len(), 2);
+        let tool = review
+            .programs
+            .iter()
+            .find(|p| p.application_id == "tool")
+            .unwrap();
+        assert_eq!(tool.aumid.as_deref(), Some("Pkg_1!App"));
+        assert_eq!(tool.arguments, "--flag");
+        assert_eq!(
+            tool.working_directory.as_deref(),
+            Some(r"\\server\share\work")
+        );
+        assert_eq!(tool.versions, vec![1, 2], "every version is listed");
+        assert_eq!(review.repos.len(), 1);
+        assert!(review.repos[0].network);
+        assert_eq!(
+            review.network_paths,
+            vec![
+                r"git repository: \\server\share\repo".to_string(),
+                r"program: \\server\share\tool.exe".to_string(),
+                r"working directory: \\server\share\work".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_workspace_that_stays_local_has_no_network_warning() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Local", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![program("local", r"C:\Apps\local.exe", Some(r"C:\work"))],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        assert!(review(&db, "Local").unwrap().network_paths.is_empty());
+    }
+
+    #[test]
+    fn approving_network_paths_needs_an_explicit_yes() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Imported", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![program("tool", r"\\server\share\tool.exe", None)],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        db.set_trusted(ctx.id, false).unwrap();
+
+        let e = approve(&db, "Imported", false).unwrap_err().to_string();
+        assert!(e.contains("network paths"), "{e}");
+        assert!(!db.is_trusted(ctx.id).unwrap(), "nothing was approved");
+
+        approve(&db, "Imported", true).unwrap();
+        assert!(db.is_trusted(ctx.id).unwrap());
+    }
+
+    #[test]
+    fn a_local_workspace_is_approved_without_the_network_yes() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Local", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![program("local", r"C:\Apps\local.exe", None)],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        db.set_trusted(ctx.id, false).unwrap();
+        approve(&db, "Local", false).unwrap();
+        assert!(db.is_trusted(ctx.id).unwrap());
+    }
+}

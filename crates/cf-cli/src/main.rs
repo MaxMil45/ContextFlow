@@ -346,6 +346,10 @@ pub(crate) enum WorkspaceCmd {
         name: String,
         #[arg(long)]
         yes: bool,
+        /// Also allow the network paths (starting with two backslashes) the review lists. Needed on top of
+        /// --yes when a workspace uses any, because they can run programs from another computer.
+        #[arg(long)]
+        allow_network: bool,
     },
     /// What happens to a workspace when you switch away from it: `auto` (save its
     /// changes), `notify` (save and say so) or `fixed` (never save: it always

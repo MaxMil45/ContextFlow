@@ -5,6 +5,7 @@ import {
   toCommandError,
   type CommandError,
   type DeleteOutcome,
+  type OpenedEntry,
   type TrustReview,
   type WorkspaceSummary,
   type WorkspaceUpdate,
@@ -204,6 +205,27 @@ export function EditWorkspaceDialog({
   );
 }
 
+/** One group of things an imported workspace would open (nothing is shown when empty). */
+function TrustGroup({ title, items }: { title: string; items: OpenedEntry[] }) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      <div className="trust-heading muted small">{title}</div>
+      {items.map((o) => (
+        <div className="program" key={`${o.applicationId}|${o.target}`}>
+          <div className="mono">
+            {o.target}
+            {o.network && <span className="trust-unc"> network</span>}
+          </div>
+          <div className="muted small">
+            {o.applicationId && `${o.applicationId}, `}in {o.versions.map((v) => `v${v}`).join(", ")}
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * Review and approve an imported workspace. Approval lets it start every
  * program listed here (from any of its snapshots), so they are all shown.
@@ -222,7 +244,9 @@ export function TrustDialog({
 }) {
   const [review, setReview] = useState<TrustReview>();
   const [loadError, setLoadError] = useState<CommandError>();
+  const [networkOk, setNetworkOk] = useState(false);
   const { busy, error, run } = useAction(onClose);
+  const usesNetwork = (review?.networkPaths.length ?? 0) > 0;
 
   useEffect(() => {
     api
@@ -239,17 +263,50 @@ export function TrustDialog({
       </p>
       {loadError && <ErrorBanner error={loadError} />}
       {!review && !loadError && <Spinner label="Reading the workspace…" />}
+      {review && review.networkPaths.length > 0 && (
+        <div className="banner banner-warn" role="alert">
+          <div>
+            <strong>This workspace uses network paths.</strong> A network path (starting{" "}
+            <span className="mono">\\</span>) can run a program that lives on another computer,
+            and opening one can send this computer's sign-in details to it. Approve only if you
+            trust where this workspace came from.
+            <ul className="trust-network">
+              {review.networkPaths.map((w) => (
+                <li className="mono" key={w}>
+                  {w}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
       {review && (
         <div className="program-list">
           {review.programs.length === 0 && <p className="muted">It doesn't start any programs.</p>}
           {review.programs.map((p) => (
-            <div className="program" key={`${p.applicationId}|${p.executablePath}|${p.arguments}`}>
+            <div
+              className="program"
+              key={`${p.applicationId}|${p.executablePath}|${p.arguments}|${p.workingDirectory ?? ""}|${p.aumid ?? ""}`}
+            >
               <div className="mono">{p.executablePath}</div>
+              {p.aumid && <div className="muted small mono">Store package: {p.aumid}</div>}
               {p.arguments && <div className="muted small mono">arguments: {p.arguments}</div>}
+              {p.workingDirectory && (
+                <div className="muted small mono">working folder: {p.workingDirectory}</div>
+              )}
               <div className="muted small">in {p.versions.map((v) => `v${v}`).join(", ")}</div>
             </div>
           ))}
+          <TrustGroup title="Folders, projects and files it would open" items={review.opened} />
+          <TrustGroup title="Web addresses it would open" items={review.addresses} />
+          <TrustGroup title="Git repositories it would look at" items={review.repos} />
         </div>
+      )}
+      {usesNetwork && (
+        <label className="check">
+          <input type="checkbox" checked={networkOk} onChange={(e) => setNetworkOk(e.target.checked)} />
+          <span>I trust where this workspace came from and allow its network paths</span>
+        </label>
       )}
       {error && <ErrorBanner error={error} />}
       <div className="modal-actions">
@@ -258,10 +315,10 @@ export function TrustDialog({
         </button>
         <button
           className="primary"
-          disabled={busy || !review}
+          disabled={busy || !review || (usesNetwork && !networkOk)}
           onClick={() =>
             run(async () => {
-              await api.approveWorkspace(workspace);
+              await api.approveWorkspace(workspace, usesNetwork && networkOk);
               onApproved();
             })
           }

@@ -15,6 +15,15 @@ All notable changes to ContextFlow are recorded here. The format follows
   it (they would no longer work) and keeps them in
   `%APPDATA%\ContextFlow\desktop-icons`. Installing again, or upgrading (which
   uninstalls the old version first), puts them back.
+- The desktop approval dialog for an imported workspace now shows everything
+  the command line does: each program's working folder and Store package, the
+  folders, files, web addresses and git repositories it would open, and a
+  warning for network paths (`\\server\share`). Both use one shared review.
+- Approving an imported workspace that uses network paths needs a second,
+  explicit yes (`workspace trust --yes --allow-network`, or a checkbox in the
+  dialog), because opening one can run a program from another computer.
+- The browser extension is now version 0.4.1, so it is clear after reloading it
+  that the newer one is running.
 - `contextflow capture --allow-empty` saves a workspace even when nothing is
   open.
 - CI checks that the workspace still builds with the minimum Rust version

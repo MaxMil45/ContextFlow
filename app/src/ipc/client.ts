@@ -49,6 +49,7 @@ import type { RestoreProgress } from "../bindings/RestoreProgress";
 import type { RestoreReport } from "../bindings/RestoreReport";
 import type { RestoreRequest } from "../bindings/RestoreRequest";
 import type { ShortcutCreated } from "../bindings/ShortcutCreated";
+import type { OpenedEntry } from "../bindings/OpenedEntry";
 import type { TrustReview } from "../bindings/TrustReview";
 import type { SnapshotDetail } from "../bindings/SnapshotDetail";
 import type { SnapshotEntry } from "../bindings/SnapshotEntry";
@@ -187,7 +188,8 @@ export const api = {
 
   getTrustReview: (workspace: string) => call<TrustReview>("get_trust_review", { workspace }),
 
-  approveWorkspace: (workspace: string) => call<WorkspaceSummary>("approve_workspace", { workspace }),
+  approveWorkspace: (workspace: string, allowNetwork = false) =>
+    call<WorkspaceSummary>("approve_workspace", { workspace, allowNetwork }),
 
   /** Programs running now with memory and CPU (takes about a second). */
   listRunningApps: () => call<RunningApp[]>("list_running_apps"),
@@ -289,6 +291,7 @@ export type {
   WorkspaceIcon,
   RestoreProgress,
   RestoreReport,
+  OpenedEntry,
   TrustReview,
   SnapshotDetail,
   SnapshotEntry,

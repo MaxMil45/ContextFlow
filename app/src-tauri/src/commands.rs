@@ -799,7 +799,7 @@ pub async fn remove_from_workspace(
     .await
 }
 
-/// Every program the workspace could start, for the approval dialog.
+/// Everything the workspace could start or open, for the approval dialog.
 #[tauri::command]
 pub async fn get_trust_review(
     state: State<'_, AppState>,
@@ -808,36 +808,7 @@ pub async fn get_trust_review(
     let path = state.paths.db.clone();
     blocking(move || {
         let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        let mut programs: std::collections::BTreeMap<(String, String, String), Vec<u32>> =
-            Default::default();
-        for s in db.list_snapshots(ctx.id)? {
-            let snapshot = db.get_snapshot(ctx.id, Some(s.version))?;
-            for a in &snapshot.payload.applications {
-                programs
-                    .entry((
-                        a.application_id.clone(),
-                        a.executable_path.clone(),
-                        a.launch_arguments.join(" "),
-                    ))
-                    .or_default()
-                    .push(s.version);
-            }
-        }
-        Ok(TrustReview {
-            workspace: ctx.name,
-            programs: programs
-                .into_iter()
-                .map(
-                    |((application_id, executable_path, arguments), versions)| ProgramEntry {
-                        application_id,
-                        executable_path,
-                        arguments,
-                        versions,
-                    },
-                )
-                .collect(),
-        })
+        Ok(cf_app::trust::review(&db, &workspace)?.into())
     })
     .await
 }
@@ -848,12 +819,15 @@ pub async fn get_trust_review(
 pub async fn approve_workspace(
     state: State<'_, AppState>,
     workspace: String,
+    allow_network: Option<bool>,
 ) -> CmdResult<WorkspaceSummary> {
     let path = state.paths.db.clone();
     blocking(move || {
         let db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
-        db.set_trusted(ctx.id, true)?;
+        // A workspace that uses network paths needs the explicit second yes.
+        cf_app::trust::approve(&db, &workspace, allow_network.unwrap_or(false))
+            .map_err(|e| CommandError::new(ErrorCode::Conflict, format!("{e:#}")))?;
         tracing::info!(workspace = %ctx.name, "workspace approved from the app");
         summarize(&db, &ctx)
     })

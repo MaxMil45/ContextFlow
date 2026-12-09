@@ -152,7 +152,7 @@ Store apps such as Teams and Claude are started by their package id. **Chrome an
 
 **Pinning.** The icon restores the *latest* snapshot, so one bad capture would change it. `contextflow pin <workspace> --version N` makes restore (and the icon) always use version N until you `unpin`. A pinned version can't be deleted or pruned. `capture --unminimize` saves minimized windows as normal windows, so they don't reopen minimized.
 
-**Imported workspaces must be approved.** A workspace brought in with `import` could name any program, so it can't be restored until you review it with `contextflow workspace trust <name>` (it lists every program in every version) and approve it with `--yes`. Dry runs are always allowed.
+**Imported workspaces must be approved.** A workspace brought in with `import` could name any program, so it can't be restored until you review it with `contextflow workspace trust <name>` (it lists every program in every version) and approve it with `--yes` (the desktop app shows the same review in its approval dialog). A workspace that reaches for network paths (`\\server\share`) needs `--allow-network` too, because opening one can run a program from another computer. Dry runs are always allowed.
 
 ### Reopening browser tabs (one-time setup)
 
@@ -185,7 +185,7 @@ History, comparing, retention, backups and checks:
 
 | Command | Purpose |
 |---|---|
-| `workspace trust <name> [--yes]` | Review and approve an imported workspace so it can be restored |
+| `workspace trust <name> [--yes] [--allow-network]` | Review and approve an imported workspace so it can be restored |
 | `pin <ws> [--version N]` / `unpin <ws>` | Make restore always use one snapshot version / go back to the latest |
 | `snapshots <ws>` | Version history |
 | `show <ws> [--version N] [--json]` | Inspect a snapshot |

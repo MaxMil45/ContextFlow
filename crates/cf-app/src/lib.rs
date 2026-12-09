@@ -18,3 +18,4 @@ pub mod service;
 pub mod session;
 pub mod shortcut;
 pub mod terminal_hook;
+pub mod trust;

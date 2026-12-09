@@ -18,11 +18,10 @@ is saved for later. Windows only, and everything stays on your computer.
 
 [Install](#install) · [What comes back](#what-comes-back) · [Desktop app](#the-desktop-app) · [Commands](docs/COMMANDS.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
-<img src="docs/images/app.png" alt="The ContextFlow app showing a workspace: where you left off, the apps that come back, and its Git repository" width="900">
+<img src="docs/images/switch.gif" alt="Animation: Ctrl+Alt+W opens the switcher, typing “uni” picks the Uni workspace, the coding windows go away and the study windows come back in place, then a card says “Uni” is ready" width="900">
+<br><sub>An illustration of a switch. <a href="docs/demo/switch-demo.html">docs/demo</a> has the source.</sub>
 
 </div>
-
-<!-- A 20-second recording of a switch goes here (docs/images/switch.gif). -->
 
 ## Try it
 
@@ -100,6 +99,8 @@ store yet): see [Reopening browser tabs](#reopening-browser-tabs-one-time-setup)
   workspace can run its own start and stop commands, such as a dev server.
 
 ## The desktop app
+
+<p align="center"><img src="docs/images/app.png" alt="The ContextFlow app showing a workspace: where you left off, the apps that come back, and its Git repository" width="900"></p>
 
 The app (see [app/README.md](app/README.md)) does everything the command line does, and more:
 

@@ -1,0 +1,230 @@
+<!doctype html>
+<!--
+  An illustration of a workspace switch, for the README's animated GIF.
+  Every frame is drawn from a time: open with ?t=2.5 for the frame at 2.5 s,
+  or with no ?t to watch it loop. docs/demo/make-gif.py turns it into
+  docs/images/switch.gif. The desks are drawn, not screenshots of real apps.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ContextFlow switch demo</title>
+<style>
+  :root {
+    --bg: #0e1015;
+    --surface: #181a23;
+    --surface-2: #1f2230;
+    --border: rgb(255 255 255 / 0.10);
+    --text: #eff0f6;
+    --muted: #989cb0;
+    --accent: #9d8fff;
+    --accent-solid: #6955e5;
+    --ok: #4ade80;
+    --ok-bg: rgb(74 222 128 / 0.14);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 680px; overflow: hidden; background: var(--bg); color: var(--text); }
+  #desk { position: absolute; inset: 0; overflow: hidden;
+    background: radial-gradient(ellipse at 20% 10%, #2a2457 0%, transparent 55%),
+                radial-gradient(ellipse at 85% 90%, #17325a 0%, transparent 55%), #10121a; }
+  .taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; background: rgb(20 22 30 / 0.92);
+    border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: center; gap: 10px; }
+  .tb { width: 30px; height: 30px; border-radius: 7px; background: var(--surface-2); position: relative; }
+  .tb::after { content: ""; position: absolute; left: 11px; right: 11px; bottom: -5px; height: 3px; border-radius: 2px; background: var(--accent); opacity: var(--on, 0); }
+  .ws-chip { position: absolute; left: 16px; bottom: 9px; height: 26px; padding: 0 10px 0 6px; border-radius: 13px;
+    background: var(--surface-2); border: 1px solid var(--border); display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 12px; }
+  .ws-chip .av { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; color: #fff; }
+  .clock { position: absolute; right: 16px; bottom: 13px; font-size: 12px; color: var(--muted); }
+
+  .win { position: absolute; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
+    box-shadow: 0 18px 50px rgb(0 0 0 / 0.5); overflow: hidden; transform-origin: 50% 100%; }
+  .win .bar { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--surface-2);
+    border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .win .bar b { color: var(--text); font-weight: 600; }
+  .win .ico { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+  .win .ctl { margin-left: auto; display: flex; gap: 12px; color: var(--muted); font-size: 10px; letter-spacing: 2px; }
+  .body { position: absolute; inset: 30px 0 0 0; padding: 12px 14px; }
+  .line { height: 7px; border-radius: 4px; margin: 0 0 9px; background: rgb(255 255 255 / 0.09); }
+  .code .line:nth-child(3n+1) { background: rgb(157 143 255 / 0.35); }
+  .code .line:nth-child(4n+2) { background: rgb(74 222 128 / 0.28); }
+  .code .line:nth-child(5n+3) { background: rgb(250 204 21 / 0.25); }
+  .tabs { display: flex; gap: 4px; padding: 6px 8px 0; background: var(--surface-2); }
+  .tab { height: 24px; padding: 0 10px; border-radius: 7px 7px 0 0; font-size: 11px; color: var(--muted);
+    display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .tab.on { background: var(--surface); color: var(--text); }
+  .tab i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+  .term { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; line-height: 1.65; color: #c8cbe0; }
+  .term .p { color: var(--ok); }
+  .side { position: absolute; top: 30px; bottom: 0; left: 0; width: 42px; background: var(--surface-2); border-right: 1px solid var(--border); }
+  .page { position: absolute; inset: 64px 20px 0 20px; background: #f4f4f7; border-radius: 4px 4px 0 0; padding: 22px 26px; }
+  .page .line { background: #d8d9e2; height: 8px; margin-bottom: 11px; }
+  .page h { display: block; height: 14px; width: 55%; border-radius: 4px; background: #3d3a7a; margin-bottom: 18px; }
+
+  /* The switcher: same look as app/switcher.html. */
+  #scrim { position: absolute; inset: 0; background: rgb(6 7 12 / 0.45); }
+  #switcher { position: absolute; left: 50%; top: 150px; width: 480px; margin-left: -240px; border-radius: 14px;
+    background: var(--surface); border: 1px solid rgb(255 255 255 / 0.18); box-shadow: 0 24px 60px rgb(0 0 0 / 0.62); overflow: hidden; }
+  #switcher .q { height: 52px; display: flex; align-items: center; padding: 0 18px; font-size: 17px; border-bottom: 1px solid var(--border); }
+  #switcher .q .ph { color: var(--muted); }
+  #switcher .q .caret { width: 2px; height: 22px; background: var(--accent); margin-left: 1px; }
+  #switcher .rows { padding: 6px; }
+  .row { height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 9px; }
+  .row.sel { background: rgb(157 143 255 / 0.16); }
+  .row .av { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; color: #fff; }
+  .row .name { font-weight: 600; font-size: 14px; }
+  .row .meta { color: var(--muted); font-size: 12px; }
+  .row .here { margin-left: auto; font-size: 11px; color: var(--ok); }
+  .row .enter { margin-left: auto; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; }
+  #switcher .foot { border-top: 1px solid var(--border); padding: 10px 18px; color: var(--muted); font-size: 12px; }
+
+  /* Keys being pressed. */
+  #keys { position: absolute; left: 50%; bottom: 76px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
+  .key { min-width: 44px; height: 40px; padding: 0 12px; border-radius: 9px; background: #262938; border: 1px solid rgb(255 255 255 / 0.2);
+    border-bottom-width: 3px; display: grid; place-items: center; font-weight: 600; font-size: 14px; color: var(--text); }
+  .plus { color: var(--muted); font-size: 16px; }
+
+  /* The "ready" card: same look as app/toast.html. */
+  #toast { position: absolute; right: 20px; bottom: 60px; width: 320px; border-radius: 12px; background: var(--surface);
+    border: 1px solid rgb(255 255 255 / 0.14); box-shadow: 0 14px 36px rgb(0 0 0 / 0.56); padding: 14px 16px; display: flex; gap: 12px; }
+  #toast .tick { width: 28px; height: 28px; border-radius: 50%; background: var(--ok-bg); color: var(--ok); display: grid; place-items: center; font-weight: 700; flex: none; }
+  #toast .t { font-weight: 600; font-size: 13.5px; }
+  #toast .b { color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+  #caption { position: absolute; left: 0; right: 0; top: 22px; text-align: center; font-size: 15px; font-weight: 600; color: var(--text);
+    text-shadow: 0 2px 12px rgb(0 0 0 / 0.7); }
+  #caption span { color: var(--accent); }
+</style>
+</head>
+<body>
+<div id="desk">
+  <!-- Spider: a coding desk. -->
+  <div class="win sp" id="sp-code" style="left:24px;top:64px;width:640px;height:420px">
+    <div class="bar"><span class="ico" style="background:#3b82f6"></span><b>fetcher.rs</b> — spider — Visual Studio Code<span class="ctl">— ▢ ✕</span></div>
+    <div class="side"></div>
+    <div class="body code" style="left:42px">
+      <div class="line" style="width:42%"></div><div class="line" style="width:68%"></div><div class="line" style="width:55%;margin-left:24px"></div>
+      <div class="line" style="width:72%;margin-left:24px"></div><div class="line" style="width:38%;margin-left:48px"></div><div class="line" style="width:61%;margin-left:48px"></div>
+      <div class="line" style="width:30%;margin-left:24px"></div><div class="line" style="width:20%"></div><div class="line" style="width:0"></div>
+      <div class="line" style="width:47%"></div><div class="line" style="width:66%;margin-left:24px"></div><div class="line" style="width:52%;margin-left:48px"></div>
+      <div class="line" style="width:74%;margin-left:48px"></div><div class="line" style="width:35%;margin-left:24px"></div><div class="line" style="width:58%;margin-left:24px"></div>
+      <div class="line" style="width:22%"></div><div class="line" style="width:63%"></div><div class="line" style="width:44%;margin-left:24px"></div>
+      <div class="line" style="width:70%;margin-left:24px"></div><div class="line" style="width:28%"></div><div class="line" style="width:50%"></div>
+    </div>
+  </div>
+  <div class="win sp" id="sp-web" style="left:680px;top:64px;width:496px;height:270px">
+    <div class="bar"><span class="ico" style="background:#22c55e"></span><b>tokio::time::sleep</b> — Google Chrome<span class="ctl">— ▢ ✕</span></div>
+    <div class="tabs"><div class="tab on"><i style="background:#f97316"></i>docs.rs</div><div class="tab"><i style="background:#a3a3a3"></i>Pull request #42</div><div class="tab"><i style="background:#ef4444"></i>Retry strategies</div></div>
+    <div class="body" style="top:60px"><div class="line" style="width:50%;height:12px;background:rgb(157 143 255 / 0.4)"></div><div class="line" style="width:90%"></div><div class="line" style="width:84%"></div><div class="line" style="width:88%"></div><div class="line" style="width:60%"></div><div class="line" style="width:80%"></div><div class="line" style="width:72%"></div></div>
+  </div>
+  <div class="win sp" id="sp-term" style="left:680px;top:350px;width:496px;height:236px">
+    <div class="bar"><span class="ico" style="background:#64748b"></span><b>PowerShell</b> — C:\work\spider<span class="ctl">— ▢ ✕</span></div>
+    <div class="body term"><div><span class="p">PS C:\work\spider&gt;</span> cargo test fetcher</div><div>running 12 tests</div><div>test retry::backs_off ... ok</div><div>test retry::gives_up_after_five ... ok</div><div>test result: ok. 12 passed</div><div><span class="p">PS C:\work\spider&gt;</span> ▍</div></div>
+  </div>
+
+  <!-- Uni: a study desk. -->
+  <div class="win un" id="un-doc" style="left:24px;top:64px;width:560px;height:522px">
+    <div class="bar"><span class="ico" style="background:#2563eb"></span><b>Essay — Distributed systems.docx</b> — Word<span class="ctl">— ▢ ✕</span></div>
+    <div class="page"><h></h><div class="line" style="width:96%"></div><div class="line" style="width:92%"></div><div class="line" style="width:98%"></div><div class="line" style="width:70%"></div><div class="line" style="width:0;margin-bottom:20px"></div>
+      <div class="line" style="width:94%"></div><div class="line" style="width:97%"></div><div class="line" style="width:90%"></div><div class="line" style="width:95%"></div><div class="line" style="width:52%"></div><div class="line" style="width:0;margin-bottom:20px"></div>
+      <div class="line" style="width:93%"></div><div class="line" style="width:96%"></div><div class="line" style="width:88%"></div><div class="line" style="width:40%"></div></div>
+  </div>
+  <div class="win un" id="un-web" style="left:600px;top:64px;width:576px;height:330px">
+    <div class="bar"><span class="ico" style="background:#22c55e"></span><b>Lecture 7: Consensus</b> — Google Chrome<span class="ctl">— ▢ ✕</span></div>
+    <div class="tabs"><div class="tab on"><i style="background:#a855f7"></i>Lecture 7</div><div class="tab"><i style="background:#0ea5e9"></i>Raft paper</div><div class="tab"><i style="background:#eab308"></i>Library</div><div class="tab"><i style="background:#ef4444"></i>Timetable</div></div>
+    <div class="body" style="top:60px"><div style="height:150px;border-radius:8px;background:linear-gradient(135deg,#312e81,#1e3a5f);margin-bottom:12px"></div><div class="line" style="width:70%"></div><div class="line" style="width:90%"></div><div class="line" style="width:56%"></div></div>
+  </div>
+  <div class="win un" id="un-notes" style="left:600px;top:410px;width:576px;height:176px">
+    <div class="bar"><span class="ico" style="background:#a855f7"></span><b>Revision notes</b> — Obsidian<span class="ctl">— ▢ ✕</span></div>
+    <div class="body"><div class="line" style="width:30%;height:10px;background:rgb(157 143 255 / 0.45)"></div><div class="line" style="width:80%"></div><div class="line" style="width:66%"></div><div class="line" style="width:74%"></div><div class="line" style="width:48%"></div></div>
+  </div>
+
+  <div class="taskbar">
+    <div class="tb" id="tb1"></div><div class="tb" id="tb2"></div><div class="tb" id="tb3"></div><div class="tb" id="tb4"></div><div class="tb" id="tb5"></div>
+  </div>
+  <div class="ws-chip"><span class="av" id="chip-av">S</span><span id="chip-name">Spider</span></div>
+  <div class="clock">09:41</div>
+
+  <div id="caption"></div>
+  <div id="scrim"></div>
+  <div id="switcher">
+    <div class="q"><span id="typed"></span><span class="caret" id="caret"></span><span class="ph" id="ph">Switch to…</span></div>
+    <div class="rows">
+      <div class="row" id="r-sp"><span class="av" style="background:#4f46e5">S</span><div><div class="name">Spider</div><div class="meta">The crawler project</div></div><span class="here">● You're here</span></div>
+      <div class="row" id="r-un"><span class="av" style="background:#7c3aed">U</span><div><div class="name">Uni</div><div class="meta">Saved 20 hours ago · 3 apps</div></div><span class="enter" id="r-un-enter">Enter</span></div>
+      <div class="row" id="r-ch"><span class="av" style="background:#0e7490">C</span><div><div class="name">Chess</div><div class="meta">Saved 23 hours ago · 3 apps</div></div></div>
+    </div>
+    <div class="foot">Spider is saved before you leave it.</div>
+  </div>
+  <div id="keys"></div>
+  <div id="toast"><span class="tick">✓</span><div><div class="t">“Uni” is ready · 3 apps · 1.6 s</div><div class="b">“Spider” was saved as version 5</div></div></div>
+</div>
+
+<script>
+  const DURATION = 8.4;
+  const $ = (id) => document.getElementById(id);
+  const clamp = (x) => Math.max(0, Math.min(1, x));
+  const ease = (x) => { x = clamp(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+  const span = (t, a, b) => clamp((t - a) / (b - a));
+  const keyHtml = (keys) => keys.map((k, i) => (i ? '<span class="plus">+</span>' : "") + `<span class="key">${k}</span>`).join("");
+
+  function render(t) {
+    // 0.0–1.0 Spider's desk. 1.0 Ctrl+Alt+W. 1.4 switcher. 2.0–2.6 types "uni". 3.0 Enter.
+    // 3.3–3.9 Spider's windows go. 3.9–5.2 Uni's come back. 5.0–8.4 "ready" card.
+    const caption = t < 3.1 ? 'Press <span>Ctrl+Alt+W</span> and pick a workspace' : t < 5.4 ? 'Your desk is saved, and the other one comes back' : 'Apps, windows, tabs and folders, exactly where they were';
+    $("caption").innerHTML = caption;
+    $("caption").style.opacity = t < 0.3 ? span(t, 0, 0.3) : 1;
+
+    // Keys.
+    let keys = "", keysOn = 0;
+    if (t >= 0.9 && t < 1.9) { keys = keyHtml(["Ctrl", "Alt", "W"]); keysOn = Math.min(span(t, 0.9, 1.05), 1 - span(t, 1.7, 1.9)); }
+    else if (t >= 2.9 && t < 3.6) { keys = keyHtml(["Enter"]); keysOn = Math.min(span(t, 2.9, 3.0), 1 - span(t, 3.4, 3.6)); }
+    $("keys").innerHTML = keys; $("keys").style.opacity = keysOn;
+
+    // Switcher.
+    const sw = Math.min(ease(span(t, 1.25, 1.5)), 1 - ease(span(t, 3.05, 3.3)));
+    $("switcher").style.opacity = sw;
+    $("switcher").style.transform = `translateY(${(1 - sw) * -10}px) scale(${0.97 + 0.03 * sw})`;
+    $("scrim").style.opacity = sw;
+    const n = t < 1.9 ? 0 : Math.min(3, 1 + Math.floor((t - 1.9) / 0.25));
+    $("typed").textContent = "uni".slice(0, n);
+    $("ph").style.display = n ? "none" : "";
+    $("caret").style.opacity = Math.floor(t * 2.5) % 2 === 0 || (t > 1.8 && t < 2.8) ? 1 : 0;
+    $("r-sp").style.display = n ? "none" : "";
+    $("r-ch").style.display = n ? "none" : "";
+    $("r-un").className = "row" + (n ? " sel" : "");
+    $("r-un-enter").style.opacity = n ? 1 : 0;
+
+    // Windows: Spider's shrink into the taskbar, Uni's rise from it, one after another.
+    const sp = ["sp-code", "sp-web", "sp-term"], un = ["un-doc", "un-web", "un-notes"];
+    sp.forEach((id, i) => {
+      const k = ease(span(t, 3.3 + i * 0.12, 3.75 + i * 0.12));
+      const el = $(id); el.style.opacity = 1 - k; el.style.transform = `translateY(${k * 60}px) scale(${1 - 0.12 * k})`;
+      el.style.display = k >= 1 ? "none" : "";
+    });
+    un.forEach((id, i) => {
+      const k = ease(span(t, 3.9 + i * 0.35, 4.45 + i * 0.35));
+      const el = $(id); el.style.opacity = k; el.style.transform = `translateY(${(1 - k) * 50}px) scale(${0.9 + 0.1 * k})`;
+      el.style.display = k <= 0 ? "none" : "";
+    });
+    const inUni = t >= 3.9;
+    $("chip-av").textContent = inUni ? "U" : "S";
+    $("chip-av").style.background = inUni ? "#7c3aed" : "#4f46e5";
+    $("chip-name").textContent = inUni ? "Uni" : "Spider";
+    for (let i = 1; i <= 5; i++) $("tb" + i).style.setProperty("--on", inUni ? (i !== 3 && t >= 3.9 + (i - 1) * 0.3 ? 1 : 0) : (i <= 3 ? 1 : 0));
+
+    // The "ready" card.
+    const toast = Math.min(ease(span(t, 5.0, 5.35)), 1 - ease(span(t, 8.0, 8.4)));
+    $("toast").style.opacity = toast;
+    $("toast").style.transform = `translateY(${(1 - toast) * 14}px)`;
+  }
+
+  const fixed = new URLSearchParams(location.search).get("t");
+  if (fixed !== null) render(parseFloat(fixed));
+  else { const start = performance.now(); const loop = (now) => { render(((now - start) / 1000) % DURATION); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
+</script>
+</body>
+</html>

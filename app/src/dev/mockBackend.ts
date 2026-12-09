@@ -352,7 +352,8 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         durationMs: 1650,
         savedAt: history[w.id]?.[0]?.createdAt ?? ago(5),
         repositories: [],
-        switchedFrom: cmd === "switch_workspace" ? "Uni" : null,
+        // The workspace being left is the active one, not a fixed name.
+        switchedFrom: cmd === "switch_workspace" ? (workspaces.find((x) => x.isActive)?.name ?? null) : null,
         // What happened to the workspace that was left: saved; not saved for an
         // ordinary reason (nothing to report); or a save that failed.
         autoSavedVersion: cmd === "switch_workspace" && w.name !== "Chess" && w.name !== "Uni" ? 3 : null,

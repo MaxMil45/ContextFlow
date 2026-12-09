@@ -18,7 +18,7 @@ cf-storage.workspace = true
 cf-detect.workspace = true
 cf-windows.workspace = true
 # `zeroize` also wipes the cipher's own copy of the key when it is dropped.
-aes-gcm = { version = "0.10", features = ["zeroize"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 anyhow.workspace = true
 argon2 = "0.5"
 zeroize = "1"

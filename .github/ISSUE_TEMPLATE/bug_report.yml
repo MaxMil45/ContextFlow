@@ -1,0 +1,54 @@
+name: Bug report
+description: Something didn't come back, came back wrong, or ContextFlow misbehaved.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please don't include private window titles, tab addresses or notes.
+        Security problems go privately instead: see SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+      placeholder: |
+        1. Saved "Focus" with VS Code and two Chrome windows
+        2. Switched to "Uni" and back with Ctrl+Alt+W
+        3. Only one Chrome window came back
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Desktop app
+        - Command line (contextflow)
+        - Desktop icon (contextflow-launch)
+        - Browser extension
+        - Installer
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ContextFlow version
+      description: "\"About ContextFlow\" in Settings, or `contextflow --version`."
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: "Run `winver`. Mention your screens if it's about window placement (count, scaling)."
+      placeholder: "Windows 11 24H2, two screens at 150% and 100%"
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        Settings → Advanced → Save diagnostics report…, or the output of `contextflow doctor`.
+        Read it first and remove anything you don't want to share.
+      render: text

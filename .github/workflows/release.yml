@@ -33,7 +33,20 @@ jobs:
           CONTEXTFLOW_SIGN_THUMBPRINT: ${{ secrets.CONTEXTFLOW_SIGN_THUMBPRINT }}
         run: ./scripts/build-installer.ps1
 
+      # The installer, the standalone command-line program, and their checksums.
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-release | Out-Null
+          Copy-Item target/release/bundle/nsis/*.exe dist-release/
+          Copy-Item target/release/contextflow.exe dist-release/contextflow-${{ github.ref_name }}-x64.exe
+          Get-ChildItem dist-release -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist-release/SHA256SUMS.txt
+          Get-Content dist-release/SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: target/release/bundle/nsis/*.exe
+          files: dist-release/*
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

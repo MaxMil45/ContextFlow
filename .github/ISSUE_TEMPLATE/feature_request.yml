@@ -1,0 +1,22 @@
+name: Idea or feature request
+description: Something ContextFlow should bring back, or do better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The situation, not the solution. What gets in the way today?
+      placeholder: When I switch to my "Uni" workspace I still have to reopen my PDF reader at the right page.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you imagine it working, if you have an idea.
+  - type: textarea
+    id: apps
+    attributes:
+      label: Programs involved
+      description: Names and versions of the apps this is about, if any.

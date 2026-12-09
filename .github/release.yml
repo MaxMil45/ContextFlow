@@ -1,0 +1,14 @@
+# Sections for the automatically generated release notes, by pull request label.
+changelog:
+  exclude:
+    labels: ["skip-changelog"]
+    authors: ["dependabot"]
+  categories:
+    - title: New
+      labels: ["enhancement", "feature"]
+    - title: Fixed
+      labels: ["bug", "fix"]
+    - title: Documentation
+      labels: ["documentation"]
+    - title: Other changes
+      labels: ["*"]

@@ -1,11 +1,28 @@
+<div align="center">
+
+<img src="app/app-icon.png" alt="" width="96" height="96">
+
 # ContextFlow
 
-**Press one key and your whole desk changes.** The apps, windows, browser tabs
-and project folders of the work you are switching to come back exactly where
-they were, and the work you are leaving is saved for later. Windows only, and
-everything stays on your computer.
+**Press one key and your whole desk changes.**
 
-<!-- A 20-second recording of a switch goes here (docs/switch.gif). -->
+The apps, windows, browser tabs and project folders of the work you are
+switching to come back exactly where they were, and the work you are leaving
+is saved for later. Windows only, and everything stays on your computer.
+
+[![CI](https://github.com/MaxMil45/ContextFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/MaxMil45/ContextFlow/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/MaxMil45/ContextFlow?include_prereleases&sort=semver)](https://github.com/MaxMil45/ContextFlow/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows)
+![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange?logo=rust)
+
+[Install](#install) · [What comes back](#what-comes-back) · [Desktop app](#the-desktop-app) · [Commands](docs/COMMANDS.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+
+<img src="docs/images/app.png" alt="The ContextFlow app showing a workspace: where you left off, the apps that come back, and its Git repository" width="900">
+
+</div>
+
+<!-- A 20-second recording of a switch goes here (docs/images/switch.gif). -->
 
 ## Try it
 
@@ -48,7 +65,7 @@ protected your PC. Click **More info**, then **Run anyway**. The source is all
 here, and you can build the same installer yourself:
 
 ```bash
-powershell -File scriptsuild-installer.ps1
+powershell -File scripts\build-installer.ps1
 ```
 
 (see [app/README.md](app/README.md)). Or install just the command-line
@@ -223,3 +240,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 ContextFlow never mutates Git repositories, never overwrites newer files and never stores credentials or cookies. Every restore step reports an explicit status.
 
 It closes a program only if you listed it in a workspace's cleanup rules (see above). Closing always asks the program first; ending one that ignores the request ("force close") is a separate choice you make per program, and the preview and confirmation say that unsaved work in it is lost. A program that answers the request with a dialog box is not ended. Critical Windows programs, and any program running ContextFlow itself, are never closed.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome: see
+[CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately,
+as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option. Unless you explicitly state
+otherwise, any contribution you intentionally submit for inclusion in this
+project, as defined in the Apache-2.0 license, is dual licensed as above,
+without any additional terms or conditions.

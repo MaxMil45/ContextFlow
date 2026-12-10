@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ContextFlow — Press one key and your whole desk changes</title>
+  <meta name="description" content="ContextFlow saves the apps, windows, browser tabs and project folders of each piece of work on Windows, and brings them back exactly where they were with one keystroke.">
+  <meta property="og:title" content="ContextFlow">
+  <meta property="og:description" content="Press one key and your whole desk changes. Workspaces for Windows: apps, windows, tabs and folders come back where they were.">
+  <meta property="og:image" content="assets/app.png">
+  <meta name="theme-color" content="#090a0f">
+  <link rel="icon" href="assets/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+  <div class="grid-bg" aria-hidden="true"></div>
+
+  <header class="nav-wrap">
+    <div class="nav">
+      <a class="brand" href="#top">
+        <img src="assets/icon.png" alt="" width="24" height="24">
+        <span>ContextFlow</span>
+      </a>
+      <nav aria-label="Primary">
+        <a href="#experience">How it works</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#cli">App &amp; CLI</a>
+        <a href="#install">Install</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="nav-github" href="https://github.com/MaxMil45/ContextFlow" aria-label="GitHub repository">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.55v-2.14c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11.02 11.02 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.15v3.19c0 .31.21.66.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+        </a>
+        <a class="btn-sm" href="https://github.com/MaxMil45/ContextFlow/releases">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="badge">
+        <span class="dot" aria-hidden="true"></span>
+        <span>Windows 10 &amp; 11</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span>Free &amp; open source</span>
+      </div>
+
+      <h1>
+        Press one key.<br>
+        <span class="gradient-text">Your whole desk changes.</span>
+      </h1>
+
+      <p class="lead">
+        Save the apps, window positions, browser tabs and project folders of each piece of work.
+        Switch back in seconds—everything stays local on your PC.
+      </p>
+
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/MaxMil45/ContextFlow/releases">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 3.7 10.7 2.5v8.8H2V3.7Zm9.8-1.3L22 1v10.3H11.8V2.4ZM2 12.6h8.7v8.9L2 20.3v-7.7Zm9.8 0H22V23l-10.2-1.4v-9Z"/></svg>
+          <span>Download for Windows</span>
+        </a>
+        <a class="btn ghost" href="https://github.com/MaxMil45/ContextFlow">
+          <span>View on GitHub</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg>
+        </a>
+      </div>
+
+      <p class="shortcut-hint">
+        Summon anywhere with <kbd>Ctrl</kbd><span class="plus">+</span><kbd>Alt</kbd><span class="plus">+</span><kbd>W</kbd>
+      </p>
+
+      <figure class="stage reveal">
+        <div class="stage-bar">
+          <div class="stage-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div class="stage-title">
+            <span class="pill-mini">Writing</span>
+            <span class="arrow" aria-hidden="true">→</span>
+            <span class="pill-mini active">Dev</span>
+            <span class="stage-meta">3 apps · 3.4 s</span>
+          </div>
+          <div class="stage-tag">Unedited capture</div>
+        </div>
+        <div class="stage-media">
+          <img src="assets/switch-real.gif" width="960" height="540"
+            alt="Screen recording: on the Writing desk, Ctrl+Alt+W and “de” switch to Dev; Calculator closes, VS Code, Chrome and Windows Terminal come back in place, and a card says “Dev” is ready, 3 apps, 3.4 s. Then Ctrl+Alt+W and “wr” switch back to Writing.">
+        </div>
+        <figcaption>A real switch, recorded on a real Windows desk. Nothing sped up.</figcaption>
+      </figure>
+    </section>
+
+    <!-- Interactive Desk Switcher + How it works -->
+    <section id="experience" class="section">
+      <div class="section-head reveal">
+        <p class="kicker">How it works</p>
+        <h2>Three workspaces. One quiet desk.</h2>
+        <p class="section-sub">Click a workspace below—or press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>—to see how ContextFlow rearranges your screen and remembers where you left off.</p>
+      </div>
+
+      <div class="desk-demo reveal" data-desk="dev">
+        <!-- Interactive switcher bar -->
+        <div class="switcher-bar" role="tablist" aria-label="Try switching workspaces">
+          <div class="switcher-prompt">
+            <span class="switcher-keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>W</kbd></span>
+            <span class="switcher-query" id="switcher-query">dev</span>
+          </div>
+          <div class="switcher-tabs">
+            <button type="button" class="ws-tab is-active" role="tab" aria-selected="true" data-target="dev">
+              <span class="ws-badge ws-dev">D</span>
+              <span>Dev</span>
+              <span class="ws-key">1</span>
+            </button>
+            <button type="button" class="ws-tab" role="tab" aria-selected="false" data-target="writing">
+              <span class="ws-badge ws-writing">W</span>
+              <span>Writing</span>
+              <span class="ws-key">2</span>
+            </button>
+            <button type="button" class="ws-tab" role="tab" aria-selected="false" data-target="study">
+              <span class="ws-badge ws-study">S</span>
+              <span>Study</span>
+              <span class="ws-key">3</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Minimalist spatial monitor canvas -->
+        <div class="monitor" aria-live="polite">
+          <div class="monitor-screen">
+            <div class="win win-a" id="win-a">
+              <div class="win-top">
+                <span class="win-app" id="win-a-app">VS Code</span>
+                <span class="win-sub" id="win-a-sub">C:\work\spider</span>
+              </div>
+              <div class="win-body win-code" id="win-a-body">
+                <span class="line w-40"></span>
+                <span class="line w-75 accent"></span>
+                <span class="line w-55"></span>
+                <span class="line w-85"></span>
+                <span class="line w-30"></span>
+                <span class="line w-65"></span>
+              </div>
+            </div>
+
+            <div class="win win-b" id="win-b">
+              <div class="win-top">
+                <span class="win-app" id="win-b-app">Chrome</span>
+                <div class="tab-chips" id="win-b-tabs">
+                  <span class="tchip pin">GitHub</span>
+                  <span class="tchip grp-blue">Docs · 3</span>
+                </div>
+              </div>
+              <div class="win-body" id="win-b-body">
+                <span class="line w-60"></span>
+                <span class="line w-85"></span>
+                <span class="line w-50"></span>
+                <span class="line w-70"></span>
+              </div>
+            </div>
+
+            <div class="win win-c" id="win-c">
+              <div class="win-top">
+                <span class="win-app" id="win-c-app">Windows Terminal</span>
+                <span class="win-sub" id="win-c-sub">2 tabs · cargo test</span>
+              </div>
+              <div class="win-body win-term" id="win-c-body">
+                <span class="line w-50 green"></span>
+                <span class="line w-75"></span>
+                <span class="line w-40"></span>
+              </div>
+            </div>
+
+            <!-- ContextFlow corner ready card -->
+            <div class="ready-toast" id="ready-toast">
+              <span class="ready-dot" aria-hidden="true"></span>
+              <div class="ready-text">
+                <strong id="toast-title">“Dev” is ready</strong>
+                <span id="toast-meta">3 apps · retry-fix · “Fixing the retry logic”</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <ol class="steps reveal">
+        <li>
+          <span class="step-num">01</span>
+          <h3>Save what's open</h3>
+          <p>Arrange your windows how you like and press <b>Save what's open now</b>. Untick anything that doesn't belong and leave yourself a quick note.</p>
+        </li>
+        <li>
+          <span class="step-num">02</span>
+          <h3>Make another workspace</h3>
+          <p>Set your desk up for something else—writing, studying, a second project—and save that too. Each workspace keeps its own layout.</p>
+        </li>
+        <li>
+          <span class="step-num">03</span>
+          <h3>Switch in one keystroke</h3>
+          <p>Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd>, type a few letters and press <kbd>Enter</kbd>. The desk you leave is saved first; the next one comes right back.</p>
+        </li>
+      </ol>
+    </section>
+
+    <!-- Capabilities Bento -->
+    <section id="capabilities" class="section">
+      <div class="section-head reveal">
+        <p class="kicker">What comes back</p>
+        <h2>Every detail of your setup, restored.</h2>
+      </div>
+
+      <div class="bento reveal">
+        <article class="bento-cell span-2">
+          <div class="cell-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+          </div>
+          <h3>Every app and window</h3>
+          <p>Apps that aren't running are launched, and every window returns to its exact coordinates and monitor. Nothing opens twice if you switch again, and anything that didn't come back is clearly named.</p>
+        </article>
+
+        <article class="bento-cell">
+          <div class="cell-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+          </div>
+          <h3>Browser tabs &amp; groups</h3>
+          <p>Chrome and Edge reopen with their tabs in the right profile—pinned tabs stay pinned, and tab groups keep their name and colour.</p>
+        </article>
+
+        <article class="bento-cell">
+          <div class="cell-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+          </div>
+          <h3>Projects &amp; folders</h3>
+          <p>VS Code and File Explorer folders, Visual Studio solutions, and JetBrains projects reopen in their own windows.</p>
+        </article>
+
+        <article class="bento-cell">
+          <div class="cell-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>
+          </div>
+          <h3>Terminals</h3>
+          <p>Windows Terminal comes back with a tab per folder, each starting right in the working directory you left it in.</p>
+        </article>
+
+        <article class="bento-cell">
+          <div class="cell-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+          </div>
+          <h3>Focus rules</h3>
+          <p>Distractions can close themselves as you enter a workspace, and each workspace can start and stop its own commands, like a dev server.</p>
+        </article>
+
+        <article class="bento-cell span-3">
+          <div class="cell-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+          </div>
+          <div class="cell-inline">
+            <div>
+              <h3>Where you left off</h3>
+              <p>The note you left, how long ago you saved, and your current Git branch are the very first thing you see when you return.</p>
+            </div>
+            <div class="note-preview" aria-hidden="true">
+              <span class="note-label">WHERE YOU LEFT OFF</span>
+              <span class="note-body">Fixing the retry logic in the fetcher</span>
+              <span class="note-meta">Saved 2 min ago · retry-fix · 4 changed files</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Desktop App + CLI -->
+    <section id="cli" class="section">
+      <div class="split reveal">
+        <div class="split-copy">
+          <p class="kicker">Desktop &amp; terminal</p>
+          <h2>Quiet desktop app. Full command line.</h2>
+          <ul class="feature-list">
+            <li><kbd>Ctrl</kbd>+<kbd>K</kbd> finds any workspace, tab, folder or note.</li>
+            <li><b>Park &amp; resume</b> to handle an interruption and come straight back.</li>
+            <li><b>Picks up after a restart</b> with a quiet checkpoint every 20 minutes.</li>
+            <li><b>Per-display layouts</b>—one arrangement docked, another on the laptop screen.</li>
+            <li><b>Desktop icons</b> that restore a workspace with a double-click.</li>
+          </ul>
+          <div class="cli-card">
+            <div class="cli-head">
+              <span>PowerShell</span>
+              <button type="button" class="copy-btn" id="copy-cli" data-copy="contextflow switch dev">Copy</button>
+            </div>
+            <pre><code><span class="prompt">$</span> contextflow switch dev
+<span class="dim">Saved "Writing" · Restoring "Dev" (3 apps)...</span>
+<span class="ok">✓ "Dev" is ready in 3.4 s</span></code></pre>
+          </div>
+        </div>
+        <div class="shot-wrap">
+          <img class="shot" src="assets/app.png" width="900" height="560" alt="The ContextFlow app showing a workspace: where you left off, the apps that come back, and its Git repository">
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy -->
+    <section class="section">
+      <div class="privacy-band reveal">
+        <div class="privacy-head">
+          <p class="kicker">Private by design</p>
+          <h2>Your workspaces never leave your computer.</h2>
+        </div>
+        <div class="pillars">
+          <div>
+            <h3>One local file</h3>
+            <p>No account, no cloud sync, no background server. Everything lives in a single file on your disk.</p>
+          </div>
+          <div>
+            <h3>Zero telemetry</h3>
+            <p>No analytics or network libraries in the codebase. Window titles can even be kept private.</p>
+          </div>
+          <div>
+            <h3>Safe sharing</h3>
+            <p>Exports can be locked with a passphrase, and imported workspaces require approval before anything runs.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section id="install" class="section">
+      <div class="section-head reveal">
+        <p class="kicker">Get started</p>
+        <h2>Up and running in a minute.</h2>
+      </div>
+
+      <ol class="install-grid reveal">
+        <li>
+          <span class="step-num">01</span>
+          <h3>Download &amp; run</h3>
+          <p>Grab <code>ContextFlow_&lt;version&gt;_x64-setup.exe</code> from the <a href="https://github.com/MaxMil45/ContextFlow/releases">Releases page</a>. It installs for your user only, with no admin prompt.</p>
+        </li>
+        <li>
+          <span class="step-num">02</span>
+          <h3>Allow SmartScreen</h3>
+          <p>The installer isn't code-signed yet, so Windows SmartScreen may pause it. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+        </li>
+        <li>
+          <span class="step-num">03</span>
+          <h3>Browser tabs <span class="opt">optional</span></h3>
+          <p>In ContextFlow open <b>Settings → Capture → Open extension folder</b>. In <code>chrome://extensions</code> turn on <b>Developer mode</b>, click <b>Load unpacked</b> and pick that folder.</p>
+        </li>
+      </ol>
+
+      <div class="cta-banner reveal">
+        <div>
+          <h3>Ready for a cleaner desk?</h3>
+          <p>Free, open source, and built for Windows 10 &amp; 11.</p>
+        </div>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/MaxMil45/ContextFlow/releases">Download for Windows</a>
+          <a class="btn ghost" href="https://github.com/MaxMil45/ContextFlow">Source on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-brand">
+        <img src="assets/icon.png" alt="" width="18" height="18">
+        ContextFlow · MIT / Apache-2.0
+      </span>
+      <nav aria-label="Footer">
+        <a href="https://github.com/MaxMil45/ContextFlow">Source</a>
+        <a href="https://github.com/MaxMil45/ContextFlow/releases">Releases</a>
+        <a href="https://github.com/MaxMil45/ContextFlow/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="https://github.com/MaxMil45/ContextFlow/issues">Report a problem</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

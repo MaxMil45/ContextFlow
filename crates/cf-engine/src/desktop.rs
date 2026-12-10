@@ -78,6 +78,14 @@ pub trait Desktop {
     fn raise(&self, hwnd: isize);
     /// Give a window the keyboard focus, if the system allows it.
     fn focus(&self, hwnd: isize);
+    /// Whether `hwnd` still refers to an open window. Defaults to scanning
+    /// `self.windows()` so fakes need not override it; the real desktop uses
+    /// Win32 `IsWindow` directly without an extra full enumeration.
+    fn is_window_alive(&self, hwnd: isize) -> bool {
+        self.windows()
+            .map(|ws| ws.iter().any(|w| w.hwnd == hwnd))
+            .unwrap_or(true)
+    }
     /// Told when `saved` (a window of the snapshot being restored) has been
     /// put on `hwnd`, so the stacking order can be rebuilt at the end.
     fn placed(&self, _saved: &WindowState, _hwnd: isize) {}
@@ -132,20 +140,12 @@ impl<'a> Timed<'a> {
         for &(_, hwnd) in &stack {
             self.raise(hwnd);
         }
-        let live: Option<std::collections::HashSet<isize>> = self
-            .inner
-            .windows()
-            .ok()
-            .map(|ws| ws.into_iter().map(|w| w.hwnd).collect());
-        let top = match live {
-            Some(ref alive) => stack
-                .iter()
-                .rev()
-                .map(|&(_, h)| h)
-                .find(|h| alive.contains(h))
-                .or_else(|| stack.last().map(|&(_, h)| h)),
-            None => stack.last().map(|&(_, h)| h),
-        };
+        let top = stack
+            .iter()
+            .rev()
+            .map(|&(_, h)| h)
+            .find(|&h| self.inner.is_window_alive(h))
+            .or_else(|| stack.last().map(|&(_, h)| h));
         if let Some(top) = top {
             self.focus(top);
         }
@@ -265,6 +265,9 @@ impl Desktop for Timed<'_> {
     }
     fn focus(&self, hwnd: isize) {
         timed(&self.place, || self.inner.focus(hwnd));
+    }
+    fn is_window_alive(&self, hwnd: isize) -> bool {
+        self.inner.is_window_alive(hwnd)
     }
     fn placed(&self, saved: &WindowState, hwnd: isize) {
         self.claimed.borrow_mut().push(hwnd);
@@ -423,6 +426,10 @@ impl Desktop for WindowsDesktop {
         if !cf_windows::focus_window(hwnd) {
             tracing::debug!(hwnd, "Windows did not allow giving a window the focus");
         }
+    }
+
+    fn is_window_alive(&self, hwnd: isize) -> bool {
+        cf_windows::is_window(hwnd)
     }
 
     fn place(&self, hwnd: isize, rect: Rect, state: DisplayState) -> Result<(), PlaceError> {

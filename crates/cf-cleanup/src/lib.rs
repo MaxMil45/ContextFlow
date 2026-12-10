@@ -48,6 +48,11 @@ pub trait Processes {
     fn protected_pids(&self) -> HashSet<u32>;
     fn logical_cpus(&self) -> usize;
     fn sleep(&self, d: Duration);
+    /// Wait up to `timeout` for any of `targets` (`(pid, started_at)`) to exit.
+    /// Defaults to sleeping `timeout` (used by tests and non-Windows).
+    fn wait_for_exit(&self, _targets: &[(u32, u64)], timeout: Duration) {
+        self.sleep(timeout);
+    }
     /// The ids of every running process. Returns `Err` when the OS snapshot
     /// itself failed, so cleanup never mistakes a snapshot error for "exited".
     fn pids(&self) -> Result<HashSet<u32>, String> {
@@ -101,21 +106,20 @@ fn host_programs(list: &[ProcessInfo], protected: &HashSet<u32>) -> HashSet<Stri
 
 const HOST_REASON: &str = "it is running ContextFlow";
 
-/// The programs that are running now, grouped by name, with their memory and
-/// recent CPU use (measured over `sample`). Programs cleanup would refuse to
-/// close are included but marked, so the UI can show them greyed out.
-pub fn running_apps(procs: &dyn Processes, sample: Duration) -> Vec<RunningApp> {
-    let own_session = procs.own_session();
-    let protected_pids = procs.protected_pids();
-    let before = procs.list();
-    let hosts = host_programs(&before, &protected_pids);
-    let started = Instant::now();
-    procs.sleep(sample);
-    let after = procs.list();
-    let elapsed = started.elapsed().max(Duration::from_millis(1));
-
+/// Aggregate two process snapshots taken `elapsed` apart into grouped
+/// [`RunningApp`] summaries with memory and CPU share.
+pub fn running_apps_from_samples(
+    before: &[ProcessInfo],
+    after: &[ProcessInfo],
+    elapsed: Duration,
+    own_session: Option<u32>,
+    protected_pids: &HashSet<u32>,
+    logical_cpus: usize,
+) -> Vec<RunningApp> {
+    let hosts = host_programs(before, protected_pids);
+    let elapsed = elapsed.max(Duration::from_millis(1));
     let cpu_before: HashMap<u32, u64> = before.iter().map(|p| (p.pid, p.cpu_time_100ns)).collect();
-    let cpus = procs.logical_cpus().max(1) as f64;
+    let cpus = logical_cpus.max(1) as f64;
     // 100 ns ticks used by all processes over the window, as a share of the
     // CPU time available (window length x number of logical processors).
     let available_ticks = elapsed.as_secs_f64() * 10_000_000.0 * cpus;
@@ -123,7 +127,7 @@ pub fn running_apps(procs: &dyn Processes, sample: Duration) -> Vec<RunningApp> 
     let mut groups: BTreeMap<String, RunningApp> = BTreeMap::new();
     for p in after
         .iter()
-        .filter(|p| eligible(p, own_session, &protected_pids))
+        .filter(|p| eligible(p, own_session, protected_pids))
     {
         let used = p
             .cpu_time_100ns
@@ -159,6 +163,26 @@ pub fn running_apps(procs: &dyn Processes, sample: Duration) -> Vec<RunningApp> 
             .then(a.process.cmp(&b.process))
     });
     apps
+}
+
+/// The programs that are running now, grouped by name, with their memory and
+/// recent CPU use (measured over `sample`). Programs cleanup would refuse to
+/// close are included but marked, so the UI can show them greyed out.
+pub fn running_apps(procs: &dyn Processes, sample: Duration) -> Vec<RunningApp> {
+    let own_session = procs.own_session();
+    let protected_pids = procs.protected_pids();
+    let before = procs.list();
+    let started = Instant::now();
+    procs.sleep(sample);
+    let after = procs.list();
+    running_apps_from_samples(
+        &before,
+        &after,
+        started.elapsed(),
+        own_session,
+        &protected_pids,
+        procs.logical_cpus(),
+    )
 }
 
 /// What would happen to one listed program.
@@ -475,11 +499,17 @@ pub fn run(
                 });
             }
         }
-        let waiting = steps.iter().flatten().any(Asked::waits);
-        if !waiting || Instant::now() >= deadline {
+        let waiting: Vec<(u32, u64)> = steps
+            .iter()
+            .flatten()
+            .filter(|a| a.waits())
+            .flat_map(|a| a.remaining.iter().copied())
+            .collect();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if waiting.is_empty() || remaining.is_zero() {
             break;
         }
-        procs.sleep(opts.poll);
+        procs.wait_for_exit(&waiting, opts.poll.min(remaining));
     }
 
     // 3. What is still running: end it (force mode), all at once, and give
@@ -488,7 +518,7 @@ pub fn run(
     // Except a program that is showing a dialog: it is most likely asking
     // whether to save, and ending it would lose that work. It is left running
     // and reported, so the user can answer it.
-    let mut ended = false;
+    let mut terminated: Vec<(u32, u64)> = Vec::new();
     for a in steps.iter_mut().flatten() {
         if a.target.mode == CloseMode::Force {
             for &(pid, started) in &a.remaining {
@@ -499,15 +529,15 @@ pub fn run(
                     a.held_back.push(pid);
                     continue;
                 }
-                ended = true;
+                terminated.push((pid, started));
                 if let Err(e) = procs.terminate(pid, Some(started)) {
                     a.errors.push(e);
                 }
             }
         }
     }
-    if ended {
-        procs.sleep(opts.poll);
+    if !terminated.is_empty() {
+        procs.wait_for_exit(&terminated, opts.poll);
     }
     let running = procs.pids();
 

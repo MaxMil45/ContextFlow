@@ -510,3 +510,64 @@ fn groups_of_reopened_tabs_are_asked_for_in_order_and_pinned_or_open_tabs_are_no
         ]
     );
 }
+
+// ------------------------------------------- what the second placement does
+
+fn recheck_statuses(result: &RestoreRun) -> Vec<(&str, &str)> {
+    result
+        .observations
+        .iter()
+        .filter(|o| o.kind == "recheck")
+        .map(|o| (o.application_id.as_str(), o.status))
+        .collect()
+}
+
+/// A window its browser leaves alone is placed again for nothing: the run
+/// says so, so the wait before that second placement can be tuned.
+#[test]
+fn a_second_placement_that_changes_nothing_is_recorded_as_steady() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "chrome", "Drive"),
+            open_window(12, "chrome", "Docs"),
+        ]),
+        place_moves: true,
+        ..Default::default()
+    };
+    let result = run(&d, &chrome_payload(), &fast());
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    assert_eq!(
+        recheck_statuses(&result),
+        [("chrome", "steady"), ("chrome", "steady")]
+    );
+    // Steady windows are not placed a second time, avoiding synchronous UI-thread IPC.
+    assert_eq!(d.placed.borrow().len(), 2, "{:?}", d.placed.borrow());
+}
+
+/// A window its browser moved after the first placement is put back, and the
+/// run records that the second placement was needed.
+#[test]
+fn a_second_placement_that_puts_a_window_back_is_recorded_as_corrected() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "chrome", "Drive"),
+            open_window(12, "chrome", "Docs"),
+        ]),
+        place_moves: true,
+        nudged_by_app: Some(11),
+        ..Default::default()
+    };
+    let result = run(&d, &chrome_payload(), &fast());
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    let mut statuses = recheck_statuses(&result);
+    statuses.sort();
+    assert_eq!(statuses, [("chrome", "corrected"), ("chrome", "steady")]);
+    // Only the nudged window was placed a second time (2 initial + 1 correction).
+    assert_eq!(d.placed.borrow().len(), 3, "{:?}", d.placed.borrow());
+    // And it really was put back.
+    let open = d.open.borrow();
+    let w = open.iter().find(|w| w.hwnd == 11).unwrap();
+    assert_eq!(w.rect, r(0, 0, 900, 800));
+}

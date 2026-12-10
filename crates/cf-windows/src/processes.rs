@@ -1,10 +1,12 @@
 //! Running processes: list them, ask one to close, end one (Windows only).
 
+use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, BOOL, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    CloseHandle, BOOL, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE,
+    LPARAM, RECT,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -13,7 +15,8 @@ use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
-    TerminateProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    TerminateProcess, WaitForMultipleObjects, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetLastActivePopup, GetWindow, GetWindowLongPtrW,
@@ -70,7 +73,32 @@ fn filetime_u64(f: FILETIME) -> u64 {
     (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
 }
 
-unsafe fn details(pid: u32) -> Details {
+/// Query the full Win32 executable path for an open process handle, reusing
+/// `buf` and only growing it if a path exceeds the current capacity.
+pub(crate) unsafe fn query_image_path_with_buf(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    buf: &mut Vec<u16>,
+) -> Option<String> {
+    if buf.len() < 512 {
+        buf.resize(512, 0);
+    }
+    loop {
+        let mut size = buf.len() as u32;
+        if QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) != 0
+        {
+            return Some(String::from_utf16_lossy(&buf[..size as usize]));
+        }
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if err == Some(ERROR_INSUFFICIENT_BUFFER as i32) && buf.len() < 32_768 {
+            let next = (buf.len() * 2).min(32_768);
+            buf.resize(next, 0);
+            continue;
+        }
+        return None;
+    }
+}
+
+unsafe fn details(pid: u32, buf: &mut Vec<u16>) -> Details {
     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if handle.is_null() {
         // Elevated or protected: nothing can be read, and nothing can be closed.
@@ -81,11 +109,7 @@ unsafe fn details(pid: u32) -> Details {
             started_at_100ns: None,
         };
     }
-    let mut buf = vec![0u16; 32_768];
-    let mut size = buf.len() as u32;
-    let path =
-        (QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) != 0)
-            .then(|| String::from_utf16_lossy(&buf[..size as usize]));
+    let path = query_image_path_with_buf(handle, buf);
 
     let mut counters: PROCESS_MEMORY_COUNTERS = zeroed();
     counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -134,15 +158,30 @@ pub fn process_started_at(pid: u32) -> Option<u64> {
 }
 
 pub fn list_processes() -> std::io::Result<Vec<ProcessInfo>> {
+    let own_session = current_session();
+    let mut buf = vec![0u16; 512];
     Ok(snapshot()?
         .into_iter()
         .map(|e| {
-            // SAFETY: reads a process's details; handles are closed inside.
-            let d = unsafe { details(e.pid) };
             let mut session = 0u32;
             // SAFETY: writes only to `session`.
             let session_id =
                 (unsafe { ProcessIdToSessionId(e.pid, &mut session) } != 0).then_some(session);
+            // Skip opening kernel/idle processes and processes in other login
+            // sessions (e.g. Session 0 services): cleanup only acts in our own
+            // session, and avoiding 150+ doomed OpenProcess calls cuts scan cost.
+            let in_own_session = e.pid > 4 && own_session.is_none_or(|own| session_id == Some(own));
+            // SAFETY: reads a process's details; handles are closed inside.
+            let d = if in_own_session {
+                unsafe { details(e.pid, &mut buf) }
+            } else {
+                Details {
+                    path: None,
+                    ram_bytes: 0,
+                    cpu_time_100ns: 0,
+                    started_at_100ns: None,
+                }
+            };
             ProcessInfo {
                 pid: e.pid,
                 parent_pid: e.parent,
@@ -155,6 +194,37 @@ pub fn list_processes() -> std::io::Result<Vec<ProcessInfo>> {
             }
         })
         .collect())
+}
+
+/// `pid` and every ancestor process that started it, stopping if a supposed
+/// parent started *after* its child (PID reuse). Uses one lightweight ToolHelp
+/// snapshot and only opens the few processes in the ancestry chain.
+pub fn ancestor_pids(start_pid: u32) -> HashSet<u32> {
+    let parents: HashMap<u32, u32> = snapshot()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.pid, e.parent))
+        .collect();
+    let mut out = HashSet::new();
+    let mut pid = start_pid;
+    let mut child_started = process_started_at(pid);
+    while out.insert(pid) {
+        let Some(&parent) = parents.get(&pid) else {
+            break;
+        };
+        if parent == 0 {
+            break;
+        }
+        let parent_started = process_started_at(parent);
+        if let (Some(c), Some(p)) = (child_started, parent_started) {
+            if p > c {
+                break;
+            }
+        }
+        pid = parent;
+        child_started = parent_started;
+    }
+    out
 }
 
 /// The ids of every running process, and nothing else: one system snapshot,
@@ -316,6 +386,65 @@ pub fn terminate_process(pid: u32) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Wait up to `timeout` for any process in `targets` (`(pid, expected_started_at)`)
+/// to exit, verifying creation times so a reused PID counts as exited immediately.
+///
+/// Returns `true` when the wait succeeded (or a target had already exited), or
+/// `false` if no handles could be opened (the caller should fall back to sleep).
+pub fn wait_any_exit(targets: &[(u32, u64)], timeout: Duration) -> bool {
+    const MAX_WAIT: usize = 64;
+    if targets.is_empty() {
+        return true;
+    }
+    let mut handles: Vec<HANDLE> = Vec::with_capacity(targets.len().min(MAX_WAIT));
+    let mut already_exited = false;
+    // SAFETY: all opened handles are closed before returning.
+    unsafe {
+        for &(pid, expected_started_at) in targets.iter().take(MAX_WAIT) {
+            let h = OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if h.is_null() {
+                if std::io::Error::last_os_error().raw_os_error() == Some(87) {
+                    already_exited = true;
+                    break;
+                }
+                continue;
+            }
+            let (mut created, mut exited, mut kernel, mut user): (
+                FILETIME,
+                FILETIME,
+                FILETIME,
+                FILETIME,
+            ) = (zeroed(), zeroed(), zeroed(), zeroed());
+            let same_process =
+                GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0
+                    && filetime_u64(created) == expected_started_at;
+            if !same_process {
+                CloseHandle(h);
+                already_exited = true;
+                break;
+            }
+            handles.push(h);
+        }
+        let waited = if already_exited {
+            true
+        } else if handles.is_empty() {
+            false
+        } else {
+            let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+            WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, ms);
+            true
+        };
+        for h in handles {
+            CloseHandle(h);
+        }
+        waited
+    }
 }
 
 /// End `pid` only if its creation time still matches `expected_started_at`.

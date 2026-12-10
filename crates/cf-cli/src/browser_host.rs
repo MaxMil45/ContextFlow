@@ -34,7 +34,9 @@ fn main() {
             cf_browser::host::serve_requests(
                 &requests,
                 &mut out,
-                std::time::Duration::from_millis(250),
+                // Wakes immediately on filesystem change notifications on Windows;
+                // this interval is only the idle fallback for expired-file cleanup.
+                std::time::Duration::from_secs(30),
                 &|| true,
                 &mut |m| append_log(&log_path, m),
             );

@@ -1,6 +1,6 @@
 //! The real system.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use cf_windows::{PlatformError, ProcessInfo};
@@ -55,37 +55,7 @@ impl Processes for WindowsProcesses {
     /// the app that launched it): closing one would end this very run.
     /// Stops if a supposed parent started *after* its child (PID reuse).
     fn protected_pids(&self) -> HashSet<u32> {
-        let list = self.list();
-        let by_pid: HashMap<u32, (u32, Option<u64>)> = list
-            .iter()
-            .map(|p| (p.pid, (p.parent_pid, p.started_at_100ns)))
-            .collect();
-        let mut out = HashSet::new();
-        let mut pid = std::process::id();
-        let mut child_started = by_pid
-            .get(&pid)
-            .and_then(|&(_, s)| s)
-            .or_else(|| cf_windows::process_started_at(pid));
-        while out.insert(pid) {
-            let Some(&(parent, _)) = by_pid.get(&pid) else {
-                break;
-            };
-            if parent == 0 {
-                break;
-            }
-            let parent_started = by_pid
-                .get(&parent)
-                .and_then(|&(_, s)| s)
-                .or_else(|| cf_windows::process_started_at(parent));
-            if let (Some(c), Some(p)) = (child_started, parent_started) {
-                if p > c {
-                    break;
-                }
-            }
-            pid = parent;
-            child_started = parent_started;
-        }
-        out
+        cf_windows::ancestor_pids(std::process::id())
     }
 
     fn logical_cpus(&self) -> usize {
@@ -94,6 +64,12 @@ impl Processes for WindowsProcesses {
 
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
+    }
+
+    fn wait_for_exit(&self, targets: &[(u32, u64)], timeout: Duration) {
+        if !cf_windows::wait_any_exit(targets, timeout) {
+            std::thread::sleep(timeout);
+        }
     }
 
     /// One system snapshot of ids, without opening any process: about a third

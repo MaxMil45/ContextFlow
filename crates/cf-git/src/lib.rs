@@ -123,11 +123,47 @@ pub fn inspect(path: &Path) -> Result<GitState, GitError> {
     inspect_with_timeout(path, DEFAULT_TIMEOUT)
 }
 
+/// Fast pure-Rust lookup for a normal repository's top-level directory by
+/// walking parent directories for a `.git` folder. Returns `None` for
+/// worktrees/submodules (where `.git` is a file) or non-repositories so the
+/// caller falls back to `git rev-parse --show-toplevel`.
+fn find_toplevel_fast(path: &Path) -> Option<String> {
+    let abs = std::fs::canonicalize(path).ok()?;
+    let start = if abs.is_file() { abs.parent()? } else { &abs };
+    let mut cur = Some(start);
+    while let Some(dir) = cur {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            let s = dir.to_string_lossy();
+            let clean = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{rest}")
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                rest.to_string()
+            } else {
+                s.into_owned()
+            };
+            return Some(native_path(&clean));
+        }
+        if dot_git.is_file() {
+            // Worktree or submodule: let git resolve the exact toplevel.
+            return None;
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
 /// Inspect the repository containing `path`; the inspection is stopped if it
 /// runs longer than `timeout`.
 pub fn inspect_with_timeout(path: &Path, timeout: Duration) -> Result<GitState, GitError> {
     let deadline = Instant::now() + timeout;
-    let toplevel = run_git(path, &["rev-parse", "--show-toplevel"], timeout)?;
+    let toplevel = match find_toplevel_fast(path) {
+        Some(root) => root,
+        None => native_path(
+            run_git(path, &["rev-parse", "--show-toplevel"], timeout)?
+                .trim_end_matches(['\r', '\n']),
+        ),
+    };
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(GitError::Timeout {
@@ -137,7 +173,7 @@ pub fn inspect_with_timeout(path: &Path, timeout: Duration) -> Result<GitState, 
     }
     let status = run_git(path, &["status", "--porcelain=v2", "--branch"], remaining)?;
     let mut state = parse_status_v2(&status);
-    state.repository_path = native_path(toplevel.trim_end_matches(['\r', '\n']));
+    state.repository_path = toplevel;
     tracing::debug!(
         repo = %cf_core::redact::home(&state.repository_path),
         branch = ?state.branch,
@@ -278,6 +314,11 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs
         assert_eq!(s.head_commit.as_ref().map(String::len), Some(40));
         assert_eq!((s.staged, s.modified, s.untracked), (0, 1, 1));
         assert!(!s.repository_path.is_empty());
+        // Subdirectory resolves to the repository root without needing a second git spawn.
+        let sub = repo.join("nested").join("dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_state = inspect(&sub).unwrap();
+        assert_eq!(sub_state.repository_path, s.repository_path);
 
         assert!(inspect(&repo.join("does-not-exist")).is_err());
 

@@ -11,7 +11,10 @@
 
 const HOST = "dev.contextflow.host";
 const BROWSER = /Edg\//.test(navigator.userAgent) ? "msedge" : "chrome";
-const DEBOUNCE_MS = 800;
+// Leading-edge + trailing throttle: the first tab change pushes immediately
+// (so switching right after opening a tab never misses it), while bursts
+// coalesce to at most one push per THROTTLE_MS.
+const THROTTLE_MS = 250;
 const HEARTBEAT_MS = 20000;
 // A pin request is tried for this long: tabs may still be loading.
 const PIN_FOR_MS = 60000;
@@ -22,6 +25,7 @@ const NO_GROUP = -1; // chrome.tabs.TAB_GROUP_ID_NONE
 
 let port = null;
 let debounce = null;
+let lastPushAt = 0;
 let profileIdPromise = null;
 let pushing = false;
 let pushAgain = false;
@@ -105,6 +109,7 @@ async function push() {
       const pid = await profileId();
       const windows = await collect();
       if (!port) return;
+      lastPushAt = Date.now();
       port.postMessage({
         type: "state",
         browser: BROWSER,
@@ -442,8 +447,19 @@ function schedulePins() {
 }
 
 function schedulePush() {
-  clearTimeout(debounce);
-  debounce = setTimeout(push, DEBOUNCE_MS);
+  const elapsed = Date.now() - lastPushAt;
+  if (!debounce && !pushing && elapsed >= THROTTLE_MS) {
+    lastPushAt = Date.now();
+    void push();
+    return;
+  }
+  if (!debounce) {
+    const wait = Math.max(0, THROTTLE_MS - elapsed);
+    debounce = setTimeout(() => {
+      debounce = null;
+      void push();
+    }, wait);
+  }
 }
 
 function connect() {

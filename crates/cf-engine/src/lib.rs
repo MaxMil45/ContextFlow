@@ -23,7 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cf_core::geometry::placement_for;
 use cf_core::{
     ApplicationState, MonitorInfo, RestoreStatus, SnapshotPayload, WindowState, WorkspaceEnv,
 };
@@ -192,6 +191,28 @@ pub struct RestoreRun {
     /// those windows are open, so never saved or sent anywhere.
     #[serde(skip)]
     pub placed_windows: Vec<isize>,
+    /// How windows behaved while being waited for (see [`Observation`]). Kept
+    /// with the run's history so the waits can be tuned from real switches.
+    #[serde(skip)]
+    pub observations: Vec<Observation>,
+}
+
+/// One measurement of how an application's windows behaved during a restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    /// `recheck`: a new browser or editor window placed a second time;
+    /// `status` is `corrected` when that second placement moved it (the app
+    /// had moved it after the first) and `steady` when it changed nothing,
+    /// and `ms` is when it was last seen moving after the first placement (0
+    /// if never seen moving).
+    ///
+    /// `settle`: a started application's windows; `ms` is how long after its
+    /// first window they last changed in number, `status` is `settled` or
+    /// `timed_out`.
+    pub kind: &'static str,
+    pub application_id: String,
+    pub status: &'static str,
+    pub ms: u64,
 }
 
 impl RestoreRun {
@@ -311,6 +332,8 @@ struct Pending<'a> {
     wording: &'static browser::Wording,
     /// Its windows were put in place as soon as the first one showed.
     placed_early: bool,
+    /// When its first new window was seen (a started app only).
+    first_seen: Option<Instant>,
 }
 
 impl<'a> Pending<'a> {
@@ -332,15 +355,23 @@ impl<'a> Pending<'a> {
             tabs: None,
             wording: &browser::TABS,
             placed_early: false,
+            first_seen: None,
         }
     }
 }
+
+/// Longest pause between two looks at the desktop while waiting for windows.
+/// A look costs well under a millisecond (`window_scan_cost` in `cf-windows`
+/// measured 0.17 ms), so a short pause wastes nothing; a long one is time the
+/// user waits after a window is already there (it was 500 ms).
+pub(crate) const POLL_MAX: Duration = Duration::from_millis(50);
 
 /// What the engine is still waiting on: applications that are starting, and
 /// windows to put in place once more (see [`window_open::Recheck`]).
 struct Waiting<'a> {
     apps: Vec<Pending<'a>>,
     rechecks: Vec<window_open::Recheck>,
+    observations: Vec<Observation>,
 }
 
 impl Waiting<'_> {
@@ -519,6 +550,7 @@ pub fn restore(
     let mut waiting = Waiting {
         apps: Vec::new(),
         rechecks: Vec::new(),
+        observations: Vec::new(),
     };
     let mut running_work: Vec<RunningWork> = Vec::new();
     let mut launches: Vec<Launch> = Vec::new();
@@ -976,7 +1008,7 @@ pub fn restore(
             break;
         }
         std::thread::sleep(waiting.sleep_for(poll));
-        poll = (poll * 2).min(Duration::from_millis(500));
+        poll = (poll * 2).min(POLL_MAX);
     }
 
     // Everything is in place. Rebuild the saved stacking order, so the window
@@ -1003,6 +1035,7 @@ pub fn restore(
         phases: timed.phases(began.elapsed()),
         first_window_ms: timed.first_placed_ms(),
         placed_windows: timed.placed_windows(),
+        observations: waiting.observations,
     }
 }
 
@@ -1022,20 +1055,63 @@ fn place_ready(
     // New windows were placed the moment they appeared; place them once more
     // when due, in case their app moved them straight afterwards. A failure
     // here was already reported at the first placement.
-    let now = Instant::now();
     let cancelled = budget.cancelled();
-    waiting.rechecks.retain(|r| {
-        if cancelled || r.due > now {
-            return !cancelled;
+    if cancelled {
+        waiting.rechecks.clear();
+    }
+    if waiting.apps.is_empty() && waiting.rechecks.is_empty() {
+        return;
+    }
+    // One look at the desktop serves both the rechecks and the apps.
+    let windows_res = desktop.windows();
+    let now = Instant::now();
+    let mut fired = Vec::new();
+    let mut steady = Vec::new();
+    waiting.rechecks.retain_mut(|r| {
+        if let Ok(windows) = &windows_res {
+            r.look(windows, now);
+        }
+        if r.due > now {
+            return true;
+        }
+        // If the window is already at its target rect and state, skip the
+        // second synchronous placement call (zero UI-thread IPC stall).
+        if r.is_already_in_place() {
+            steady.push(Observation {
+                kind: "recheck",
+                application_id: r.saved.application_id.clone(),
+                status: "steady",
+                ms: r.moved_ms.unwrap_or(0),
+            });
+            return false;
         }
         let _ = window_open::place_saved(desktop, r.hwnd, &r.saved, monitors);
+        fired.push((
+            r.hwnd,
+            r.saved.application_id.clone(),
+            r.last_seen,
+            r.moved_ms,
+        ));
         false
     });
+    waiting.observations.extend(steady);
+    if !fired.is_empty() {
+        // Did placing it again change anything? Only then was it needed.
+        let after = desktop.windows().unwrap_or_default();
+        for (hwnd, application_id, before, moved_ms) in fired {
+            let now_at = after.iter().find(|w| w.hwnd == hwnd).map(|w| w.rect);
+            let corrected = matches!((before, now_at), (Some(b), Some(a)) if a != b);
+            waiting.observations.push(Observation {
+                kind: "recheck",
+                application_id,
+                status: if corrected { "corrected" } else { "steady" },
+                ms: moved_ms.unwrap_or(0),
+            });
+        }
+    }
     if waiting.apps.is_empty() {
         return;
     }
-    let windows_res = desktop.windows();
-    let now = Instant::now();
     let mut still_waiting = Vec::new();
     for mut p in waiting.apps.drain(..) {
         let timed_out = now.duration_since(p.started) >= opts.timeout || budget.expired();
@@ -1082,6 +1158,9 @@ fn place_ready(
             p.last_count = new_count;
             p.last_change = now;
         }
+        if p.launched && new_count > 0 && p.first_seen.is_none() {
+            p.first_seen = Some(now);
+        }
         let ready =
             !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= opts.settle);
         if cancelled && !ready {
@@ -1090,6 +1169,14 @@ fn place_ready(
         }
 
         if ready || timed_out {
+            if let (true, Some(first)) = (p.launched, p.first_seen) {
+                waiting.observations.push(Observation {
+                    kind: "settle",
+                    application_id: p.app.application_id.clone(),
+                    status: if ready { "settled" } else { "timed_out" },
+                    ms: p.last_change.saturating_duration_since(first).as_millis() as u64,
+                });
+            }
             let report = finish(desktop, &p, &current, monitors, opts.timeout);
             let report = match &p.tabs {
                 Some(t) => browser::merge_into(report, p.wording, t),
@@ -1196,11 +1283,14 @@ fn finish(
 
     let (mut placed, mut denied, mut failed) = (0usize, 0usize, 0usize);
     for (saved, win) in &pairs {
-        let target = if monitors.is_empty() {
-            saved.rect
-        } else {
-            placement_for(&saved.rect, saved.monitor_id.as_deref(), monitors).unwrap_or(saved.rect)
-        };
+        let target = window_open::resolved_target(saved, monitors);
+        // After an early placement, a window that stayed put needs no second
+        // synchronous placement call when settling finishes.
+        if p.placed_early && win.rect == target && win.display_state == saved.display_state {
+            placed += 1;
+            desktop.placed(saved, win.hwnd);
+            continue;
+        }
         match desktop.place(win.hwnd, target, saved.display_state) {
             Ok(()) => {
                 placed += 1;

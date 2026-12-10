@@ -5,9 +5,19 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use cf_core::geometry::placement_for;
-use cf_core::{MonitorInfo, WindowState};
+use cf_core::{DisplayState, MonitorInfo, Rect, WindowState};
+use cf_windows::DiscoveredWindow;
 
 use crate::{window_app_id, Budget, Desktop, PlaceError};
+
+/// Target rectangle for `saved` on the current `monitors`.
+pub(crate) fn resolved_target(saved: &WindowState, monitors: &[MonitorInfo]) -> Rect {
+    if monitors.is_empty() {
+        saved.rect
+    } else {
+        placement_for(&saved.rect, saved.monitor_id.as_deref(), monitors).unwrap_or(saved.rect)
+    }
+}
 
 /// Move `hwnd` to where `saved` was, falling back to an available monitor if
 /// the original one is gone.
@@ -17,11 +27,7 @@ pub(crate) fn place_saved(
     saved: &WindowState,
     monitors: &[MonitorInfo],
 ) -> Result<(), PlaceError> {
-    let target = if monitors.is_empty() {
-        saved.rect
-    } else {
-        placement_for(&saved.rect, saved.monitor_id.as_deref(), monitors).unwrap_or(saved.rect)
-    };
+    let target = resolved_target(saved, monitors);
     let placed = desktop.place(hwnd, target, saved.display_state);
     if placed.is_ok() {
         desktop.placed(saved, hwnd);
@@ -43,7 +49,37 @@ const RECHECK_MAX: Duration = Duration::from_millis(750);
 pub(crate) struct Recheck {
     pub hwnd: isize,
     pub saved: WindowState,
+    /// Target rectangle resolved against the current monitor layout.
+    pub target: Rect,
     pub due: Instant,
+    /// When it was first put in place.
+    pub placed_at: Instant,
+    /// Where it was the last time the desktop was looked at.
+    pub last_seen: Option<Rect>,
+    /// Display state the last time the desktop was looked at.
+    pub last_state: Option<DisplayState>,
+    /// When it was last seen moving, in ms after it was first put in place.
+    pub moved_ms: Option<u64>,
+}
+
+impl Recheck {
+    /// Note where the window is now, and whether it moved since the last look.
+    pub(crate) fn look(&mut self, windows: &[DiscoveredWindow], now: Instant) {
+        let Some(w) = windows.iter().find(|w| w.hwnd == self.hwnd) else {
+            return;
+        };
+        if self.last_seen.is_some_and(|seen| seen != w.rect) {
+            self.moved_ms = Some(now.duration_since(self.placed_at).as_millis() as u64);
+        }
+        self.last_seen = Some(w.rect);
+        self.last_state = Some(w.display_state);
+    }
+
+    /// Whether the window is already observed at its target rect and state,
+    /// so placing it again would be a redundant synchronous OS call.
+    pub(crate) fn is_already_in_place(&self) -> bool {
+        self.last_seen == Some(self.target) && self.last_state == Some(self.saved.display_state)
+    }
 }
 
 /// Put a window that has just appeared in its saved place now, and schedule
@@ -56,12 +92,20 @@ pub(crate) fn place_new(
     settle: Duration,
     rechecks: &mut Vec<Recheck>,
 ) -> Result<(), PlaceError> {
-    let placed = place_saved(desktop, hwnd, saved, monitors);
+    let target = resolved_target(saved, monitors);
+    let placed = desktop.place(hwnd, target, saved.display_state);
     if placed.is_ok() {
+        desktop.placed(saved, hwnd);
+        let now = Instant::now();
         rechecks.push(Recheck {
             hwnd,
             saved: saved.clone(),
-            due: Instant::now() + settle.min(RECHECK_MAX),
+            target,
+            due: now + settle.min(RECHECK_MAX),
+            placed_at: now,
+            last_seen: None,
+            last_state: None,
+            moved_ms: None,
         });
     }
     placed
@@ -108,6 +152,6 @@ pub(crate) fn wait_for_new_window(
             return None;
         }
         std::thread::sleep(poll.min(remaining));
-        poll = (poll * 2).min(Duration::from_millis(500));
+        poll = (poll * 2).min(crate::POLL_MAX);
     }
 }

@@ -212,15 +212,60 @@ pub struct Status {
     pub extension_unpacked: bool,
 }
 
+/// Whether `HKCU\<subkey>` exists and has a default value, read directly via
+/// Win32 Registry APIs (avoiding ~35 ms per `reg.exe` subprocess).
+#[cfg(windows)]
+fn hkcu_default_value_exists(subkey: &str) -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+    };
+    let wide: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+    // SAFETY: NUL-terminated UTF-16 subkey; `hkey` is closed before returning.
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            wide.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != 0
+        {
+            return false;
+        }
+        let mut val_type = 0u32;
+        let mut size = 0u32;
+        let rc = RegQueryValueExW(
+            hkey,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut val_type,
+            std::ptr::null_mut(),
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        rc == 0
+    }
+}
+
+#[cfg(not(windows))]
+fn hkcu_default_value_exists(subkey: &str) -> bool {
+    let key = format!(r"HKCU\{subkey}");
+    reg(&["query", &key, "/ve"])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn subkey_of(hkcu_path: &str) -> &str {
+    hkcu_path.strip_prefix(r"HKCU\").unwrap_or(hkcu_path)
+}
+
 pub fn status() -> Status {
     let registered = REGISTRY_KEYS
         .iter()
         .map(|(name, base)| {
-            let key = format!(r"{base}\{HOST_NAME}");
-            let ok = reg(&["query", &key, "/ve"])
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            (*name, ok)
+            let subkey = format!(r"{}\{HOST_NAME}", subkey_of(base));
+            (*name, hkcu_default_value_exists(&subkey))
         })
         .collect();
     Status {

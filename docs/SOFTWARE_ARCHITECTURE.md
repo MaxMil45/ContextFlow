@@ -666,7 +666,10 @@ constant); its windows are then placed again, and only then is it reported.
 > splash screen, the real window jumps into place a moment later instead of
 > appearing there directly.
 
-**Polling** starts at 25 ms and doubles up to 500 ms (constant).
+**Polling** starts at 25 ms and doubles up to 50 ms (`POLL_MAX`). A look at
+the desktop costs well under a millisecond (0.17 ms measured), so short
+polls cost nothing; the earlier 500 ms ceiling could leave a ready window
+unnoticed for up to half a second.
 
 > **Why polling and not events.** Windows has event hooks for window
 > creation (`SetWinEventHook`), but polling is simpler, easy to fake in tests,
@@ -1257,6 +1260,31 @@ they appear and the pause paid once at the end, the same switch should show
 its first window after roughly 0.35 s and finish in roughly 1.2–1.4 s
 (estimate; not yet measured).
 
+Measured since (December 2026, eight Chess restores in the history): ready
+in 1.2–2.0 s (3.9 s once, on a slow Chrome start), first window after
+0.19–0.87 s. The time from the first window to "ready" is nearly constant
+at 0.9–1.1 s: the 750 ms second placement plus polling and placing. A started
+app that isn't a browser pays the 1.5 s settle instead.
+
+Each run now also records how windows behaved while being waited for, as
+extra steps of the run (readers of the history ignore them):
+
+* `recheck`: a new browser or editor window placed a second time; status
+  `corrected` when that changed its position (its app had moved it),
+  `steady` when it changed nothing. `duration_ms` is when it was last seen
+  moving after the first placement (0 = not seen moving).
+* `settle`: a started application; `duration_ms` is how long after its first
+  window the number of its windows last changed; status `settled` or
+  `timed_out`.
+
+These decide how far the 750 ms and 1.5 s waits can safely come down:
+
+```sql
+SELECT component_type, component_identifier, status, COUNT(*),
+       MAX(duration_ms) FROM restore_steps
+ WHERE component_type IN ('recheck', 'settle') GROUP BY 1, 2, 3;
+```
+
 ### 11.3 What scales with what
 
 * Restore time ≈ slowest app to settle, plus browser/editor windows opened
@@ -1282,7 +1310,7 @@ its first window after roughly 0.35 s and finish in roughly 1.2–1.4 s
 | # | Weak spot | Effect | Suggested direction |
 |---|---|---|---|
 | 1 | Editors and browsers are identified by **title** | Ambiguous or changed titles mean "not saved" or a window paired with the wrong saved position. Explorer no longer has this problem (it is matched by window handle). | Not by command line (VS Code and other Electron apps run one process for all windows), and not by window class (all windows of an app share it). Candidates: more signals together (position, process start order), or an extension for VS Code. |
-| 2 | **Polling** the desktop | Up to 500 ms delay before a ready window is noticed; repeated scans. | WinEvent hooks (`EVENT_OBJECT_SHOW`, `EVENT_OBJECT_LOCATIONCHANGE`) feeding a live model of the desktop in the tray app. |
+| 2 | **Polling** the desktop | Up to 50 ms delay before a ready window is noticed (500 ms before December 2026); repeated, cheap scans. | WinEvent hooks (`EVENT_OBJECT_SHOW`, `EVENT_OBJECT_LOCATIONCHANGE`) feeding a live model of the desktop in the tray app. |
 | 3 | **Progress isn't streamed over the pipe** | Icon launches show live progress on the on-screen card (the app serves them); the plain CLI prints its progress lines only at the end. | Send progress frames before the final reply (a protocol v3). |
 | 4 | **Many database connections** | Each program re-reads config and schema. | Let the tray app own the only connection; others ask over the pipe. |
 | 5 | **Browser extension needs Developer mode** | The biggest setup hurdle for a new user. | Publish to the Chrome and Edge stores; add their extension ids to the host's allowed list. |
@@ -1467,7 +1495,7 @@ Requests name a workspace, never a path, program or command line. Details:
 | Whole-restore limit | 120 s | config `timeouts.restore_overall_secs` |
 | Settle after a started app's windows stop changing (final placement) | 1.5 s | `RestoreOptions::default` |
 | Second placement of a new browser/editor window | after ≤ 750 ms | `window_open.rs` |
-| Poll interval | 25 ms → 500 ms | `cf-engine` |
+| Poll interval | 25 ms → 50 ms | `cf-engine` (`POLL_MAX`) |
 | Closing a program nicely | 6 s | `cf-cleanup` |
 | CPU sample for the cleanup preview | 600 ms, reused for 3 s | `session.rs` |
 | Live tab file freshness | 120 s (extension sends every 20 s) | `cf-browser` |

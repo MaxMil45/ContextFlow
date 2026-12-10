@@ -109,114 +109,139 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         BUILTIN_EXCLUDED_PROCESSES.contains(&id) || user_excluded.iter().any(|e| e == id)
     };
 
-    if opts.include_windows {
-        match cf_windows::enumerate_monitors() {
-            Ok(m) => payload.monitors = m,
-            Err(e) => {
-                component_failed = true;
-                warnings.push(format!("monitors: {e}"));
-            }
-        }
-        match cf_windows::enumerate_windows() {
-            Ok(windows) => {
-                let own_pid = std::process::id();
-                let mut apps: BTreeMap<String, ApplicationState> = BTreeMap::new();
-                for w in windows {
-                    if w.process_id == own_pid || w.rect.width <= 0 || w.rect.height <= 0 {
-                        continue;
-                    }
-                    let Some(exe) = w.executable_path.clone() else {
-                        warnings.push(format!(
-                            "a window of process {} was skipped: the process is not accessible (probably running as administrator)",
-                            w.process_id
-                        ));
-                        continue;
-                    };
-                    let app_id = application_id(&exe);
-                    if is_excluded_process(&app_id)
-                        || (!opts.only.is_empty() && !opts.only.contains(&app_id))
-                    {
-                        continue;
-                    }
-                    if opts.rules.title_is_excluded(&w.title) {
-                        excluded_windows += 1;
-                        continue;
-                    }
-                    apps.entry(app_id.clone()).or_insert_with(|| {
-                        // Microsoft Store apps are started by package id; save it
-                        // now so restore still works after the app updates.
-                        let aumid = cf_windows::packaged_app_id(&exe);
-                        // A window may belong to a helper process (Steam's
-                        // steamwebhelper.exe) that does nothing when started on
-                        // its own: save the program from the same install that
-                        // started it. The application id stays the window's own,
-                        // so restore still recognises the window.
-                        let executable_path = if aumid.is_some() {
-                            exe
-                        } else {
-                            let ancestors = cf_windows::process_ancestors(w.process_id);
-                            cf_engine::launcher_from_ancestry(&exe, &ancestors).unwrap_or(exe)
-                        };
-                        ApplicationState {
-                            application_id: app_id.clone(),
-                            executable_path,
-                            launch_arguments: Vec::new(),
-                            working_directory: None,
-                            adapter_id: aumid.as_ref().map(|_| "packaged-app".to_string()),
-                            adapter_state: aumid
-                                .map(|id| serde_json::json!({ "aumid": id }))
-                                .unwrap_or(serde_json::Value::Null),
-                        }
-                    });
-                    // A minimized window reopens minimized; --unminimize saves it as normal.
-                    let display_state =
-                        if opts.unminimize && w.display_state == DisplayState::Minimized {
-                            DisplayState::Normal
-                        } else {
-                            w.display_state
-                        };
-                    if display_state == DisplayState::Minimized {
-                        minimized_windows += 1;
-                    }
-                    handles.push(w.hwnd);
-                    processes.push(w.process_id);
-                    payload.windows.push(WindowState {
-                        application_id: app_id,
-                        title: w.title,
-                        window_class: Some(w.class_name),
-                        monitor_id: w.monitor_id,
-                        rect: w.rect,
-                        display_state,
-                    });
-                }
-                payload.applications = apps.into_values().collect();
-            }
-            Err(e) => {
-                component_failed = true;
-                warnings.push(format!("windows: {e}"));
-            }
-        }
-    }
-
     let mut browser_tabs = Vec::new();
-    if opts.include_windows && opts.browser.capture_tabs {
-        if let Some(dir) = &opts.browser_state_dir {
-            attach_browser_tabs(
-                &mut payload,
-                opts.browser,
-                dir,
-                &mut warnings,
-                &mut browser_tabs,
-            );
-        }
-    }
 
-    if opts.include_windows {
-        attach_open_paths(&mut payload, &handles, &opts.detect, &mut warnings);
-    }
+    // Overlap Git subprocesses (and multiple repos) with desktop window,
+    // browser tab, and editor path discovery.
+    let git_results: Vec<(&PathBuf, Result<cf_core::GitState, cf_git::GitError>)> =
+        std::thread::scope(|scope| {
+            let git_handles: Vec<_> = opts
+                .repos
+                .iter()
+                .map(|repo| {
+                    let timeout = opts.git_timeout;
+                    scope.spawn(move || (repo, cf_git::inspect_with_timeout(repo, timeout)))
+                })
+                .collect();
 
-    for repo in opts.repos {
-        match cf_git::inspect_with_timeout(repo, opts.git_timeout) {
+            if opts.include_windows {
+                match cf_windows::enumerate_monitors() {
+                    Ok(m) => payload.monitors = m,
+                    Err(e) => {
+                        component_failed = true;
+                        warnings.push(format!("monitors: {e}"));
+                    }
+                }
+                match cf_windows::enumerate_windows() {
+                    Ok(windows) => {
+                        let own_pid = std::process::id();
+                        let mut apps: BTreeMap<String, ApplicationState> = BTreeMap::new();
+                        // Take at most one OS process snapshot for all ancestry lookups.
+                        let mut process_tree: Option<cf_windows::ProcessTree> = None;
+                        for w in windows {
+                            if w.process_id == own_pid || w.rect.width <= 0 || w.rect.height <= 0 {
+                                continue;
+                            }
+                            let Some(exe) = w.executable_path.clone() else {
+                                warnings.push(format!(
+                                    "a window of process {} was skipped: the process is not accessible (probably running as administrator)",
+                                    w.process_id
+                                ));
+                                continue;
+                            };
+                            let app_id = application_id(&exe);
+                            if is_excluded_process(&app_id)
+                                || (!opts.only.is_empty() && !opts.only.contains(&app_id))
+                            {
+                                continue;
+                            }
+                            if opts.rules.title_is_excluded(&w.title) {
+                                excluded_windows += 1;
+                                continue;
+                            }
+                            apps.entry(app_id.clone()).or_insert_with(|| {
+                                // Microsoft Store apps are started by package id; save it
+                                // now so restore still works after the app updates.
+                                let aumid = cf_windows::packaged_app_id(&exe);
+                                // A window may belong to a helper process (Steam's
+                                // steamwebhelper.exe) that does nothing when started on
+                                // its own: save the program from the same install that
+                                // started it. The application id stays the window's own,
+                                // so restore still recognises the window.
+                                let executable_path = if aumid.is_some() {
+                                    exe
+                                } else {
+                                    let tree = process_tree
+                                        .get_or_insert_with(cf_windows::ProcessTree::snapshot);
+                                    let ancestors = tree.ancestors(w.process_id);
+                                    cf_engine::launcher_from_ancestry(&exe, &ancestors)
+                                        .unwrap_or(exe)
+                                };
+                                ApplicationState {
+                                    application_id: app_id.clone(),
+                                    executable_path,
+                                    launch_arguments: Vec::new(),
+                                    working_directory: None,
+                                    adapter_id: aumid.as_ref().map(|_| "packaged-app".to_string()),
+                                    adapter_state: aumid
+                                        .map(|id| serde_json::json!({ "aumid": id }))
+                                        .unwrap_or(serde_json::Value::Null),
+                                }
+                            });
+                            // A minimized window reopens minimized; --unminimize saves it as normal.
+                            let display_state =
+                                if opts.unminimize && w.display_state == DisplayState::Minimized {
+                                    DisplayState::Normal
+                                } else {
+                                    w.display_state
+                                };
+                            if display_state == DisplayState::Minimized {
+                                minimized_windows += 1;
+                            }
+                            handles.push(w.hwnd);
+                            processes.push(w.process_id);
+                            payload.windows.push(WindowState {
+                                application_id: app_id,
+                                title: w.title,
+                                window_class: Some(w.class_name),
+                                monitor_id: w.monitor_id,
+                                rect: w.rect,
+                                display_state,
+                            });
+                        }
+                        payload.applications = apps.into_values().collect();
+                    }
+                    Err(e) => {
+                        component_failed = true;
+                        warnings.push(format!("windows: {e}"));
+                    }
+                }
+            }
+
+            if opts.include_windows && opts.browser.capture_tabs {
+                if let Some(dir) = &opts.browser_state_dir {
+                    attach_browser_tabs(
+                        &mut payload,
+                        opts.browser,
+                        dir,
+                        &mut warnings,
+                        &mut browser_tabs,
+                    );
+                }
+            }
+
+            if opts.include_windows {
+                attach_open_paths(&mut payload, &handles, &opts.detect, &mut warnings);
+            }
+
+            git_handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect()
+        });
+
+    for (repo, res) in git_results {
+        match res {
             Ok(state) => payload.git.push(state),
             Err(e) => {
                 component_failed = true;

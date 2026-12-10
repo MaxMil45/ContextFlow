@@ -111,10 +111,35 @@ struct Fake {
     /// Windows raised, in order, and windows given the focus.
     raised: RefCell<Vec<isize>>,
     focused: RefCell<Vec<isize>>,
+    /// When set, a launched app's windows appear this long after the launch
+    /// instead of at once (a slow-starting program).
+    appear_after: Option<Duration>,
+    /// Windows launched but not shown yet: (when they appear, the window).
+    late: RefCell<Vec<(std::time::Instant, DiscoveredWindow)>>,
+    /// When true, placing a window moves it in `open`, as on a real desktop.
+    place_moves: bool,
+    /// This window is moved a little by its app just after it is first placed
+    /// (as browsers sometimes do), so the second placement has work to do.
+    nudged_by_app: Option<isize>,
+    nudge_pending: RefCell<bool>,
 }
 
 impl Desktop for Fake {
     fn windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
+        let now = std::time::Instant::now();
+        let mut late = self.late.borrow_mut();
+        let (due, waiting): (Vec<_>, Vec<_>) = late.drain(..).partition(|(at, _)| *at <= now);
+        *late = waiting;
+        self.open
+            .borrow_mut()
+            .extend(due.into_iter().map(|(_, w)| w));
+        if self.nudge_pending.replace(false) {
+            for w in self.open.borrow_mut().iter_mut() {
+                if Some(w.hwnd) == self.nudged_by_app {
+                    w.rect.x += 7;
+                }
+            }
+        }
         Ok(self.open.borrow().clone())
     }
     fn other_desktop_windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
@@ -239,7 +264,15 @@ impl Desktop for Fake {
         self.events.borrow_mut().push(format!("launch:{id}"));
         for (app, wins) in &self.on_launch {
             if *app == id {
-                self.open.borrow_mut().extend(wins.clone());
+                match self.appear_after {
+                    Some(after) => {
+                        let at = std::time::Instant::now() + after;
+                        self.late
+                            .borrow_mut()
+                            .extend(wins.iter().map(|w| (at, w.clone())));
+                    }
+                    None => self.open.borrow_mut().extend(wins.clone()),
+                }
             }
         }
         Ok(1)
@@ -254,8 +287,17 @@ impl Desktop for Fake {
         if self.denied.contains(&hwnd) {
             return Err(PlaceError::AccessDenied);
         }
+        let first = !self.placed.borrow().iter().any(|(h, _, _)| *h == hwnd);
         self.placed.borrow_mut().push((hwnd, rect, state));
         self.events.borrow_mut().push(format!("place:{hwnd}"));
+        if self.place_moves {
+            for w in self.open.borrow_mut().iter_mut().filter(|w| w.hwnd == hwnd) {
+                w.rect = rect;
+            }
+        }
+        if first && self.nudged_by_app == Some(hwnd) {
+            *self.nudge_pending.borrow_mut() = true;
+        }
         Ok(())
     }
 }
@@ -1023,6 +1065,72 @@ fn a_started_app_is_placed_when_it_shows_and_again_when_settled() {
     assert!(placed
         .iter()
         .all(|(h, rect, _)| *h == 3 && *rect == r(100, 100, 400, 300)));
+}
+
+/// A window that shows late is noticed soon after it appears: the wait
+/// between looks stays short, so no more than a moment is lost after the app
+/// is ready (it used to grow to half a second).
+#[test]
+fn a_slow_window_is_noticed_soon_after_it_appears() {
+    let p = SnapshotPayload {
+        applications: vec![app("notes")],
+        windows: vec![saved_window("notes", "Todo", r(100, 100, 400, 300), "M1")],
+        ..Default::default()
+    };
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        on_launch: vec![("notes".into(), vec![open_window(3, "notes", "Todo")])],
+        appear_after: Some(Duration::from_millis(700)),
+        ..Default::default()
+    };
+    let opts = RestoreOptions {
+        timeout: Duration::from_secs(5),
+        ..fast()
+    };
+    let started = std::time::Instant::now();
+    let result = run(&d, &p, &opts);
+    let took = started.elapsed();
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    // 700 ms to appear + 20 ms settle, plus at most two short polls (and
+    // headroom for a busy test machine). With 500 ms polls this took ~1.3 s.
+    assert!(took < Duration::from_millis(950), "took {took:?}");
+}
+
+/// A started app's run records how long its windows kept changing after the
+/// first one showed, so the settle wait can be tuned from real switches.
+#[test]
+fn how_long_a_started_app_took_to_settle_is_recorded() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        on_launch: vec![
+            ("code".into(), vec![open_window(1, "code", "main.rs")]),
+            ("chrome".into(), vec![open_window(2, "chrome", "Docs")]),
+            ("notes".into(), vec![open_window(3, "notes", "Todo")]),
+        ],
+        ..Default::default()
+    };
+    let result = run(&d, &payload(), &fast());
+    let mut settled: Vec<(&str, &str)> = result
+        .observations
+        .iter()
+        .filter(|o| o.kind == "settle")
+        .map(|o| (o.application_id.as_str(), o.status))
+        .collect();
+    settled.sort();
+    assert_eq!(
+        settled,
+        [
+            ("chrome", "settled"),
+            ("code", "settled"),
+            ("notes", "settled")
+        ]
+    );
+    // Their one window never changed after it showed.
+    assert!(result
+        .observations
+        .iter()
+        .filter(|o| o.kind == "settle")
+        .all(|o| o.ms == 0));
 }
 
 // ------------------------------------------------- stacking order and focus

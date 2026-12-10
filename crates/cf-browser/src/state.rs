@@ -45,13 +45,20 @@ pub fn write_state(dir: &Path, state: &LiveState) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(dir)?;
     let path = state_file(dir, &state.browser, &state.profile_id);
-    write_atomic(&path, &serde_json::to_vec(state)?)
+    // Live tab state is ephemeral (rewritten on every heartbeat and removed on
+    // browser exit). Atomic temp-file + rename prevents torn reads without
+    // forcing a FlushFileBuffers barrier on the SSD every 20 seconds.
+    write_atomic_impl(&path, &serde_json::to_vec(state)?, false)
 }
 
 /// Write `bytes` to `path` so a reader sees the old file or the new one, never
 /// half of one: written to a unique sibling temp file, flushed to disk, then
 /// renamed over `path`.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_impl(path, bytes, true)
+}
+
+fn write_atomic_impl(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -64,7 +71,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if sync {
+            f.sync_all()?;
+        }
         drop(f);
         std::fs::rename(&tmp, path)?;
         Ok(())

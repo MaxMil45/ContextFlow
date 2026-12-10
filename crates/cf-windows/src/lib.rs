@@ -169,6 +169,21 @@ pub fn running_pids() -> Result<std::collections::HashSet<u32>> {
     }
 }
 
+/// `pid` and every ancestor process that started it (stopping on PID reuse).
+/// Cheaper than `list_processes` because it only opens the processes in the chain.
+pub fn ancestor_pids(pid: u32) -> std::collections::HashSet<u32> {
+    #[cfg(windows)]
+    {
+        processes::ancestor_pids(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = std::collections::HashSet::new();
+        out.insert(pid);
+        out
+    }
+}
+
 /// Process creation time (100 ns since 1601-01-01 UTC), or `None` when the
 /// process has exited or cannot be inspected.
 pub fn process_started_at(pid: u32) -> Option<u64> {
@@ -238,6 +253,21 @@ pub fn terminate_process(pid: u32) -> Result<()> {
     }
 }
 
+/// Wait up to `timeout` for any of `targets` (`(pid, started_at_100ns)`) to
+/// exit, returning immediately if one exits or its PID was already reused.
+/// Returns `false` off Windows or when no handles could be opened.
+pub fn wait_any_exit(targets: &[(u32, u64)], timeout: std::time::Duration) -> bool {
+    #[cfg(windows)]
+    {
+        processes::wait_any_exit(targets, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (targets, timeout);
+        false
+    }
+}
+
 /// End `pid` only if its creation time still equals `expected_started_at`,
 /// preventing a reused PID from killing an unrelated new process. If the
 /// process has already exited (or its PID was reused), returns `Ok(())`.
@@ -253,6 +283,24 @@ pub fn terminate_process_checked(pid: u32, expected_started_at: u64) -> Result<(
     }
 }
 
+/// A single snapshot of the system's process parent map, reusable across
+/// multiple [`ProcessTree::ancestors`] queries without retaking the snapshot.
+#[cfg(windows)]
+pub use ancestry::ProcessTree;
+
+#[cfg(not(windows))]
+pub struct ProcessTree;
+
+#[cfg(not(windows))]
+impl ProcessTree {
+    pub fn snapshot() -> Self {
+        Self
+    }
+    pub fn ancestors(&self, _pid: u32) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// Executable paths of the programs that started process `pid`, parent
 /// first. Empty when unknown (or not on Windows).
 pub fn process_ancestors(pid: u32) -> Vec<String> {
@@ -264,6 +312,19 @@ pub fn process_ancestors(pid: u32) -> Vec<String> {
     {
         let _ = pid;
         Vec::new()
+    }
+}
+
+/// Whether `hwnd` still refers to a live window. Always `false` off Windows.
+pub fn is_window(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        control::is_window(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
     }
 }
 
@@ -563,6 +624,31 @@ mod tests {
         for m in &monitors {
             assert!(m.rect.width > 0 && m.rect.height > 0);
         }
+    }
+
+    #[test]
+    fn wait_any_exit_wakes_immediately_when_a_process_exits() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn cmd.exe");
+        let pid = child.id();
+        let started = process_started_at(pid).unwrap_or(0);
+        let began = Instant::now();
+        // A 10-second timeout proves WaitForMultipleObjects wakes on exit.
+        assert!(wait_any_exit(&[(pid, started)], Duration::from_secs(10)));
+        let _ = child.wait();
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "took {:?}, expected immediate exit wakeup",
+            began.elapsed()
+        );
     }
 
     #[test]

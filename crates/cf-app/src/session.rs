@@ -356,12 +356,18 @@ fn alongside<T, R: Default + Send>(
     })
 }
 
-/// How long [`preview_cleanup`] watches programs to estimate their CPU use.
+/// How long [`preview_cleanup`] watches programs to estimate their CPU use
+/// when no recent baseline reading is cached yet.
 const CPU_SAMPLE: Duration = Duration::from_millis(600);
 
 /// A sample younger than this is reused, so opening several workspaces (or both
-/// sides of one) does not repeat the 600 ms measurement.
+/// sides of one) does not repeat the measurement.
 const SAMPLE_MAX_AGE: Duration = Duration::from_secs(3);
+
+/// A previous raw process snapshot within this window lets a fresh reading
+/// compute CPU use from the delta in a single scan with zero sleep.
+const DELTA_MIN_AGE: Duration = Duration::from_millis(200);
+const DELTA_MAX_AGE: Duration = Duration::from_secs(15);
 
 /// The running programs with memory and recent CPU use, measured at most once
 /// per [`SAMPLE_MAX_AGE`]. Concurrent callers wait for the one measurement in
@@ -371,20 +377,80 @@ pub fn running_apps_cached() -> Vec<cf_cleanup::RunningApp> {
 }
 
 /// [`running_apps_cached`], or a new measurement when `fresh` (the Refresh button).
+///
+/// When a prior raw process snapshot exists between [`DELTA_MIN_AGE`] and
+/// [`DELTA_MAX_AGE`] old, CPU% is computed directly from the delta against one
+/// new snapshot (zero blocking sleep).
 pub fn running_apps_sampled(fresh: bool) -> Vec<cf_cleanup::RunningApp> {
+    use cf_cleanup::Processes as _;
     use std::sync::{Mutex, OnceLock};
-    use std::time::Instant;
-    type Sample = Option<(Instant, Vec<cf_cleanup::RunningApp>)>;
-    static CACHE: OnceLock<Mutex<Sample>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, apps)) = slot.as_ref().filter(|_| !fresh) {
+    struct State {
+        cached: Option<(Instant, Vec<cf_cleanup::RunningApp>)>,
+        baseline: Option<(Instant, Vec<cf_windows::ProcessInfo>)>,
+    }
+    static CACHE: OnceLock<Mutex<State>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(State {
+            cached: None,
+            baseline: None,
+        })
+    });
+    let mut state = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, apps)) = state.cached.as_ref().filter(|_| !fresh) {
         if at.elapsed() < SAMPLE_MAX_AGE {
             return apps.clone();
         }
     }
-    let apps = cf_cleanup::running_apps(&WindowsProcesses, CPU_SAMPLE);
-    *slot = Some((Instant::now(), apps.clone()));
+    let own_session = WindowsProcesses.own_session();
+    let protected_pids = WindowsProcesses.protected_pids();
+    let cpus = WindowsProcesses.logical_cpus();
+    let apps = if let Some((prev_at, prev)) = state.baseline.as_ref() {
+        let elapsed = prev_at.elapsed();
+        if elapsed >= DELTA_MIN_AGE && elapsed <= DELTA_MAX_AGE {
+            let after = WindowsProcesses.list();
+            let apps = cf_cleanup::running_apps_from_samples(
+                prev,
+                &after,
+                elapsed,
+                own_session,
+                &protected_pids,
+                cpus,
+            );
+            state.baseline = Some((Instant::now(), after));
+            apps
+        } else {
+            let before = WindowsProcesses.list();
+            let started = Instant::now();
+            std::thread::sleep(CPU_SAMPLE);
+            let after = WindowsProcesses.list();
+            let apps = cf_cleanup::running_apps_from_samples(
+                &before,
+                &after,
+                started.elapsed(),
+                own_session,
+                &protected_pids,
+                cpus,
+            );
+            state.baseline = Some((Instant::now(), after));
+            apps
+        }
+    } else {
+        let before = WindowsProcesses.list();
+        let started = Instant::now();
+        std::thread::sleep(CPU_SAMPLE);
+        let after = WindowsProcesses.list();
+        let apps = cf_cleanup::running_apps_from_samples(
+            &before,
+            &after,
+            started.elapsed(),
+            own_session,
+            &protected_pids,
+            cpus,
+        );
+        state.baseline = Some((Instant::now(), after));
+        apps
+    };
+    state.cached = Some((Instant::now(), apps.clone()));
     apps
 }
 
@@ -434,6 +500,30 @@ pub fn preview_cleanup_sampled(
     fresh: bool,
 ) -> Result<CleanupPlan> {
     let (_, targets, keep) = cleanup_inputs(db, workspace, phase, always_on)?;
+    // No rules, nothing to preview: skip the CPU measurement, which waits
+    // CPU_SAMPLE (it was most of a dry run's time for a workspace without rules).
+    if targets.is_empty() {
+        return Ok(cf_cleanup::plan(&targets, &keep, &[]));
+    }
+    // Check one cheap process snapshot first: if none of the listed targets
+    // are currently running, there is no CPU to measure and no reason to sleep
+    // for `CPU_SAMPLE`.
+    let running_now = cf_windows::list_processes().unwrap_or_default();
+    let target_names: HashSet<String> = targets
+        .iter()
+        .map(|t| {
+            let lower = t.process.to_lowercase();
+            lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+        })
+        .collect();
+    let any_target_running = running_now.iter().any(|p| {
+        let lower = p.name.to_lowercase();
+        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        p.path.is_some() && target_names.contains(stem)
+    });
+    if !any_target_running {
+        return Ok(cf_cleanup::plan(&targets, &keep, &[]));
+    }
     let apps = running_apps_sampled(fresh);
     Ok(cf_cleanup::plan(&targets, &keep, &apps))
 }
@@ -589,6 +679,23 @@ pub fn describe_phases<S: AsRef<str>>(phases: &[(S, u64)], first_window_ms: Opti
 }
 
 /// Restore a workspace's snapshot onto the real desktop and record the run.
+/// How windows behaved while the engine waited for them (kind `recheck` or
+/// `settle`), kept as extra steps of the run. Readers of the history pick the
+/// kinds they know, so these change nothing they show; they are there to tune
+/// the waits from real switches.
+fn observation_records(
+    observations: &[cf_engine::Observation],
+) -> impl Iterator<Item = RestoreStepRecord> + '_ {
+    observations.iter().map(|o| RestoreStepRecord {
+        component_type: o.kind.into(),
+        component_identifier: o.application_id.clone(),
+        status: o.status.into(),
+        error_code: None,
+        error_message: None,
+        duration_ms: o.ms,
+    })
+}
+
 pub fn restore_workspace(
     db: &mut Database,
     workspace: &str,
@@ -825,6 +932,7 @@ pub fn restore_workspace(
             })
             .chain(phase_records)
             .chain(first_window)
+            .chain(observation_records(&run.observations))
             .collect();
         db.record_restore_run(
             snapshot.id,
@@ -894,6 +1002,52 @@ pub fn restore_workspace(
 
 #[cfg(test)]
 mod tests {
+    /// A workspace without cleanup rules is previewed at once: there is
+    /// nothing to measure, so the CPU sample is not taken.
+    #[test]
+    fn a_workspace_without_rules_is_previewed_without_measuring() {
+        let db = cf_storage::Database::open_in_memory().unwrap();
+        db.create_context("plain", None).unwrap();
+        let began = std::time::Instant::now();
+        let plan =
+            super::preview_cleanup_sampled(&db, "plain", super::CleanupPhase::Entering, &[], true)
+                .unwrap();
+        assert!(plan.items.is_empty());
+        assert!(
+            began.elapsed() < super::CPU_SAMPLE / 2,
+            "took {:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_workspace_with_unmatched_rules_is_previewed_without_measuring() {
+        let db = cf_storage::Database::open_in_memory().unwrap();
+        let ctx = db.create_context("rules", None).unwrap();
+        db.set_cleanup_config(
+            ctx.id,
+            cf_core::CleanupConfig {
+                on_enter: vec![cf_core::CleanupTarget {
+                    process: "definitely_not_running_cf_probe_xyz".into(),
+                    mode: cf_core::CloseMode::Graceful,
+                }],
+                on_exit: Vec::new(),
+            },
+        )
+        .unwrap();
+        let began = std::time::Instant::now();
+        let plan =
+            super::preview_cleanup_sampled(&db, "rules", super::CleanupPhase::Entering, &[], true)
+                .unwrap();
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].action, cf_cleanup::PlannedAction::NotRunning);
+        assert!(
+            began.elapsed() < super::CPU_SAMPLE / 2,
+            "took {:?}",
+            began.elapsed()
+        );
+    }
+
     /// A checkpoint must see a restore held by anyone, and checking must not
     /// keep the lock.
     #[cfg(windows)]

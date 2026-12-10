@@ -15,33 +15,42 @@ const TRAY_ID: &str = "main";
 const MAX_RECENT: usize = 5;
 const RESTORE_PREFIX: &str = "restore:";
 
-/// The workspaces the tray offers to restore: the most recently used ones that
-/// have a snapshot and can be restored.
-fn recent_workspaces(app: &AppHandle) -> Vec<(String, String)> {
-    let state = app.state::<AppState>();
-    let Ok(db) = Database::open(&state.paths.db) else {
-        return Vec::new();
-    };
-    let Ok(all) = db.list_contexts(false) else {
-        return Vec::new();
-    };
-    all.into_iter()
-        .filter(|c| {
-            db.is_trusted(c.id).unwrap_or(false)
-                && db.list_snapshots(c.id).is_ok_and(|s| !s.is_empty())
-        })
-        .take(MAX_RECENT)
-        .map(|c| (c.id.to_string(), c.name))
-        .collect()
+/// Everything the tray menu needs from the database, read in one connection
+/// and one overview query (never N+1, and loaded off the UI thread on refresh).
+struct TrayData {
+    recent: Vec<(String, String)>,
+    parked_name: Option<String>,
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+fn load_tray_data(db_path: &std::path::Path) -> TrayData {
+    let Ok(db) = Database::open(db_path) else {
+        return TrayData {
+            recent: Vec::new(),
+            parked_name: None,
+        };
+    };
+    let recent = db
+        .list_overview(false)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|o| o.is_trusted && o.latest.is_some())
+        .take(MAX_RECENT)
+        .map(|o| (o.context.id.to_string(), o.context.name))
+        .collect();
+    let parked_name = cf_app::park::parked(&db).into_iter().next().map(|c| c.name);
+    TrayData {
+        recent,
+        parked_name,
+    }
+}
+
+fn build_menu_from(app: &AppHandle, data: &TrayData) -> tauri::Result<Menu<Wry>> {
     let open = MenuItem::with_id(app, "open", "Open ContextFlow", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick_capture", "Capture now", true, None::<&str>)?;
     let capture = MenuItem::with_id(app, "capture", "Capture current…", true, None::<&str>)?;
 
-    let recent = recent_workspaces(app);
-    let items = recent
+    let items = data
+        .recent
         .iter()
         .map(|(id, name)| {
             // The menu item carries the workspace id, so a rename can't redirect it.
@@ -61,22 +70,15 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect()
     };
     let restore = Submenu::with_items(app, "Switch to", true, &refs)?;
-    // The workspace a Resume would return to, if one is parked.
-    let parked = {
-        let state = app.state::<AppState>();
-        Database::open(&state.paths.db)
-            .ok()
-            .and_then(|db| cf_app::park::parked(&db).into_iter().next())
-    };
     let resume = MenuItem::with_id(
         app,
         "resume",
-        parked
+        data.parked_name
             .as_ref()
-            .map_or("Resume (nothing parked)".to_string(), |c| {
-                format!("Resume “{}”", c.name)
+            .map_or("Resume (nothing parked)".to_string(), |name| {
+                format!("Resume “{name}”")
             }),
-        parked.is_some(),
+        data.parked_name.is_some(),
         None::<&str>,
     )?;
 
@@ -94,6 +96,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &quit,
         ],
     )
+}
+
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let data = load_tray_data(&app.state::<AppState>().paths.db);
+    build_menu_from(app, &data)
 }
 
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -178,18 +185,33 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Rebuild the "Restore recent" list (after workspaces change).
+/// Rebuild the "Restore recent" list (after workspaces change) without
+/// running SQLite I/O on the UI thread.
 pub fn refresh_tray(app: &AppHandle) {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if let Ok(menu) = build_menu(app) {
-            let _ = tray.set_menu(Some(menu));
+    let app = app.clone();
+    let db_path = app.state::<AppState>().paths.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let data = load_tray_data(&db_path);
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            if let Ok(menu) = build_menu_from(&app, &data) {
+                let _ = tray.set_menu(Some(menu));
+            }
         }
-    }
+    });
 }
 
 #[tauri::command]
 pub async fn refresh_tray_menu(app: AppHandle) {
-    refresh_tray(&app);
+    let db_path = app.state::<AppState>().paths.db.clone();
+    let Ok(data) = tauri::async_runtime::spawn_blocking(move || load_tray_data(&db_path)).await
+    else {
+        return;
+    };
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Ok(menu) = build_menu_from(&app, &data) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
 }
 
 /// A Windows notification, whatever the notification setting says: used for

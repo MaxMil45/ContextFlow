@@ -70,9 +70,86 @@ pub fn run(input: &mut dyn Read, dir: &Path, log: &mut dyn FnMut(&str)) {
     }
 }
 
-/// Pass every new pin request in `requests` to the extension on `out`, checking
-/// every `poll`, until `out` can no longer be written (the browser went away)
-/// or `keep_going` says to stop.
+/// Event-driven directory watcher on Windows so the native host wakes
+/// immediately when a new request file is renamed into `requests/`, instead of
+/// polling the filesystem four times a second forever.
+#[cfg(windows)]
+struct DirWatcher {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl DirWatcher {
+    fn open(dir: &Path) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FindFirstChangeNotificationW, FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE,
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is NUL-terminated; handle is closed in `Drop`.
+        let handle = unsafe {
+            FindFirstChangeNotificationW(
+                wide.as_ptr(),
+                0,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Self { handle })
+        }
+    }
+
+    /// Block until a file changes in the watched directory or `timeout` elapses.
+    /// Returns `false` if the watch handle became invalid and should be reopened.
+    fn wait(&self, timeout: Duration) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::Storage::FileSystem::FindNextChangeNotification;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+        // SAFETY: `self.handle` is a valid change notification handle.
+        unsafe {
+            let status = WaitForSingleObject(self.handle, ms);
+            if status == WAIT_OBJECT_0 {
+                FindNextChangeNotification(self.handle) != 0
+            } else {
+                true
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DirWatcher {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification;
+        // SAFETY: paired with `FindFirstChangeNotificationW`.
+        unsafe {
+            FindCloseChangeNotification(self.handle);
+        }
+    }
+}
+
+fn describe_request(urls: usize, groups: usize) -> String {
+    match (urls, groups) {
+        (p, 0) => format!("asked the extension to pin {p} tab(s)"),
+        (0, g) => format!("asked the extension to make {g} group(s)"),
+        (p, g) => format!("asked the extension to pin {p} tab(s) and make {g} group(s)"),
+    }
+}
+
+/// Pass every new pin request in `requests` to the extension on `out`, waking
+/// immediately on filesystem changes (with `poll` as the idle fallback
+/// interval for TTL cleanup), until `out` can no longer be written (the
+/// browser went away) or `keep_going` says to stop.
 pub fn serve_requests(
     requests: &Path,
     out: &mut dyn Write,
@@ -81,6 +158,11 @@ pub fn serve_requests(
     log: &mut dyn FnMut(&str),
 ) {
     let mut sent = HashSet::new();
+    #[cfg(windows)]
+    let mut watcher = (!poll.is_zero())
+        .then(|| DirWatcher::open(requests))
+        .flatten();
+
     while keep_going() {
         for request in crate::request::pending_requests(requests, Utc::now(), &mut sent) {
             let Some(frame) = crate::request::try_frame(&request.to_message()) else {
@@ -90,12 +172,31 @@ pub fn serve_requests(
             if out.write_all(&frame).and_then(|()| out.flush()).is_err() {
                 return; // the browser closed the pipe
             }
-            log(&format!(
-                "asked the extension to pin {} tab(s)",
-                request.urls.len()
-            ));
+            log(&describe_request(request.urls.len(), request.groups.len()));
         }
-        std::thread::sleep(poll);
+        if !keep_going() {
+            break;
+        }
+        if poll.is_zero() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            if watcher.is_none() {
+                watcher = DirWatcher::open(requests);
+            }
+            if let Some(ref w) = watcher {
+                if !w.wait(poll) {
+                    watcher = None;
+                }
+            } else {
+                std::thread::sleep(poll);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            std::thread::sleep(poll);
+        }
     }
 }
 
@@ -273,6 +374,67 @@ mod tests {
             Duration::ZERO,
             &|| true,
             &mut |_| {},
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn serve_requests_wakes_immediately_on_new_file_without_polling() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let req_dir = dir.path().to_path_buf();
+        let done = Arc::new(AtomicBool::new(false));
+        let done_writer = done.clone();
+
+        struct StopAfterOne {
+            frames: Vec<Vec<u8>>,
+            done: Arc<AtomicBool>,
+        }
+        impl Write for StopAfterOne {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.frames.push(buf.to_vec());
+                self.done.store(true, Ordering::SeqCst);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let writer_dir = req_dir.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            crate::request::write_pin_request(
+                &writer_dir,
+                "chrome",
+                &["https://fast.example/".to_string()],
+                Utc::now(),
+            )
+            .unwrap();
+        });
+
+        let began = Instant::now();
+        let mut pipe = StopAfterOne {
+            frames: Vec::new(),
+            done: done_writer,
+        };
+        // A 10-second fallback interval proves wakeup is event-driven, not polling.
+        serve_requests(
+            &req_dir,
+            &mut pipe,
+            Duration::from_secs(10),
+            &|| !done.load(Ordering::SeqCst),
+            &mut |_| {},
+        );
+        writer.join().unwrap();
+        assert_eq!(pipe.frames.len(), 1);
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "took {:?}, expected event-driven wakeup",
+            began.elapsed()
         );
     }
 }

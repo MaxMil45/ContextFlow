@@ -311,5 +311,25 @@ vm.runInContext(src, ctx);
     assert.strictEqual(swTabs.find((t) => t.id === 101).index, 1, "second URL moved to slot 1");
   }
 
+  // Leading-edge + trailing throttle: a tab change after quiet pushes
+  // immediately (no 800 ms lost-tab window), and a burst flushes once more.
+  {
+    await new Promise((r) => setTimeout(r, 300));
+    posted.length = 0;
+    tabs.push({ id: 201, windowId: 1, index: 3, url: "https://immediate.example/", title: "Now", pinned: false, active: true, groupId: -1 });
+    listeners.tc.forEach((f) => f());
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(posted.length, 1, "first change pushes immediately without waiting");
+    tabs.push({ id: 202, windowId: 1, index: 4, url: "https://burst.example/", title: "Burst", pinned: false, active: true, groupId: -1 });
+    listeners.tc.forEach((f) => f());
+    listeners.tc.forEach((f) => f());
+    await new Promise((r) => setTimeout(r, 320));
+    assert.strictEqual(posted.length, 2, "burst coalesces into one trailing push");
+    assert.ok(
+      posted[1].windows[0].tabs.some((t) => t.url === "https://burst.example/"),
+      "trailing push includes latest burst tab",
+    );
+  }
+
   console.log("extension pinning and groups: all checks passed");
 })().catch((e) => { console.error(e); process.exit(1); });

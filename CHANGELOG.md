@@ -34,6 +34,21 @@ All notable changes to ContextFlow are recorded here. The format follows
 - Licence files (MIT and Apache-2.0), contributing guide, security policy,
   code of conduct, issue and pull request templates, and Dependabot updates.
 
+- Each restore's history now records how windows behaved while ContextFlow
+  waited for them: whether placing a new browser or editor window a second
+  time was needed, and how long each started program's windows kept changing.
+  This is the evidence for shortening those waits later; nothing that is shown
+  changes.
+
+### Changed
+
+- A window that is slow to appear is noticed within 50 ms of showing up
+  (the wait between looks used to grow to 500 ms), so a switch that starts
+  programs finishes up to about 0.45 s sooner.
+- `restore --dry-run`, and the cleanup preview in the app, no longer spend
+  0.6 s measuring CPU use when the workspace has no cleanup rules (a dry run
+  of such a workspace went from about 0.68 s to about 0.02 s).
+
 ### Fixed
 
 Found on a real desk (10 December 2026):

@@ -2,7 +2,9 @@ use crate::text::from_wide;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 
-use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, BOOL, ERROR_INSUFFICIENT_BUFFER, HWND, LPARAM, RECT,
+};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HDC, HMONITOR,
@@ -90,11 +92,26 @@ unsafe fn process_image_path(pid: u32) -> Option<String> {
     if handle.is_null() {
         return None; // e.g. elevated or protected process
     }
-    let mut buf = vec![0u16; 32_768];
-    let mut size = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
+    // Fast stack buffer covers >99.9% of paths with zero heap allocation; fall
+    // back to a 32 KiB heap buffer only for extended-length paths.
+    let mut stack = [0u16; 512];
+    let mut size = stack.len() as u32;
+    if QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, stack.as_mut_ptr(), &mut size) != 0 {
+        CloseHandle(handle);
+        return Some(from_wide(&stack[..size as usize]));
+    }
+    let out = if std::io::Error::last_os_error().raw_os_error()
+        == Some(ERROR_INSUFFICIENT_BUFFER as i32)
+    {
+        let mut buf = vec![0u16; 32_768];
+        let mut big = buf.len() as u32;
+        (QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut big) != 0)
+            .then(|| from_wide(&buf[..big as usize]))
+    } else {
+        None
+    };
     CloseHandle(handle);
-    (ok != 0).then(|| from_wide(&buf[..size as usize]))
+    out
 }
 
 unsafe fn monitor_device_name(hmon: HMONITOR) -> Option<(String, MONITORINFO)> {

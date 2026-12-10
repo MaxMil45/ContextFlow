@@ -9,10 +9,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
-    IsWindow, IsZoomed, MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MessageBoxW,
+    SetForegroundWindow, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
     SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
@@ -65,6 +66,54 @@ unsafe fn target_workspace_rect(hwnd: HWND, rect: Rect, screen_target: &RECT) ->
         bottom: placed.y.saturating_add(placed.height),
     }
 }
+fn rects_equal(a: &RECT, b: &RECT) -> bool {
+    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+}
+
+/// Whether `hwnd` is already in `state` at `target` (and `screen_target` when
+/// normal) on the target monitor. Checking this before `SetWindowPlacement`
+/// avoids synchronous UI-thread IPC on windows that have not moved.
+unsafe fn already_placed(
+    hwnd: HWND,
+    target: &RECT,
+    screen_target: &RECT,
+    state: DisplayState,
+    other_monitor: bool,
+) -> bool {
+    if other_monitor {
+        return false;
+    }
+    let cur_state = if IsIconic(hwnd) != 0 {
+        DisplayState::Minimized
+    } else if IsZoomed(hwnd) != 0 {
+        DisplayState::Maximized
+    } else {
+        DisplayState::Normal
+    };
+    if cur_state != state {
+        return false;
+    }
+    let mut cur: WINDOWPLACEMENT = zeroed();
+    cur.length = size_of::<WINDOWPLACEMENT>() as u32;
+    if GetWindowPlacement(hwnd, &mut cur) == 0 || !rects_equal(&cur.rcNormalPosition, target) {
+        return false;
+    }
+    if state == DisplayState::Normal {
+        let mut live: RECT = zeroed();
+        if GetWindowRect(hwnd, &mut live) == 0 || !rects_equal(&live, screen_target) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `hwnd` still refers to an existing window.
+pub fn is_window(hwnd: isize) -> bool {
+    // SAFETY: plain Win32 query; invalid handles return 0.
+    unsafe { IsWindow(hwnd as HWND) != 0 }
+}
+
+/// Put `hwnd` in `rect` with `state`, updating its normal (restored)
 /// rectangle (the one the window returns to when un-maximized).
 ///
 /// A window that is already maximized or minimized can't be moved to another
@@ -96,9 +145,20 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
             DisplayState::Minimized => SW_SHOWMINNOACTIVE,
         } as u32;
 
-        let not_normal = IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0;
         let other_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
             != MonitorFromRect(&screen_target, MONITOR_DEFAULTTONEAREST);
+        if already_placed(hwnd, &target, &screen_target, state, other_monitor) {
+            return Ok(());
+        }
+        // Don't block the entire restore on a hung window's message loop.
+        if IsHungAppWindow(hwnd) != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the window is not responding",
+            ));
+        }
+
+        let not_normal = IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0;
         if not_normal && (other_monitor || state == DisplayState::Normal) {
             // Restore it onto the target monitor first; twice, because crossing
             // to a monitor with another DPI makes the window rescale itself.
@@ -128,9 +188,23 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
 /// (an always-on-top tool) is left top-most: it is only moved to the top.
 pub fn raise_window(hwnd: isize) -> std::io::Result<()> {
     let window = hwnd as HWND;
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // `SWP_ASYNCWINDOWPOS` posts the z-order change to the target window's
+    // thread without blocking our restore thread on a busy UI loop.
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
     // SAFETY: plain Win32 calls; a stale handle just fails.
     unsafe {
+        if IsWindow(window) == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the window no longer exists",
+            ));
+        }
+        if IsHungAppWindow(window) != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the window is not responding",
+            ));
+        }
         let top_most_on_purpose =
             GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST as isize != 0;
         if top_most_on_purpose {

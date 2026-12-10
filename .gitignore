@@ -12,3 +12,7 @@
 app/src-tauri/gen/
 app/src-tauri/binaries/*
 !app/src-tauri/binaries/README.md
+
+site/.next/
+site/out/
+site/next-env.d.ts

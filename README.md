@@ -16,7 +16,7 @@ is saved for later. Windows only, and everything stays on your computer.
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?logo=windows)
 ![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange?logo=rust)
 
-[Website](https://contextflow-three.vercel.app) · [Install](#install) · [What comes back](#what-comes-back) · [Desktop app](#the-desktop-app) · [Commands](docs/COMMANDS.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+[Website](https://contextflow-site.vercel.app/) · [Install](#install) · [What comes back](#what-comes-back) · [Desktop app](#the-desktop-app) · [Commands](docs/COMMANDS.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
 <img src="docs/images/switch.gif" alt="Animation: Ctrl+Alt+W opens the switcher, typing “uni” picks the Uni workspace, the coding windows go away and the study windows come back in place, then a card says “Uni” is ready" width="900">
 <br><sub>An illustration of a switch. <a href="docs/demo/switch-demo.html">docs/demo</a> has the source.</sub>

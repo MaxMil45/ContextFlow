@@ -3,23 +3,30 @@
 //! saves where you are, puts it away, and brings the other workspace back. The
 //! result appears on the same on-screen card quick capture uses.
 //!
-//! The window is made each time the shortcut is pressed and closed again when
-//! it loses the focus, so ContextFlow doesn't keep another web view open.
+//! After first use, the switcher web view is kept hidden for [`IDLE_EVICT`]
+//! (5 minutes) so subsequent hotkey presses appear in milliseconds, then
+//! closed automatically when idle to free WebView2 memory.
 
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
 
-use crate::commands::{run_restore, Feedback};
-use crate::dto::{RestoreRequest, RestoreStatus};
+use crate::commands::{run_restore, summary_from_overview, Feedback};
+use crate::dto::{RestoreRequest, RestoreStatus, WorkspaceSummary};
 use crate::error::CmdResult;
 use crate::hotkey::EVENT_CAPTURE_SAVED;
 use crate::state::AppState;
 
 const LABEL: &str = "switcher";
+const EVENT_OPEN: &str = "switcher://open";
+/// Keep the hidden switcher web view warm for this long between uses, then
+/// close it so idle sessions hold zero WebView2 memory.
+const IDLE_EVICT: Duration = Duration::from_secs(300);
 /// A switch started from the picker is running (the shortcut then cancels it).
 static SWITCHING: AtomicBool = AtomicBool::new(false);
 /// The picker has been on screen with the keyboard. Only then does losing the
@@ -27,8 +34,88 @@ static SWITCHING: AtomicBool = AtomicBool::new(false);
 /// showing yet the focus and take it straight back, and closing on that closed
 /// the picker before it ever appeared.
 static ARMED: AtomicBool = AtomicBool::new(false);
+/// Monotonic counter bumped on every open/dismiss so stale idle evictions are ignored.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 const WIDTH: f64 = 520.0;
 const HEIGHT: f64 = 400.0;
+
+struct EvictRequest {
+    app: AppHandle,
+    generation: u64,
+}
+
+/// Single background thread that closes the hidden switcher after [`IDLE_EVICT`]
+/// of inactivity without spawning a sleeping thread per dismiss.
+fn evict_reaper() -> &'static mpsc::Sender<EvictRequest> {
+    static TX: OnceLock<mpsc::Sender<EvictRequest>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<EvictRequest>();
+        std::thread::Builder::new()
+            .name("switcher-evict".into())
+            .spawn(move || {
+                let mut pending: Option<(EvictRequest, Instant)> = None;
+                loop {
+                    let msg = match &pending {
+                        Some((_, deadline)) => {
+                            let wait = deadline.saturating_duration_since(Instant::now());
+                            match rx.recv_timeout(wait) {
+                                Ok(req) => Some(req),
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    if let Some((req, _)) = pending.take() {
+                                        // Checked and closed on the main thread, where
+                                        // `toggle` bumps the generation, so a shortcut
+                                        // press can't slip in between the check and
+                                        // the close.
+                                        let app = req.app.clone();
+                                        let _ = req.app.run_on_main_thread(move || {
+                                            if GENERATION.load(Ordering::SeqCst) != req.generation {
+                                                return;
+                                            }
+                                            if let Some(w) = app.get_webview_window(LABEL) {
+                                                if !w.is_visible().unwrap_or(false) {
+                                                    let _ = w.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                    continue;
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        None => match rx.recv() {
+                            Ok(req) => Some(req),
+                            Err(_) => break,
+                        },
+                    };
+                    if let Some(req) = msg {
+                        pending = Some((req, Instant::now() + IDLE_EVICT));
+                    }
+                }
+            })
+            .expect("could not start switcher idle reaper");
+        tx
+    })
+}
+
+/// Hide the picker (keeping its WebView2 warm for rapid reuse) and arm idle eviction.
+fn dismiss(app: &AppHandle, w: &WebviewWindow) {
+    ARMED.store(false, Ordering::SeqCst);
+    let _ = w.hide();
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let _ = evict_reaper().send(EvictRequest {
+        app: app.clone(),
+        generation,
+    });
+}
+
+fn load_workspaces(app: &AppHandle) -> Vec<WorkspaceSummary> {
+    let path = app.state::<AppState>().paths.db.clone();
+    cf_storage::Database::open(&path)
+        .and_then(|db| db.list_overview(false))
+        .map(|list| list.iter().map(summary_from_overview).collect())
+        .unwrap_or_default()
+}
 
 fn window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     crate::ui::find_or_build(app, LABEL, build)
@@ -46,16 +133,16 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .resizable(false)
         .visible(false)
         .build()?;
-    // Clicking away closes it, like any picker.
+    // Clicking away hides it (keeping WebView2 warm until idle eviction).
     ARMED.store(false, Ordering::SeqCst);
     let handle = w.clone();
+    let app_handle = app.clone();
     w.on_window_event(move |e| match e {
         WindowEvent::Focused(true) if handle.is_visible().unwrap_or(false) => {
             ARMED.store(true, Ordering::SeqCst);
         }
         WindowEvent::Focused(false) if ARMED.load(Ordering::SeqCst) => {
-            // Closed, not hidden: a hidden web view still holds its memory.
-            let _ = handle.close();
+            dismiss(&app_handle, &handle);
         }
         _ => {}
     });
@@ -80,10 +167,8 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
     let _ = w.set_position(PhysicalPosition::new(x, y));
 }
 
-/// Show the picker, or close it if it is already open (the shortcut toggles).
+/// Show the picker, or hide it if it is already visible (the shortcut toggles).
 /// While a switch from the picker is running, the shortcut cancels it instead.
-/// The picker is built fresh each time and closed afterwards, so it holds no
-/// memory while you aren't using it.
 pub fn toggle(app: &AppHandle) {
     if SWITCHING.load(Ordering::SeqCst) {
         let state = app.state::<AppState>();
@@ -101,33 +186,58 @@ pub fn toggle(app: &AppHandle) {
         return;
     }
     if let Some(w) = app.get_webview_window(LABEL) {
-        let _ = w.close();
-        return;
+        if w.is_visible().unwrap_or(false) {
+            dismiss(app, &w);
+            return;
+        }
     }
+    let began = Instant::now();
+    // Cancel any pending idle eviction before reusing or building the window.
+    // Done here, on the main thread, where the eviction's check runs too.
+    GENERATION.fetch_add(1, Ordering::SeqCst);
     // Building waits for the event loop, which is running this shortcut handler.
     let app = app.clone();
-    std::thread::spawn(move || match window(&app) {
-        Ok(w) => {
-            place(&app, &w);
-            let _ = w.show();
-            // Ask for the keyboard until it is really there: a request made
-            // before the window is on screen can be taken straight back.
-            for _ in 0..20 {
-                let _ = w.set_focus();
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
-                    ARMED.store(true, Ordering::SeqCst);
-                    break;
+    std::thread::spawn(move || {
+        let was_warm = app.get_webview_window(LABEL).is_some();
+        let workspaces = load_workspaces(&app);
+        match window(&app) {
+            Ok(w) => {
+                ARMED.store(false, Ordering::SeqCst);
+                place(&app, &w);
+                // Pre-push fresh workspace data so a warm switcher renders with
+                // zero JS->Rust round-trip before paint.
+                let _ = app.emit_to(LABEL, EVENT_OPEN, &workspaces);
+                let _ = w.show();
+                // Use Win32 `focus_window` directly (handles foreground lock via
+                // AttachThreadInput), with a brief fallback check until focused.
+                #[cfg(windows)]
+                if let Ok(hwnd) = w.hwnd() {
+                    let _ = cf_windows::focus_window(hwnd.0 as isize);
                 }
+                // Up to 500 ms: a cold WebView2 can take that long to be on
+                // screen, and a focus request made before then is taken back.
+                for _ in 0..50 {
+                    if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+                        ARMED.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    let _ = w.set_focus();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                tracing::debug!(
+                    warm = was_warm,
+                    elapsed_ms = began.elapsed().as_millis() as u64,
+                    "switcher opened"
+                );
             }
-        }
-        Err(e) => {
-            tracing::warn!("could not open the switcher: {e}");
-            crate::shell::toast(
-                &app,
-                "Switcher not available",
-                "The switcher window could not be opened.",
-            );
+            Err(e) => {
+                tracing::warn!("could not open the switcher: {e}");
+                crate::shell::toast(
+                    &app,
+                    "Switcher not available",
+                    "The switcher window could not be opened.",
+                );
+            }
         }
     });
 }
@@ -135,7 +245,7 @@ pub fn toggle(app: &AppHandle) {
 #[tauri::command]
 pub async fn hide_switcher(app: AppHandle) -> CmdResult<()> {
     if let Some(w) = app.get_webview_window(LABEL) {
-        let _ = w.close();
+        dismiss(&app, &w);
     }
     Ok(())
 }
@@ -150,7 +260,7 @@ pub async fn quick_switch(
 ) -> CmdResult<()> {
     let _ = state; // the task below fetches its own handle; this only ensures the state exists
     if let Some(w) = app.get_webview_window(LABEL) {
-        let _ = w.close();
+        dismiss(&app, &w);
     }
     // Atomically claim the switch slot before showing the toast or spawning,
     // so a double Enter/click never clobbers an in-flight switch or its guard.

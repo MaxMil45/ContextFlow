@@ -135,7 +135,7 @@ fn summarize(db: &Database, ctx: &Context) -> CmdResult<WorkspaceSummary> {
     })
 }
 
-fn summary_from_overview(o: &cf_storage::ContextOverview) -> WorkspaceSummary {
+pub(crate) fn summary_from_overview(o: &cf_storage::ContextOverview) -> WorkspaceSummary {
     WorkspaceSummary {
         id: o.context.id.to_string(),
         name: o.context.name.clone(),

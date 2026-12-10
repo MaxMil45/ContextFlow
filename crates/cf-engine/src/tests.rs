@@ -171,7 +171,13 @@ impl Desktop for Fake {
         let mut queue = self.browser_windows.borrow_mut();
         if !queue.is_empty() {
             let w = queue.remove(0);
-            self.open.borrow_mut().push(w);
+            match self.appear_after {
+                Some(after) => self
+                    .late
+                    .borrow_mut()
+                    .push((std::time::Instant::now() + after, w)),
+                None => self.open.borrow_mut().push(w),
+            }
         }
         Ok(())
     }
@@ -191,7 +197,13 @@ impl Desktop for Fake {
         let mut queue = self.browser_windows.borrow_mut();
         if !queue.is_empty() {
             let w = queue.remove(0);
-            self.open.borrow_mut().push(w);
+            match self.appear_after {
+                Some(after) => self
+                    .late
+                    .borrow_mut()
+                    .push((std::time::Instant::now() + after, w)),
+                None => self.open.borrow_mut().push(w),
+            }
         }
         Ok(())
     }
@@ -1131,6 +1143,47 @@ fn how_long_a_started_app_took_to_settle_is_recorded() {
         .iter()
         .filter(|o| o.kind == "settle")
         .all(|o| o.ms == 0));
+}
+
+/// An app with a learned settle hint finishes after its hint instead of
+/// waiting out the conservative 1.5 s default.
+#[test]
+fn per_app_settle_hint_shortens_wait_for_steady_apps() {
+    let p = SnapshotPayload {
+        applications: vec![app("notepad")],
+        windows: vec![saved_window("notepad", "Notes", r(10, 10, 600, 400), "M1")],
+        ..Default::default()
+    };
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        on_launch: vec![("notepad".into(), vec![open_window(1, "notepad", "Notes")])],
+        place_moves: true,
+        ..Default::default()
+    };
+    let mut app_settle = std::collections::HashMap::new();
+    app_settle.insert("notepad".into(), Duration::from_millis(80));
+    let opts = RestoreOptions {
+        settle: Duration::from_millis(1500),
+        app_settle,
+        ..fast()
+    };
+    let began = std::time::Instant::now();
+    let result = run(&d, &p, &opts);
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    // Generous bound for slow CI runners: still far below the 1500 ms default.
+    assert!(
+        began.elapsed() < Duration::from_millis(1000),
+        "took {:?}, expected adaptive settle (~80 ms) instead of 1500 ms",
+        began.elapsed()
+    );
+    // Settled within a learned, shorter wait: flagged so it isn't learned from.
+    let settles: Vec<_> = result
+        .observations
+        .iter()
+        .filter(|o| o.kind == "settle")
+        .map(|o| (o.application_id.as_str(), o.status))
+        .collect();
+    assert_eq!(settles, [("notepad", "settled_early")]);
 }
 
 // ------------------------------------------------- stacking order and focus

@@ -571,3 +571,90 @@ fn a_second_placement_that_puts_a_window_back_is_recorded_as_corrected() {
     let w = open.iter().find(|w| w.hwnd == 11).unwrap();
     assert_eq!(w.rect, r(0, 0, 900, 800));
 }
+
+/// A window that stays untouched at its target finishes after the short quiet
+/// window (~250 ms) instead of waiting out the full 750 ms recheck ceiling.
+#[test]
+fn steady_browser_window_finishes_after_quiet_period_not_full_recheck() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "chrome", "Drive"),
+            open_window(12, "chrome", "Docs"),
+        ]),
+        place_moves: true,
+        ..Default::default()
+    };
+    let opts = RestoreOptions {
+        settle: Duration::from_millis(1500),
+        ..fast()
+    };
+    let began = std::time::Instant::now();
+    let result = run(&d, &chrome_payload(), &opts);
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    assert_eq!(
+        recheck_statuses(&result),
+        [("chrome", "steady"), ("chrome", "steady")]
+    );
+    // Bound sits between the ~250 ms quiet exit and the 750 ms ceiling.
+    assert!(
+        began.elapsed() < Duration::from_millis(650),
+        "took {:?}, expected early quiet exit (~250 ms) rather than 750 ms ceiling",
+        began.elapsed()
+    );
+}
+
+/// Distinct multi-window apps (here Chrome + VS Code) launch concurrently in
+/// the main poll loop instead of waiting for one app before starting the next.
+#[test]
+fn distinct_deferred_apps_open_in_parallel() {
+    let mut p = chrome_payload();
+    // Keep one Chrome window and add one VS Code folder window.
+    p.windows.truncate(1);
+    let mut chrome_state = BrowserAppState::from_value(&p.applications[0].adapter_state).unwrap();
+    chrome_state.windows.truncate(1);
+    p.applications[0].adapter_state = chrome_state.to_value();
+
+    let mut code = app("code");
+    code.adapter_id = Some(cf_detect::VSCODE.into());
+    code.adapter_state = serde_json::json!({
+        "schema_version": 1,
+        "windows": [{
+            "window_title": "ContextFlow - Visual Studio Code",
+            "name": "ContextFlow",
+            "path": "file:///C:/Users/me/ContextFlow",
+        }]
+    });
+    p.applications.push(code);
+    p.windows.push(saved_window(
+        "code",
+        "ContextFlow - Visual Studio Code",
+        r(900, 0, 900, 800),
+        "M1",
+    ));
+
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "chrome", "Drive"),
+            open_window(21, "code", "ContextFlow - Visual Studio Code"),
+        ]),
+        appear_after: Some(Duration::from_millis(400)),
+        place_moves: true,
+        ..Default::default()
+    };
+    let opts = RestoreOptions {
+        timeout: Duration::from_secs(2),
+        ..fast()
+    };
+    let began = std::time::Instant::now();
+    let result = run(&d, &p, &opts);
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    assert_eq!(d.placed.borrow().len(), 2);
+    // Serial would take >= 800 ms (2 x 400 ms); parallel finishes in ~400-500 ms.
+    assert!(
+        began.elapsed() < Duration::from_millis(750),
+        "took {:?}, expected parallel launch (~400 ms) instead of serial (~800 ms)",
+        began.elapsed()
+    );
+}

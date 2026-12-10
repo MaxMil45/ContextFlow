@@ -1,6 +1,8 @@
-// The global workspace switcher. Its own small page with no framework: the
-// window is created on first use and kept, so it stays light.
+// The global workspace switcher. Its own small page with no framework: kept
+// warm between uses so repeat presses appear instantaneously, and refreshed
+// via `switcher://open` before each show.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import { workspaceColor } from "./swatches";
 import { applyTheme, readTheme, watchTheme } from "./themeCore";
@@ -110,20 +112,30 @@ function choose(w: Workspace | undefined) {
   });
 }
 
-async function open() {
+let hydratedByEvent = false;
+
+function hydrate(workspaces: Workspace[]) {
+  switching = false;
   applyTheme(readTheme());
   q.value = "";
-  try {
-    all = (await invoke<Workspace[]>("list_workspaces", { includeArchived: false })).filter((w) => !w.isArchived);
-  } catch {
-    all = [];
-  }
+  all = workspaces.filter((w) => !w.isArchived);
   note.value = "";
   const here = all.find((w) => w.isActive);
   noteRow.hidden = !here;
   if (here) noteLabel.textContent = `Note for “${here.name}” (optional)`;
   filter();
   q.focus();
+}
+
+async function open() {
+  applyTheme(readTheme());
+  q.value = "";
+  try {
+    const workspaces = await invoke<Workspace[]>("list_workspaces", { includeArchived: false });
+    if (!hydratedByEvent) hydrate(workspaces);
+  } catch {
+    if (!hydratedByEvent) hydrate([]);
+  }
 }
 
 q.addEventListener("input", filter);
@@ -143,5 +155,10 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// The picker is a fresh window each time it opens.
+// Warm reopens receive pre-fetched workspaces before show; cold first load
+// also fetches in case the initial event fired before the page finished loading.
+void listen<Workspace[]>("switcher://open", ({ payload }) => {
+  hydratedByEvent = true;
+  hydrate(payload);
+});
 void open();

@@ -16,8 +16,8 @@ use cf_browser::{is_restorable_url, normalize_url, BrowserAppState};
 use cf_core::RestoreStatus;
 use cf_core::{ApplicationState, MonitorInfo, WindowState};
 
-use crate::window_open::{place_new, wait_for_new_window, Recheck};
-use crate::{window_app_id, Budget, Desktop, PlaceError, RestoreOptions, StepReport};
+use crate::window_open::{place_new, LaunchAction, Recheck, WindowJob};
+use crate::{Desktop, PlaceError, RestoreOptions, StepReport};
 
 /// Windows limits a command line to 32,767 characters; stay well under.
 const MAX_COMMAND_LINE_CHARS: usize = 28_000;
@@ -38,45 +38,27 @@ pub(crate) struct TabRestore {
 }
 
 impl TabRestore {
-    /// Wait for the window just opened for `app_id` and put it where `saved`
-    /// was (if anything was saved for it). `what` names the window in messages
-    /// ("a window with 3 tab(s)"), `label` the program ("browser", "VS Code").
-    /// Shared by browsers and editors, so both report the same way.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn take_new_window(
+    /// Claim `hwnd` that just appeared for `job` and put it in place now,
+    /// scheduling a recheck into `rechecks`.
+    pub(crate) fn claim_and_place(
         &mut self,
         desktop: &dyn Desktop,
-        app_id: &str,
-        known: &mut HashSet<isize>,
-        wait: Duration,
-        budget: &Budget,
-        saved: Option<(usize, &WindowState)>,
+        hwnd: isize,
+        job: &WindowJob<'_>,
         monitors: &[MonitorInfo],
         settle: Duration,
-        what: &str,
-        label: &str,
-        meanwhile: &mut dyn FnMut(),
+        rechecks: &mut Vec<Recheck>,
     ) {
-        let Some(hwnd) = wait_for_new_window(desktop, app_id, known, wait, budget, meanwhile)
-        else {
-            if !budget.cancelled() {
-                self.failures.push(format!(
-                    "{what} did not appear within {} seconds",
-                    wait.as_secs()
-                ));
-            }
-            return;
-        };
-        known.insert(hwnd);
         self.claimed.insert(hwnd);
-        let Some((i, saved)) = saved else {
+        let Some((i, saved)) = job.saved else {
             return;
         };
         self.used_saved.push(i);
-        match place_new(desktop, hwnd, saved, monitors, settle, &mut self.rechecks) {
+        match place_new(desktop, hwnd, saved, monitors, settle, rechecks) {
             Ok(()) => self.placed += 1,
             Err(PlaceError::AccessDenied) => self.failures.push(format!(
-                "a {label} window belongs to a program running as administrator and can't be moved"
+                "a {} window belongs to a program running as administrator and can't be moved",
+                job.label
             )),
             Err(PlaceError::Other(e)) => self
                 .failures
@@ -184,22 +166,21 @@ fn fit_command_line(urls: &mut Vec<String>) -> usize {
     dropped
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn restore_tabs(
+/// Build the ordered list of browser windows to open for `app`, plus any
+/// upfront notes (such as an unconnected extension or capped tab counts).
+/// Launching and waiting are driven concurrently across applications by the
+/// engine's main poll loop.
+pub(crate) fn plan_tabs<'a>(
     desktop: &dyn Desktop,
     app: &ApplicationState,
     exe: &str,
     state: &BrowserAppState,
-    saved: &[&WindowState],
-    monitors: &[MonitorInfo],
+    saved: &[&'a WindowState],
     running: bool,
     opts: &RestoreOptions,
-    budget: &Budget,
-    log: &mut dyn FnMut(&str),
-    // Runs while waiting for a window, with `log` (see `wait_for_new_window`).
-    meanwhile: &mut crate::Meanwhile<'_>,
-) -> TabRestore {
+) -> (Vec<WindowJob<'a>>, TabRestore) {
     let mut out = TabRestore::default();
+    let mut jobs = Vec::new();
 
     // Already running: only add what is missing, and only if we can tell.
     let open_now: Option<HashSet<String>> = if running {
@@ -210,20 +191,13 @@ pub(crate) fn restore_tabs(
                     "tabs were not reopened: the ContextFlow extension isn't connected, so it can't tell which are already open"
                         .into(),
                 );
-                return out;
+                return (jobs, out);
             }
         }
     } else {
         None
     };
 
-    let mut known: HashSet<isize> = desktop
-        .windows()
-        .unwrap_or_default()
-        .iter()
-        .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
-        .map(|w| w.hwnd)
-        .collect();
     let mut used_saved = vec![false; saved.len()];
 
     for (n, window) in state.windows.iter().enumerate() {
@@ -259,66 +233,33 @@ pub(crate) fn restore_tabs(
             .find(|&i| !used_saved[i] && saved[i].title == window.window_title)
             .inspect(|&i| used_saved[i] = true);
 
-        // Out of overall time (or cancelled): open nothing more.
-        if budget.cancelled() {
-            break;
-        }
-        if budget.expired() {
-            out.failures
-                .push("not opened: the restore ran out of time".into());
-            break;
-        }
-
-        // Pinned tabs are asked for before the window opens, so the request is
-        // waiting when a browser that is only starting connects its extension.
         let pinned = pinned_among(window, &urls);
         let groups = groups_among(window, &urls);
-        if !pinned.is_empty() || !groups.is_empty() {
-            log(&format!(
-                "asking the extension to pin {} tab(s) and make {} group(s)",
-                pinned.len(),
-                groups.len()
-            ));
-            desktop.request_pins(&app.application_id, &pinned, &groups);
-        }
-
-        log(&format!(
-            "opening {} tab(s) in {}",
-            urls.len(),
-            app.application_id
-        ));
-        if let Err(e) = desktop.open_browser_window(exe, window.profile.as_deref(), &urls) {
-            out.failures.push(format!(
-                "could not open a window with {} tab(s): {e}",
-                urls.len()
-            ));
-            continue;
-        }
-        out.tabs_opened += urls.len();
-
+        let count = urls.len();
         // The first window may need the whole browser to start; later ones are quick.
         let wait = if n == 0 {
             opts.timeout
         } else {
             opts.timeout.min(Duration::from_secs(10))
         };
-        // Never wait past the overall budget.
-        let wait = wait.min(budget.remaining());
-        out.take_new_window(
-            desktop,
-            &app.application_id,
-            &mut known,
+        jobs.push(WindowJob {
+            action: LaunchAction::Browser {
+                exe: exe.to_string(),
+                profile: window.profile.clone(),
+                urls,
+                pinned,
+                groups,
+            },
+            saved: geometry.map(|i| (i, saved[i])),
             wait,
-            budget,
-            geometry.map(|i| (i, saved[i])),
-            monitors,
-            opts.settle,
-            &format!("a window with {} tab(s)", urls.len()),
-            "browser",
-            &mut || meanwhile(&mut *log),
-        );
+            what: format!("a window with {count} tab(s)"),
+            label: "browser",
+            item_count: count,
+            launch_log: format!("opening {count} tab(s) in {}", app.application_id),
+            launch_err_prefix: format!("could not open a window with {count} tab(s)"),
+        });
     }
-    out
+    (jobs, out)
 }
 
 /// Report for a browser that was not running and was started with its tabs.

@@ -861,8 +861,15 @@ pub fn restore_workspace(
     } else {
         cf_core::WorkspaceEnv::default()
     };
+    let app_settle = db
+        .app_settle_hints()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(app, ms)| (app, Duration::from_millis(ms)))
+        .collect();
     let opts = RestoreOptions {
         timeout: args.timeout,
+        app_settle,
         only: args.only.clone(),
         dry_run: args.dry_run,
         max_tabs_per_window: args.max_tabs_per_window,

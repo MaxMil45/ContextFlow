@@ -17,7 +17,7 @@ mod pairing;
 mod resolve;
 mod window_open;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -39,6 +39,9 @@ pub struct RestoreOptions {
     /// After the first window appears, wait this long without further changes
     /// before placing (apps often open several windows in quick succession).
     pub settle: Duration,
+    /// Optional per-application settle overrides learned from past restores
+    /// (`application_id -> settle duration`). Apps not listed fall back to `settle`.
+    pub app_settle: HashMap<String, Duration>,
     /// Restore only these application ids (empty = all).
     pub only: Vec<String>,
     /// Report what would happen without launching or moving anything.
@@ -60,6 +63,7 @@ impl Default for RestoreOptions {
         Self {
             timeout: Duration::from_secs(20),
             settle: Duration::from_millis(1500),
+            app_settle: HashMap::new(),
             only: Vec::new(),
             dry_run: false,
             max_tabs_per_window: 50,
@@ -127,10 +131,6 @@ pub(crate) fn is_env_target(app: &ApplicationState) -> bool {
             | "tabby"
     )
 }
-
-/// Work done while waiting for a window: putting other applications in place.
-/// It gets the progress log, which the waiting code also holds.
-pub(crate) type Meanwhile<'a> = dyn FnMut(&mut dyn FnMut(&str)) + 'a;
 
 /// The time and cancellation limits of one restore.
 pub(crate) struct Budget {
@@ -207,8 +207,9 @@ pub struct Observation {
     /// if never seen moving).
     ///
     /// `settle`: a started application's windows; `ms` is how long after its
-    /// first window they last changed in number, `status` is `settled` or
-    /// `timed_out`.
+    /// first window they last changed in number, `status` is `settled`,
+    /// `settled_early` (it settled within a learned per-app wait shorter than
+    /// the default, so later windows could have been missed) or `timed_out`.
     pub kind: &'static str,
     pub application_id: String,
     pub status: &'static str,
@@ -366,28 +367,145 @@ impl<'a> Pending<'a> {
 /// user waits after a window is already there (it was 500 ms).
 pub(crate) const POLL_MAX: Duration = Duration::from_millis(50);
 
-/// What the engine is still waiting on: applications that are starting, and
-/// windows to put in place once more (see [`window_open::Recheck`]).
+/// A browser or editor opening its windows one by one without blocking other
+/// applications: distinct apps run concurrently in the main poll loop, while
+/// windows of the same app still open in order so they can never be mixed up.
+struct WindowSequence<'a> {
+    app: &'a ApplicationState,
+    saved_all: Vec<&'a WindowState>,
+    baseline: HashSet<isize>,
+    known: HashSet<isize>,
+    /// True when the app was already running (Stage 3); false when cold-started (Stage 4).
+    running: bool,
+    wording: &'static browser::Wording,
+    began: Instant,
+    jobs: VecDeque<window_open::WindowJob<'a>>,
+    active: Option<(window_open::WindowJob<'a>, Instant)>,
+    out: browser::TabRestore,
+}
+
+impl<'a> WindowSequence<'a> {
+    /// Launch the next queued window for this app (skipping any whose launch
+    /// itself errors). Returns `true` if a window is now in flight.
+    fn start_next(
+        &mut self,
+        desktop: &dyn Desktop,
+        budget: &Budget,
+        log: &mut dyn FnMut(&str),
+    ) -> bool {
+        while self.active.is_none() {
+            let Some(job) = self.jobs.pop_front() else {
+                return false;
+            };
+            if budget.cancelled() {
+                self.jobs.clear();
+                return false;
+            }
+            if budget.expired() {
+                self.out
+                    .failures
+                    .push("not opened: the restore ran out of time".into());
+                self.jobs.clear();
+                return false;
+            }
+            let launched = match &job.action {
+                window_open::LaunchAction::Browser {
+                    exe,
+                    profile,
+                    urls,
+                    pinned,
+                    groups,
+                } => {
+                    // Pinned tabs are asked for before the window opens, so the
+                    // request is waiting when a starting browser connects its extension.
+                    if !pinned.is_empty() || !groups.is_empty() {
+                        log(&format!(
+                            "asking the extension to pin {} tab(s) and make {} group(s)",
+                            pinned.len(),
+                            groups.len()
+                        ));
+                        desktop.request_pins(&self.app.application_id, pinned, groups);
+                    }
+                    log(&job.launch_log);
+                    desktop.open_browser_window(exe, profile.as_deref(), urls)
+                }
+                window_open::LaunchAction::Editor { exe, args, env } => {
+                    log(&job.launch_log);
+                    if env.is_empty() {
+                        desktop.open_app_window(exe, args)
+                    } else {
+                        desktop.open_app_window_with_env(exe, args, env)
+                    }
+                }
+            };
+            match launched {
+                Ok(()) => {
+                    self.out.tabs_opened += job.item_count;
+                    // Never wait past the overall budget; the timeout message
+                    // then reports the wait actually used.
+                    let mut job = job;
+                    job.wait = job.wait.min(budget.remaining());
+                    let deadline = Instant::now() + job.wait;
+                    self.active = Some((job, deadline));
+                    return true;
+                }
+                Err(e) => {
+                    self.out
+                        .failures
+                        .push(format!("{}: {e}", job.launch_err_prefix));
+                }
+            }
+        }
+        true
+    }
+}
+
+/// What the engine is still waiting on: applications that are starting,
+/// multi-window browser/editor sequences, and windows to put in place once more
+/// (see [`window_open::Recheck`]).
 struct Waiting<'a> {
     apps: Vec<Pending<'a>>,
+    sequences: Vec<WindowSequence<'a>>,
     rechecks: Vec<window_open::Recheck>,
     observations: Vec<Observation>,
 }
 
 impl Waiting<'_> {
     fn is_empty(&self) -> bool {
-        self.apps.is_empty() && self.rechecks.is_empty()
+        self.apps.is_empty() && self.sequences.is_empty() && self.rechecks.is_empty()
     }
 
     /// How long to sleep before looking again: `poll`, or less when a
-    /// recheck is due sooner.
-    fn sleep_for(&self, poll: Duration) -> Duration {
+    /// recheck, app settle, or sequence deadline is due sooner.
+    fn sleep_for(&self, poll: Duration, opts: &RestoreOptions) -> Duration {
         let now = Instant::now();
-        self.rechecks
+        let recheck_min = self
+            .rechecks
             .iter()
-            .map(|r| r.due.saturating_duration_since(now))
-            .fold(poll, Duration::min)
+            .map(|r| r.ready_at().saturating_duration_since(now))
+            .fold(poll, Duration::min);
+        let app_min = self
+            .apps
+            .iter()
+            .filter(|p| p.launched && p.last_count > 0)
+            .map(|p| {
+                let s = settle_for(opts, &p.app.application_id);
+                (p.last_change + s).saturating_duration_since(now)
+            })
+            .fold(recheck_min, Duration::min);
+        self.sequences
+            .iter()
+            .filter_map(|s| {
+                s.active
+                    .as_ref()
+                    .map(|(_, d)| d.saturating_duration_since(now))
+            })
+            .fold(app_min, Duration::min)
     }
+}
+
+fn settle_for(opts: &RestoreOptions, app_id: &str) -> Duration {
+    opts.app_settle.get(app_id).copied().unwrap_or(opts.settle)
 }
 
 /// What a deferred application needs opened.
@@ -549,6 +667,7 @@ pub fn restore(
     };
     let mut waiting = Waiting {
         apps: Vec::new(),
+        sequences: Vec::new(),
         rechecks: Vec::new(),
         observations: Vec::new(),
     };
@@ -787,8 +906,23 @@ pub fn restore(
         }
     }
 
-    // 3. A running browser gets any tabs it is missing, a running editor any
-    // folders that have no window yet; then its windows go into place.
+    // 3 & 4. Running browsers/editors needing missing tabs/folders and cold
+    // browsers/editors all plan their window lists and launch window #0
+    // concurrently, so distinct apps start in parallel while each app's own
+    // windows still open one by one (preserving exact window identity).
+    let current_windows = if !running_work.is_empty() || !deferred.is_empty() {
+        desktop.windows().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let known_for = |app_id: &str| -> HashSet<isize> {
+        current_windows
+            .iter()
+            .filter(|w| window_app_id(w).as_deref() == Some(app_id))
+            .map(|w| w.hwnd)
+            .collect()
+    };
+
     for w in running_work {
         if budget.cancelled() {
             results.push(cancelled_step(w.app), log);
@@ -799,48 +933,26 @@ pub fn restore(
             .filter(|x| window_app_id(x).as_deref() == Some(w.app.application_id.as_str()))
             .map(|x| x.title.clone())
             .collect();
-        let mut meanwhile = |log: &mut dyn FnMut(&str)| {
-            place_ready(
-                desktop,
-                &mut waiting,
-                &mut results,
-                &monitors,
-                opts,
-                &budget,
-                log,
-            )
-        };
         // Validate executable paths even for already-running apps before Stage 3
         // launches additional windows (prevents unsafe-path bypass on imports and
         // resolves versioned Squirrel paths like `app-<ver>`).
-        let (mut out, wording) = match (&w.tabs, &w.folders) {
+        let (jobs, out, wording) = match (&w.tabs, &w.folders) {
             (Some(t), _) => match plan_launch(desktop, w.app) {
-                Ok(LaunchPlan::Exe(exe)) => (
-                    browser::restore_tabs(
-                        desktop,
-                        w.app,
-                        &exe,
-                        t,
-                        &w.saved,
-                        &monitors,
-                        true,
-                        opts,
-                        &budget,
-                        log,
-                        &mut meanwhile,
-                    ),
-                    &browser::TABS,
-                ),
+                Ok(LaunchPlan::Exe(exe)) => {
+                    let (jobs, out) =
+                        browser::plan_tabs(desktop, w.app, &exe, t, &w.saved, true, opts);
+                    (jobs, out, &browser::TABS)
+                }
                 Ok(LaunchPlan::Packaged(_)) => {
                     let mut out = browser::TabRestore::default();
                     out.failures
                         .push("cannot pass tab arguments to a packaged Store app".into());
-                    (out, &browser::TABS)
+                    (Vec::new(), out, &browser::TABS)
                 }
                 Err((_, _, msg)) => {
                     let mut out = browser::TabRestore::default();
                     out.failures.push(msg);
-                    (out, &browser::TABS)
+                    (Vec::new(), out, &browser::TABS)
                 }
             },
             (None, Some(f)) => {
@@ -856,99 +968,62 @@ pub fn restore(
                     }
                 };
                 match exe {
-                    Ok(exe) => (
+                    Ok(exe) => {
                         // Already-running editors keep their existing environment.
-                        editors::restore_windows(
+                        let (jobs, out) = editors::plan_windows(
                             desktop,
                             w.app,
                             &exe,
                             f,
                             &w.saved,
-                            &monitors,
                             &current_titles,
                             &[],
                             opts,
-                            &budget,
-                            log,
-                            &mut meanwhile,
-                        ),
-                        f.wording,
-                    ),
+                        );
+                        (jobs, out, f.wording)
+                    }
                     Err(msg) => {
                         let mut out = browser::TabRestore::default();
                         out.failures.push(msg);
-                        (out, f.wording)
+                        (Vec::new(), out, f.wording)
                     }
                 }
             }
             (None, None) => unreachable!("running work always has tabs or folders"),
         };
-        // Positions taken by windows opened for tabs or folders are not handed
-        // out again: otherwise an already-open window could be moved into the
-        // spot of a window that was just reopened.
-        let saved: Vec<&WindowState> = w
-            .saved
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| !out.used_saved.contains(i))
-            .map(|(_, s)| s)
-            .collect();
-        waiting.rechecks.append(&mut out.rechecks);
-        let mut p = Pending::new(w.app, saved, w.baseline, false);
-        p.tabs = Some(out);
-        p.wording = wording;
-        waiting.apps.push(p);
-        place_ready(
-            desktop,
-            &mut waiting,
-            &mut results,
-            &monitors,
-            opts,
-            &budget,
-            log,
-        );
+        let mut seq = WindowSequence {
+            app: w.app,
+            saved_all: w.saved,
+            baseline: w.baseline,
+            known: known_for(&w.app.application_id),
+            running: true,
+            wording,
+            began: Instant::now(),
+            jobs: jobs.into(),
+            active: None,
+            out,
+        };
+        if seq.start_next(desktop, &budget, log) {
+            waiting.sequences.push(seq);
+        } else {
+            finish_running_sequence(seq, &mut waiting);
+        }
     }
 
-    // 4. The browsers and editors that need their windows opened, one after
-    // another, within the overall budget.
     for d in deferred {
         if budget.cancelled() {
             results.push(cancelled_step(d.app), log);
             continue;
         }
-        let mut meanwhile = |log: &mut dyn FnMut(&str)| {
-            place_ready(
-                desktop,
-                &mut waiting,
-                &mut results,
-                &monitors,
-                opts,
-                &budget,
-                log,
-            )
-        };
-        let (mut out, wording) = match &d.work {
+        let (jobs, out, wording) = match &d.work {
             DeferredWork::Tabs(t) => {
                 log(&format!(
                     "starting {} with saved tabs",
                     d.app.application_id
                 ));
-                (
-                    browser::restore_tabs(
-                        desktop,
-                        d.app,
-                        &d.exe,
-                        t,
-                        &d.saved,
-                        &monitors,
-                        false,
-                        opts,
-                        &budget,
-                        log,
-                        &mut meanwhile,
-                    ),
-                    &browser::TABS,
-                )
+                let (jobs, out) =
+                    browser::plan_tabs(desktop, d.app, &d.exe, t, &d.saved, false, opts);
+                (jobs, out, &browser::TABS)
             }
             DeferredWork::Folders(f) => {
                 log(&format!(
@@ -960,42 +1035,43 @@ pub fn restore(
                 } else {
                     &[]
                 };
-                (
-                    editors::restore_windows(
-                        desktop,
-                        d.app,
-                        &d.exe,
-                        f,
-                        &d.saved,
-                        &monitors,
-                        &[],
-                        env,
-                        opts,
-                        &budget,
-                        log,
-                        &mut meanwhile,
-                    ),
-                    f.wording,
-                )
+                let (jobs, out) =
+                    editors::plan_windows(desktop, d.app, &d.exe, f, &d.saved, &[], env, opts);
+                (jobs, out, f.wording)
             }
         };
-        waiting.rechecks.append(&mut out.rechecks);
-        let report = browser::started_report(
-            &d.app.application_id,
+        let mut seq = WindowSequence {
+            app: d.app,
+            saved_all: d.saved,
+            baseline: HashSet::new(),
+            known: known_for(&d.app.application_id),
+            running: false,
             wording,
-            &out,
-            d.began,
-            budget.expired(),
-            budget.cancelled(),
-        );
-        results.push(report, log);
+            began: d.began,
+            jobs: jobs.into(),
+            active: None,
+            out,
+        };
+        if seq.start_next(desktop, &budget, log) {
+            waiting.sequences.push(seq);
+        } else {
+            let report = browser::started_report(
+                &seq.app.application_id,
+                seq.wording,
+                &seq.out,
+                seq.began,
+                budget.expired(),
+                budget.cancelled(),
+            );
+            results.push(report, log);
+        }
     }
 
-    // 5. Whatever was started and is not in place yet: wait for all of them
-    // together, so the total is bounded by the slowest, not the sum.
+    // 5. Wait for every started app, multi-window sequence and recheck together
+    // in one loop, so total time is bounded by the slowest app, not the sum.
     let mut poll = Duration::from_millis(25);
     loop {
-        place_ready(
+        let progressed = place_ready(
             desktop,
             &mut waiting,
             &mut results,
@@ -1007,7 +1083,12 @@ pub fn restore(
         if waiting.is_empty() {
             break;
         }
-        std::thread::sleep(waiting.sleep_for(poll));
+        if progressed {
+            // A sequence just opened its next window: look again soon instead
+            // of waiting out a backed-off interval.
+            poll = Duration::from_millis(25);
+        }
+        std::thread::sleep(waiting.sleep_for(poll, opts));
         poll = (poll * 2).min(POLL_MAX);
     }
 
@@ -1039,39 +1120,118 @@ pub fn restore(
     }
 }
 
+/// Convert a completed running-app window sequence into a `Pending` entry so
+/// its already-open windows are arranged into the unused saved slots.
+fn finish_running_sequence<'a>(mut seq: WindowSequence<'a>, waiting: &mut Waiting<'a>) {
+    let saved: Vec<&WindowState> = seq
+        .saved_all
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !seq.out.used_saved.contains(i))
+        .map(|(_, s)| s)
+        .collect();
+    waiting.rechecks.append(&mut seq.out.rechecks);
+    let mut p = Pending::new(seq.app, saved, seq.baseline, false);
+    p.tabs = Some(seq.out);
+    p.wording = seq.wording;
+    waiting.apps.push(p);
+}
+
 /// Put in place every waiting application that is ready (a running one at
 /// once, a started one once its windows have stopped changing for `settle`)
-/// or out of time, and place again the new windows whose recheck is due.
-/// Called between stages and while waiting for windows.
-fn place_ready(
+/// or out of time, advance every multi-window browser/editor sequence, and
+/// place again the new windows whose recheck is due.
+/// Returns `true` if any sequence launched another window on this tick.
+fn place_ready<'a>(
     desktop: &dyn Desktop,
-    waiting: &mut Waiting<'_>,
+    waiting: &mut Waiting<'a>,
     results: &mut Results,
     monitors: &[MonitorInfo],
     opts: &RestoreOptions,
     budget: &Budget,
     log: &mut dyn FnMut(&str),
-) {
-    // New windows were placed the moment they appeared; place them once more
-    // when due, in case their app moved them straight afterwards. A failure
-    // here was already reported at the first placement.
+) -> bool {
     let cancelled = budget.cancelled();
     if cancelled {
         waiting.rechecks.clear();
     }
-    if waiting.apps.is_empty() && waiting.rechecks.is_empty() {
-        return;
+    if waiting.is_empty() {
+        return false;
     }
-    // One look at the desktop serves both the rechecks and the apps.
+    // One look at the desktop serves sequences, rechecks, and apps together.
     let windows_res = desktop.windows();
     let now = Instant::now();
+    let mut progressed = false;
+
+    if !waiting.sequences.is_empty() {
+        let mut still_running = Vec::new();
+        for mut seq in std::mem::take(&mut waiting.sequences) {
+            if cancelled {
+                seq.active = None;
+                seq.jobs.clear();
+            } else if let Some((_, deadline)) = &seq.active {
+                let found = windows_res.as_ref().ok().and_then(|ws| {
+                    ws.iter()
+                        .find(|w| {
+                            window_app_id(w).as_deref() == Some(seq.app.application_id.as_str())
+                                && !seq.known.contains(&w.hwnd)
+                        })
+                        .map(|w| w.hwnd)
+                });
+                if let Some(hwnd) = found {
+                    let (job, _) = seq.active.take().unwrap();
+                    seq.known.insert(hwnd);
+                    seq.out.claim_and_place(
+                        desktop,
+                        hwnd,
+                        &job,
+                        monitors,
+                        opts.settle,
+                        &mut waiting.rechecks,
+                    );
+                    if seq.start_next(desktop, budget, log) {
+                        progressed = true;
+                    }
+                } else if now >= *deadline || budget.expired() {
+                    let (job, _) = seq.active.take().unwrap();
+                    if !budget.cancelled() {
+                        seq.out.failures.push(format!(
+                            "{} did not appear within {} seconds",
+                            job.what,
+                            job.wait.as_secs()
+                        ));
+                    }
+                    if seq.start_next(desktop, budget, log) {
+                        progressed = true;
+                    }
+                }
+            }
+            if seq.active.is_some() {
+                still_running.push(seq);
+            } else if seq.running {
+                finish_running_sequence(seq, waiting);
+            } else {
+                let report = browser::started_report(
+                    &seq.app.application_id,
+                    seq.wording,
+                    &seq.out,
+                    seq.began,
+                    budget.expired(),
+                    budget.cancelled(),
+                );
+                results.push(report, log);
+            }
+        }
+        waiting.sequences = still_running;
+    }
+
     let mut fired = Vec::new();
     let mut steady = Vec::new();
     waiting.rechecks.retain_mut(|r| {
         if let Ok(windows) = &windows_res {
             r.look(windows, now);
         }
-        if r.due > now {
+        if !r.is_ready(now) {
             return true;
         }
         // If the window is already at its target rect and state, skip the
@@ -1110,7 +1270,7 @@ fn place_ready(
         }
     }
     if waiting.apps.is_empty() {
-        return;
+        return progressed;
     }
     let mut still_waiting = Vec::new();
     for mut p in waiting.apps.drain(..) {
@@ -1161,8 +1321,9 @@ fn place_ready(
         if p.launched && new_count > 0 && p.first_seen.is_none() {
             p.first_seen = Some(now);
         }
+        let app_settle = settle_for(opts, &p.app.application_id);
         let ready =
-            !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= opts.settle);
+            !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= app_settle);
         if cancelled && !ready {
             results.push(cancelled_step(p.app), log);
             continue;
@@ -1170,10 +1331,17 @@ fn place_ready(
 
         if ready || timed_out {
             if let (true, Some(first)) = (p.launched, p.first_seen) {
+                // A shortened (learned) settle cannot see a window that comes
+                // later than it, so such a run must not teach a shorter one.
+                let status = match (ready, app_settle < opts.settle) {
+                    (false, _) => "timed_out",
+                    (true, true) => "settled_early",
+                    (true, false) => "settled",
+                };
                 waiting.observations.push(Observation {
                     kind: "settle",
                     application_id: p.app.application_id.clone(),
-                    status: if ready { "settled" } else { "timed_out" },
+                    status,
                     ms: p.last_change.saturating_duration_since(first).as_millis() as u64,
                 });
             }
@@ -1195,6 +1363,7 @@ fn place_ready(
         }
     }
     waiting.apps = still_waiting;
+    progressed
 }
 
 fn window_app_id(w: &DiscoveredWindow) -> Option<String> {

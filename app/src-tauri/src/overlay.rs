@@ -27,6 +27,9 @@ const MARGIN: f64 = 16.0;
 /// How long a result stays on screen; problems stay longer so they can be read.
 const LINGER: Duration = Duration::from_millis(3200);
 const LINGER_PROBLEM: Duration = Duration::from_millis(9000);
+/// Keep the hidden toast web view warm for this long between cards so repeat
+/// captures and switches appear instantaneously, then close it to free memory.
+const IDLE_EVICT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Serialize)]
 pub struct Message {
@@ -63,41 +66,54 @@ fn worker() -> &'static mpsc::Sender<Work> {
 
 fn run_worker(rx: mpsc::Receiver<Work>) {
     let mut active_window: Option<WebviewWindow> = None;
-    let mut close_at: Option<(Instant, u64)> = None;
+    let mut hide_at: Option<(Instant, u64)> = None;
+    let mut evict_at: Option<Instant> = None;
 
     loop {
-        let next = match close_at {
-            Some((deadline, gen)) => {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                match rx.recv_timeout(wait) {
-                    Ok(w) => Some(w),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let should_close = if let Ok(mut s) = STATE.lock() {
-                            if s.0 == gen {
-                                s.1.take();
-                                true
-                            } else {
-                                false
-                            }
+        let next = if let Some((deadline, gen)) = hide_at {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(w) => Some(w),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let should_hide = if let Ok(mut s) = STATE.lock() {
+                        if s.0 == gen {
+                            s.1.take();
+                            true
                         } else {
                             false
-                        };
-                        if should_close {
-                            if let Some(w) = active_window.take() {
-                                // Closed, not hidden: a hidden web view still holds its memory.
-                                let _ = w.close();
-                            }
                         }
-                        close_at = None;
-                        continue;
+                    } else {
+                        false
+                    };
+                    if should_hide {
+                        if let Some(w) = active_window.as_ref() {
+                            let _ = w.hide();
+                            evict_at = Some(Instant::now() + IDLE_EVICT);
+                        }
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    hide_at = None;
+                    continue;
                 }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            None => match rx.recv() {
+        } else if let Some(deadline) = evict_at {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(w) => Some(w),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(w) = active_window.take() {
+                        let _ = w.close();
+                    }
+                    evict_at = None;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
                 Ok(w) => Some(w),
                 Err(_) => break,
-            },
+            }
         };
         let Some(work) = next else { continue };
         // Skip messages already superseded while queued.
@@ -105,6 +121,7 @@ fn run_worker(rx: mpsc::Receiver<Work>) {
         if current_gen != work.generation {
             continue;
         }
+        evict_at = None;
         let window = match crate::ui::find_or_build(&work.app, LABEL, build) {
             Ok(w) => w,
             Err(e) => {
@@ -116,10 +133,11 @@ fn run_worker(rx: mpsc::Receiver<Work>) {
             }
         };
         place(&work.app, &window);
-        let _ = window.show();
+        // Update the DOM before showing so a warm hidden card never flashes old text.
         let _ = work.app.emit_to(LABEL, EVENT, work.message.clone());
+        let _ = window.show();
         active_window = Some(window);
-        close_at = if work.message.kind != "saving" {
+        hide_at = if work.message.kind != "saving" {
             let linger = if work.message.kind == "error" {
                 LINGER_PROBLEM
             } else {

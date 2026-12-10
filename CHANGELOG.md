@@ -48,6 +48,18 @@ All notable changes to ContextFlow are recorded here. The format follows
 - `restore --dry-run`, and the cleanup preview in the app, no longer spend
   0.6 s measuring CPU use when the workspace has no cleanup rules (a dry run
   of such a workspace went from about 0.68 s to about 0.02 s).
+- Distinct multi-window apps (browsers, VS Code, Visual Studio, Windows
+  Terminal, File Explorer) now launch concurrently during a restore instead of
+  waiting for one app to finish opening before starting the next.
+- New browser and editor windows that stay at their target position now settle
+  after a 250 ms quiet period instead of always waiting out the 750 ms recheck
+  ceiling, and started apps learn per-app settle times from recent history
+  (clamped between 250 ms and 1.5 s after two settled runs). Only runs that
+  waited the full default count, so a shortened wait can't teach itself an
+  even shorter one and miss a window that opens after a splash screen.
+- The workspace switcher (`Ctrl+Alt+W`) and on-screen toast card now stay warm
+  in the background for 5 minutes between uses (with pre-pushed workspace lists
+  and automatic idle eviction), avoiding WebView2 cold starts on repeat opens.
 
 ### Fixed
 

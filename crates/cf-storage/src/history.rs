@@ -51,6 +51,55 @@ pub struct RestoreRunSummary {
 }
 
 impl Database {
+    /// Adaptive per-application settle times (in ms) derived from recent
+    /// `settle` observations recorded in `restore_steps`.
+    ///
+    /// An app needs at least 2 recorded `settled` observations before its wait
+    /// is shortened below the conservative 1,500 ms default; its hint is then
+    /// `max(recent_10_ms) + 200 ms`, clamped to `[250, 1500]` ms.
+    ///
+    /// Only runs that waited the full default count (`settled`): a run that
+    /// used a learned, shorter wait (`settled_early`) could not see windows
+    /// arriving after it, so learning from it would only ever shrink the hint.
+    /// As old runs are pruned the hint expires and is learned afresh.
+    pub fn app_settle_hints(&self) -> Result<std::collections::HashMap<String, u64>> {
+        const MIN_SAMPLES: usize = 2;
+        const RECENT_WINDOW: usize = 10;
+        const SAFETY_MARGIN_MS: u64 = 200;
+        const MIN_SETTLE_MS: u64 = 250;
+        const MAX_SETTLE_MS: u64 = 1500;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT component_identifier, duration_ms
+             FROM restore_steps
+             WHERE component_type = 'settle' AND status = 'settled'
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+        })?;
+        let mut samples: std::collections::HashMap<String, Vec<u64>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let (app, ms) = row?;
+            let list = samples.entry(app).or_default();
+            if list.len() < RECENT_WINDOW {
+                list.push(ms);
+            }
+        }
+        let mut hints = std::collections::HashMap::new();
+        for (app, list) in samples {
+            if list.len() >= MIN_SAMPLES {
+                let worst = list.into_iter().max().unwrap_or(0);
+                let hint = worst
+                    .saturating_add(SAFETY_MARGIN_MS)
+                    .clamp(MIN_SETTLE_MS, MAX_SETTLE_MS);
+                hints.insert(app, hint);
+            }
+        }
+        Ok(hints)
+    }
+
     /// Store a finished restore run and its steps atomically.
     pub fn record_restore_run(
         &mut self,
@@ -237,5 +286,81 @@ impl Database {
                 first_window_ms,
             }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cf_core::{CaptureStatus, SnapshotPayload};
+
+    #[test]
+    fn app_settle_hints_require_two_settled_runs_and_clamp_bounds() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("work", None).unwrap();
+        let snap = db
+            .create_snapshot(ctx.id, SnapshotPayload::default(), CaptureStatus::Complete)
+            .unwrap();
+        let now = Utc::now();
+        let step = |app: &str, status: &str, ms: u64| RestoreStepRecord {
+            component_type: "settle".into(),
+            component_identifier: app.into(),
+            status: status.into(),
+            error_code: None,
+            error_message: None,
+            duration_ms: ms,
+        };
+        // Run 1: single sample -> no hints yet.
+        db.record_restore_run(
+            snap.id,
+            now,
+            now,
+            "success",
+            &[
+                step("notepad", "settled", 0),
+                step("discord", "settled", 400),
+                step("slowapp", "settled", 2000),
+                step("flaky", "timed_out", 0),
+            ],
+        )
+        .unwrap();
+        assert!(db.app_settle_hints().unwrap().is_empty());
+
+        // Run 2: second settled sample activates clamped hints.
+        db.record_restore_run(
+            snap.id,
+            now,
+            now,
+            "success",
+            &[
+                step("notepad", "settled", 0),
+                step("discord", "settled", 150),
+                step("slowapp", "settled", 1800),
+                step("flaky", "settled", 0),
+            ],
+        )
+        .unwrap();
+        let hints = db.app_settle_hints().unwrap();
+        assert_eq!(hints.get("notepad"), Some(&250)); // max(0,0)+200 clamped to 250
+        assert_eq!(hints.get("discord"), Some(&600)); // max(400,150)+200 = 600
+        assert_eq!(hints.get("slowapp"), Some(&1500)); // clamped to 1500
+        assert_eq!(hints.get("flaky"), None); // only 1 settled sample
+
+        // Run 3: a run that used the learned (shorter) wait could not see later
+        // windows, so it is ignored rather than allowed to shrink the hint.
+        db.record_restore_run(
+            snap.id,
+            now,
+            now,
+            "success",
+            &[
+                step("discord", "settled_early", 0),
+                step("flaky", "settled_early", 0),
+            ],
+        )
+        .unwrap();
+        let hints = db.app_settle_hints().unwrap();
+        assert_eq!(hints.get("discord"), Some(&600)); // unchanged by the early run
+        assert_eq!(hints.get("flaky"), None); // early runs don't count as samples
     }
 }

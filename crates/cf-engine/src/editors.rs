@@ -14,10 +14,11 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use cf_core::{ApplicationState, MonitorInfo, WindowState};
+use cf_core::{ApplicationState, WindowState};
 
 use crate::browser::{TabRestore, Wording};
-use crate::{window_app_id, Budget, Desktop, RestoreOptions};
+use crate::window_open::{LaunchAction, WindowJob};
+use crate::{window_app_id, Desktop, RestoreOptions};
 
 /// One thing to reopen in its own window.
 #[derive(Debug, Clone)]
@@ -136,28 +137,22 @@ fn counted_open(
     )
 }
 
-/// Open a window for every saved item that is not already open.
-///
-/// `current_titles` are the titles of the editor's windows right now (empty
-/// when it was not running). Counts in the result are *items*: `tabs_opened` is
-/// the number of folders or solutions opened.
+/// Build the ordered list of editor/Explorer windows to open for `app`.
+/// Launching and waiting are driven concurrently across applications by the
+/// engine's main poll loop.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn restore_windows(
+pub(crate) fn plan_windows<'a>(
     desktop: &dyn Desktop,
     app: &ApplicationState,
     exe: &str,
     work: &EditorWork,
-    saved: &[&WindowState],
-    monitors: &[MonitorInfo],
+    saved: &[&'a WindowState],
     current_titles: &[String],
     env: &[(String, String)],
     opts: &RestoreOptions,
-    budget: &Budget,
-    log: &mut dyn FnMut(&str),
-    // Runs while waiting for a window, with `log` (see `wait_for_new_window`).
-    meanwhile: &mut crate::Meanwhile<'_>,
-) -> TabRestore {
+) -> (Vec<WindowJob<'a>>, TabRestore) {
     let mut out = TabRestore::default();
+    let mut jobs = Vec::new();
     out.notes.extend(work.notes.iter().cloned());
     let exe = work.launcher.as_deref().unwrap_or(exe);
 
@@ -165,13 +160,6 @@ pub(crate) fn restore_windows(
         .iter()
         .filter_map(|t| (work.title_name)(t).0)
         .map(|n| n.to_lowercase())
-        .collect();
-    let mut known: HashSet<isize> = desktop
-        .windows()
-        .unwrap_or_default()
-        .iter()
-        .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
-        .map(|w| w.hwnd)
         .collect();
     let mut used_saved = vec![false; saved.len()];
     let mut opened = 0usize;
@@ -208,33 +196,6 @@ pub(crate) fn restore_windows(
         }
         .inspect(|&i| used_saved[i] = true);
 
-        if budget.cancelled() {
-            break;
-        }
-        if budget.expired() {
-            out.failures
-                .push("not opened: the restore ran out of time".into());
-            break;
-        }
-
-        log(&format!(
-            "opening a saved {} in {}",
-            work.wording.singular, work.label
-        ));
-        let launch_res = if env.is_empty() {
-            desktop.open_app_window(exe, &window.args)
-        } else {
-            desktop.open_app_window_with_env(exe, &window.args, env)
-        };
-        if let Err(e) = launch_res {
-            out.failures.push(format!(
-                "could not open a window for a saved {}: {e}",
-                work.wording.singular
-            ));
-            continue;
-        }
-        out.tabs_opened += 1;
-
         // The first window may need the whole app to start; later ones are quick.
         let wait = if opened == 0 {
             opts.timeout
@@ -242,20 +203,26 @@ pub(crate) fn restore_windows(
             opts.timeout.min(Duration::from_secs(15))
         };
         opened += 1;
-        let wait = wait.min(budget.remaining());
-        out.take_new_window(
-            desktop,
-            &app.application_id,
-            &mut known,
+        jobs.push(WindowJob {
+            action: LaunchAction::Editor {
+                exe: exe.to_string(),
+                args: window.args.clone(),
+                env: env.to_vec(),
+            },
+            saved: geometry.map(|i| (i, saved[i])),
             wait,
-            budget,
-            geometry.map(|i| (i, saved[i])),
-            monitors,
-            opts.settle,
-            &format!("a window for a saved {}", work.wording.singular),
-            work.label,
-            &mut || meanwhile(&mut *log),
-        );
+            what: format!("a window for a saved {}", work.wording.singular),
+            label: work.label,
+            item_count: 1,
+            launch_log: format!(
+                "opening a saved {} in {}",
+                work.wording.singular, work.label
+            ),
+            launch_err_prefix: format!(
+                "could not open a window for a saved {}",
+                work.wording.singular
+            ),
+        });
     }
-    out
+    (jobs, out)
 }

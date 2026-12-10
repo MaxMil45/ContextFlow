@@ -12,6 +12,7 @@ const listeners = {};
 const ev = (name) => ({ addListener: (f) => (listeners[name] = (listeners[name] || []).concat(f)) });
 let tabs = [];
 const updates = [];
+const removed = [];
 const grouped = []; // [tabIds, groupId or null] for each chrome.tabs.group call (as plain data)
 const groupInfo = {}; // groupId -> { title, color }
 let nextGroup = 100;
@@ -28,6 +29,10 @@ const chrome = {
     update: async (id, props) => {
       updates.push([id, props.pinned]);
       tabs.find((t) => t.id === id).pinned = true;
+    },
+    remove: async (id) => {
+      removed.push(id);
+      tabs.splice(tabs.findIndex((t) => t.id === id), 1);
     },
     group: async ({ tabIds, groupId }) => {
       grouped.push([[...tabIds], groupId ?? null]);
@@ -188,6 +193,28 @@ vm.runInContext(src, ctx);
   });
   await Promise.all([vm.runInContext("applyPins()", ctx), vm.runInContext("applyPins()", ctx)]);
   assert.deepStrictEqual(grouped, [[[51], null], [[52], 102]], JSON.stringify(grouped));
+
+  // The browser started with no window in this profile and put back its own
+  // pinned tab: ContextFlow's copy of that address is closed, not pinned too.
+  // A pinned tab with the address in another window doesn't count.
+  tabs.length = 0;
+  tabs.push(
+    { id: 61, windowId: 3, url: "https://github.com/me/repo", pinned: true, groupId: -1 },
+    { id: 62, windowId: 3, url: "https://github.com/me/repo", pinned: false, groupId: -1 },
+    { id: 63, windowId: 4, url: "https://elsewhere.example/", pinned: true, groupId: -1 },
+    { id: 64, windowId: 3, url: "https://elsewhere.example/", pinned: false, groupId: -1 },
+  );
+  updates.length = 0;
+  portListener({
+    type: "pin",
+    id: "twin",
+    browser: "chrome",
+    urls: ["https://github.com/me/repo", "https://elsewhere.example/"],
+  });
+  await new Promise((r) => setTimeout(r, 450));
+  assert.deepStrictEqual(removed, [62], JSON.stringify(removed));
+  assert.deepStrictEqual(updates, [[64, true]], JSON.stringify(updates));
+  assert.deepStrictEqual(tabs.filter((t) => t.windowId === 3).map((t) => [t.id, t.pinned]), [[61, true], [64, true]]);
 
   // MV3 service worker restart: persisted session state is restored on startup,
   // re-sent seen requests don't wipe storage, and deleted groups recover cleanly.

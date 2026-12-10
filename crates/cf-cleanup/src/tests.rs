@@ -360,7 +360,11 @@ fn force_mode_never_ends_a_program_that_is_asking_to_save() {
         &fast(),
     );
     assert_eq!(r[0].outcome, Outcome::StillRunning, "{r:?}");
-    assert!(r[0].message.contains("dialog"), "{}", r[0].message);
+    assert!(
+        r[0].message.contains("asking whether to save"),
+        "{}",
+        r[0].message
+    );
     assert_eq!(r[1].outcome, Outcome::Terminated);
     // The one with the dialog was never ended.
     assert_eq!(*d.terminated.borrow(), vec![11]);

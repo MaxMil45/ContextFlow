@@ -50,7 +50,7 @@ unsafe extern "system" fn collect_hwnd(hwnd: HWND, lparam: LPARAM) -> BOOL {
     1
 }
 
-unsafe fn cloaked_reason(hwnd: HWND) -> u32 {
+pub(crate) unsafe fn cloaked_reason(hwnd: HWND) -> u32 {
     let mut cloaked: u32 = 0;
     let hr = DwmGetWindowAttribute(
         hwnd,

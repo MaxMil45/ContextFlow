@@ -52,6 +52,10 @@ function render() {
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(i === index));
     row.disabled = !switchable(w);
+    // Rows are picked with the arrows or the mouse. Tab goes straight from the
+    // search box to the note: a row with the focus would take the first space
+    // typed in the note as a click and switch before the note was finished.
+    row.tabIndex = -1;
     const dot = document.createElement("span");
     dot.className = "dot";
     dot.style.background = workspaceColor(w.id);

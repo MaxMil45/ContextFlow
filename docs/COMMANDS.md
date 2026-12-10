@@ -119,7 +119,7 @@ Protected system programs are never touched.
 | Command | What it does |
 |---|---|
 | `cleanup show <WORKSPACE>` | Show the rules and what they would close right now. |
-| `cleanup add <WORKSPACE> <PROGRAM>` | Add a program, like `discord`. By default it is closed when the workspace is **entered**. `--on-exit` closes it when the workspace is left instead. `--force` ends it if it doesn't close when asked (unsaved work in it is lost). |
+| `cleanup add <WORKSPACE> <PROGRAM>` | Add a program, like `discord`. By default it is closed when the workspace is **entered**. `--on-exit` closes it when the workspace is left instead. `--force` ends it if it doesn't close when asked and has no window left open (a program that hid to the tray, or one that stopped responding). A program still showing a window may be asking whether to save, so it is left running and reported. |
 | `cleanup remove <WORKSPACE> <PROGRAM>` | Remove a program from the list. |
 | `cleanup apps` | List the programs running now, with their memory and CPU use. |
 

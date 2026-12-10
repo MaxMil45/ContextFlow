@@ -209,7 +209,9 @@ pub fn request_close(pid: u32) -> usize {
     }
 }
 
-/// Whether the process is showing a dialog box, such as "Save changes?".
+/// Whether the process is showing a dialog box, such as "Save changes?", or
+/// an ordinary window that may be showing that question inside it (modern apps
+/// do). Meant for a program that was already asked to close.
 /// Always `false` off Windows.
 pub fn has_open_prompt(pid: u32) -> bool {
     #[cfg(windows)]

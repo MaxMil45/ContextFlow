@@ -64,7 +64,16 @@ pub(crate) fn capture_cmd(
             .map(|s| format!(", {} tab(s) saved", s.tab_count()))
             .unwrap_or_default();
         let folders = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
-            .map(|(_, s)| format!(", {} folder(s) saved", s.path_count()))
+            .map(|(_, s)| {
+                // Every tab's folder counts, not just each window's first one.
+                let n: usize = s
+                    .windows
+                    .iter()
+                    .filter(|w| w.path.is_some())
+                    .map(|w| 1 + w.tabs.len())
+                    .sum();
+                format!(", {n} folder(s) saved")
+            })
             .unwrap_or_default();
         println!("  {:<24} {} window(s){tabs}{folders}", a.application_id, n);
     }

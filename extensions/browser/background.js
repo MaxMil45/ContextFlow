@@ -391,6 +391,26 @@ async function applyPinsOnce() {
         continue;
       }
       taken.add(tab.id);
+      // A browser that starts with no window open in this profile puts back its
+      // own pinned tabs first, so the window can already have this address
+      // pinned. Pinning ContextFlow's copy as well would add another one on
+      // every restore: close the copy instead.
+      const twin = tabs.find(
+        (t) =>
+          t.pinned &&
+          t.windowId === tab.windowId &&
+          !taken.has(t.id) &&
+          normalizeUrl(t.pendingUrl || t.url) === want,
+      );
+      if (twin) {
+        taken.add(twin.id);
+        try {
+          await chrome.tabs.remove(tab.id);
+        } catch (e) {
+          // Already gone: nothing to clean up.
+        }
+        continue;
+      }
       try {
         await chrome.tabs.update(tab.id, { pinned: true });
         pinnedAny = true;

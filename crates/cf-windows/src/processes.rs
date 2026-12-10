@@ -2,6 +2,7 @@
 
 use std::mem::{size_of, zeroed};
 
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Foundation::{
     CloseHandle, BOOL, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM,
 };
@@ -15,8 +16,9 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetLastActivePopup, GetWindow, GetWindowThreadProcessId,
-    IsWindowVisible, PostMessageW, GW_OWNER, WM_CLOSE,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetLastActivePopup, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible, PostMessageW,
+    GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
 use crate::text::from_wide;
@@ -178,7 +180,10 @@ unsafe extern "system" fn post_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let mut owner_pid = 0u32;
     GetWindowThreadProcessId(hwnd, &mut owner_pid);
     // Visible, un-owned top-level windows: the ones a user would close by hand.
-    if owner_pid == req.pid
+    // A Store app (Calculator, Photos) draws inside a frame window that belongs
+    // to ApplicationFrameHost, so its own process has no such window: the frame
+    // hosting its content is the one to close.
+    if (owner_pid == req.pid || hosts_content_of(hwnd, req.pid))
         && IsWindowVisible(hwnd) != 0
         && GetWindow(hwnd, GW_OWNER).is_null()
         && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0
@@ -186,6 +191,41 @@ unsafe extern "system" fn post_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
         req.sent += 1;
     }
     1
+}
+
+/// The class of the frame window ApplicationFrameHost draws around a Store app.
+const APP_FRAME_CLASS: &str = "ApplicationFrameWindow";
+
+struct ChildSearch {
+    pid: u32,
+    found: bool,
+}
+
+unsafe extern "system" fn child_of_pid(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let search = &mut *(lparam as *mut ChildSearch);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == search.pid {
+        search.found = true;
+        return 0; // stop looking
+    }
+    1
+}
+
+/// Whether `hwnd` is a Store app frame whose content belongs to process `pid`.
+unsafe fn hosts_content_of(hwnd: HWND, pid: u32) -> bool {
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+    if String::from_utf16_lossy(&class[..len]) != APP_FRAME_CLASS {
+        return false;
+    }
+    let mut search = ChildSearch { pid, found: false };
+    EnumChildWindows(
+        hwnd,
+        Some(child_of_pid),
+        &mut search as *mut ChildSearch as LPARAM,
+    );
+    search.found
 }
 
 /// Ask a process to close by sending `WM_CLOSE` to its main windows, exactly
@@ -221,11 +261,30 @@ unsafe extern "system" fn look_for_prompt(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
     if (popup != hwnd && IsWindowVisible(popup) != 0)
         || String::from_utf16_lossy(&class[..len]) == DIALOG_CLASS
+        || still_showing(hwnd)
     {
         search.found = true;
         return 0; // stop looking
     }
     1
+}
+
+/// Whether `hwnd` is an ordinary window the user can see and the program is
+/// still answering. Asked only after the program was asked to close: modern
+/// apps (Paint, Notepad, anything built with WinUI or a web view) show "Save
+/// changes?" *inside* their own window, not as a separate dialog, so a window
+/// that is still there may be that question. Programs that hide to the tray
+/// leave no such window, and a hung window is not asking anything.
+unsafe fn still_showing(hwnd: HWND) -> bool {
+    if !GetWindow(hwnd, GW_OWNER).is_null()
+        || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0
+        || crate::imp::cloaked_reason(hwnd) != 0
+        || IsHungAppWindow(hwnd) != 0
+    {
+        return false;
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(hwnd, &mut r) != 0 && r.right - r.left > 1 && r.bottom - r.top > 1
 }
 
 /// Whether process `pid` is showing a dialog box (such as "Do you want to save

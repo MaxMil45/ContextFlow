@@ -3,8 +3,8 @@
 //! saves where you are, puts it away, and brings the other workspace back. The
 //! result appears on the same on-screen card quick capture uses.
 //!
-//! The window is created the first time it is needed and then kept hidden, so
-//! ContextFlow doesn't hold another web view open until the shortcut is used.
+//! The window is made each time the shortcut is pressed and closed again when
+//! it loses the focus, so ContextFlow doesn't keep another web view open.
 
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
@@ -22,6 +22,11 @@ use crate::state::AppState;
 const LABEL: &str = "switcher";
 /// A switch started from the picker is running (the shortcut then cancels it).
 static SWITCHING: AtomicBool = AtomicBool::new(false);
+/// The picker has been on screen with the keyboard. Only then does losing the
+/// focus mean you clicked away: Windows can give a just-built window that isn't
+/// showing yet the focus and take it straight back, and closing on that closed
+/// the picker before it ever appeared.
+static ARMED: AtomicBool = AtomicBool::new(false);
 const WIDTH: f64 = 520.0;
 const HEIGHT: f64 = 400.0;
 
@@ -42,12 +47,17 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .visible(false)
         .build()?;
     // Clicking away closes it, like any picker.
+    ARMED.store(false, Ordering::SeqCst);
     let handle = w.clone();
-    w.on_window_event(move |e| {
-        if matches!(e, WindowEvent::Focused(false)) {
+    w.on_window_event(move |e| match e {
+        WindowEvent::Focused(true) if handle.is_visible().unwrap_or(false) => {
+            ARMED.store(true, Ordering::SeqCst);
+        }
+        WindowEvent::Focused(false) if ARMED.load(Ordering::SeqCst) => {
             // Closed, not hidden: a hidden web view still holds its memory.
             let _ = handle.close();
         }
+        _ => {}
     });
     Ok(w)
 }
@@ -100,7 +110,16 @@ pub fn toggle(app: &AppHandle) {
         Ok(w) => {
             place(&app, &w);
             let _ = w.show();
-            let _ = w.set_focus();
+            // Ask for the keyboard until it is really there: a request made
+            // before the window is on screen can be taken straight back.
+            for _ in 0..20 {
+                let _ = w.set_focus();
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+                    ARMED.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
         }
         Err(e) => {
             tracing::warn!("could not open the switcher: {e}");

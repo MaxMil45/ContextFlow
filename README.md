@@ -21,6 +21,9 @@ is saved for later. Windows only, and everything stays on your computer.
 <img src="docs/images/switch.gif" alt="Animation: Ctrl+Alt+W opens the switcher, typing “uni” picks the Uni workspace, the coding windows go away and the study windows come back in place, then a card says “Uni” is ready" width="900">
 <br><sub>An illustration of a switch. <a href="docs/demo/switch-demo.html">docs/demo</a> has the source.</sub>
 
+<img src="docs/images/switch-demo.gif" alt="Screen recording: on the Writing desk, Ctrl+Alt+W and “de” switch to Dev; Calculator closes, VS Code, Chrome and Windows Terminal come back in place, and a card says “Dev” is ready, 3 apps, 3.4 s. Then Ctrl+Alt+W and “wr” switch back to Writing" width="900">
+<br><sub>The same switch, recorded on a real desk.</sub>
+
 </div>
 
 ## Install
@@ -144,7 +147,7 @@ The app (see [app/README.md](app/README.md)) does everything the command line do
 
 ## More about saving and restoring
 
-Store apps such as Teams and Claude are started by their package id. **Chrome and Edge also come back with their tabs** (see below), and **VS Code windows reopen the folder they had open**. For other apps ContextFlow reopens the windows, not what was inside them.
+Store apps such as Teams and Claude are started by their package id; the older built-in kind (Calculator, Photos) isn't saved yet. **Chrome and Edge also come back with their tabs** (see below), and **VS Code windows reopen the folder they had open**. For other apps ContextFlow reopens the windows, not what was inside them.
 
 **Visual Studio solutions.** Each Visual Studio window's solution or folder name is taken from its title and looked up in Visual Studio's own list of recent solutions (`ApplicationPrivateSettings.xml`); on restore each one reopens with `devenv.exe <path>` in its own window, put back where it was. If two entries share the name, the one opened most recently is used; if they are equally recent, none is saved rather than guessing.
 

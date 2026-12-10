@@ -36,6 +36,31 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+Found on a real desk (10 December 2026):
+
+- Force close no longer ends a program that is asking whether to save when the
+  question is shown *inside* its window, as the new Paint and Notepad (and other
+  modern apps) do. A program that still shows a window after being asked to
+  close is left running and reported; one that hid to the tray, or stopped
+  responding, is still ended.
+- Restoring a workspace while only some of its Windows Terminal windows are
+  open reopens the ones that were closed, in their places. It used to open a
+  copy of one that was already open and put the windows in the wrong places.
+- Uninstalling left an empty `shells` folder (from the PowerShell folder hook),
+  so the install folder was never removed.
+- `capture` counts every terminal tab's folder in its summary, not one per
+  window.
+- The quick switcher (Ctrl+Alt+W) opens again. Windows sometimes gave the
+  newly made, still hidden window the focus and took it straight back, which
+  closed it before it was ever shown.
+- In the quick switcher, Tab now goes from the search box straight to the note.
+  It used to stop on a workspace row, so the first space typed in the note
+  started the switch.
+- Restoring a workspace no longer adds another copy of a pinned tab each time
+  when Chrome starts with no window open and puts back its own pinned tabs.
+- Rules that close a Store app, such as Calculator, now close it. They used to
+  miss it, because its window belongs to Windows' app frame host and not to the
+  app itself.
 - The README's command for building the installer had a broken path, and
   `docs/NEXT_TASKS.md` had a stray NUL byte that made GitHub show it as binary.
 - The minimum Rust version is now stated as 1.90, which Tauri needs; it said

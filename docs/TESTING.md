@@ -35,7 +35,7 @@ cargo test --workspace
 | `extensions/browser/test` | The extension's pinning against a fake browser: the right tabs pinned and grouped, in order, once, in one window, ignoring other browsers, and groups reported at capture (`node extensions/browser/test/pinning.test.js`) |
 | `cf-app` edit | Taking things out of a version: an app with its windows, a tab (active tab kept), a folder, a repository; unknown names and removing nothing are errors; saving makes version N+1 and leaves N untouched; an emptied workspace is "nothing tracked"; archived and untrusted are refused |
 | `cf-app` terminal hook | The PowerShell hook text: added once, removed exactly, a custom prompt kept (run in a real Windows PowerShell); `cf-windows` reports: believed only when fresh, from a file named by process id |
-| `cf-cleanup` | Protected programs are never closed, programs are asked together and waited for once, force close never ends a program that is showing a dialog |
+| `cf-cleanup` | Protected programs are never closed, programs are asked together and waited for once, force close never ends a program that is showing a dialog or still has a window open |
 | `cf-app` | Capture, auto-save rules, the switch session (cleanup alongside the restore), start and stop commands, the service the app serves |
 | `cf-ipc` | The pipe: protocol, access checks, a server dying mid-request |
 

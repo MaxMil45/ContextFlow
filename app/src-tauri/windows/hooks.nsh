@@ -102,6 +102,10 @@
   !insertmacro CF_USER_PATH "remove"
   ; The uninstaller only removes the files it installed, so the copies go here.
   RMDir /r "$INSTDIR\bin"
+  ; The PowerShell folder hook's reports (made at run time, so not removed by
+  ; the uninstaller). The hook creates the folder again when it next reports;
+  ; without this the install folder is never removed.
+  RMDir /r "$INSTDIR\shells"
   ; Not when the updater runs this with /UPDATE: the icons can stay.
   ${If} $UpdateMode <> 1
     !insertmacro CF_PUT_AWAY_SHORTCUTS

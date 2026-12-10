@@ -36,7 +36,8 @@ pub trait Processes {
     /// End `pid`, verifying its creation time when provided so a reused PID
     /// cannot kill an unrelated newly spawned process.
     fn terminate(&self, pid: u32, expected_started_at: Option<u64>) -> Result<(), TerminateError>;
-    /// Whether the process is showing a dialog box (most likely "save your
+    /// Whether the process is showing a dialog box, or still shows a window
+    /// after being asked to close (most likely asking "save your
     /// changes?"). Ending it then would throw that work away.
     fn has_open_prompt(&self, pid: u32) -> bool;
     /// Creation time of `pid` (100 ns ticks), if still running and inspectable.
@@ -541,7 +542,7 @@ pub fn run(
                 return result(
                     t,
                     Outcome::StillRunning,
-                    "not ended: it is showing a dialog, probably asking whether to save. Answer it, then close the program",
+                    "not ended: it still has a window open, probably asking whether to save. Answer it, then close the program",
                 );
             }
             if t.mode == CloseMode::Graceful {

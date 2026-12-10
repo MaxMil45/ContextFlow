@@ -8,17 +8,27 @@ const points = [
 export default function Problem() {
   return (
     <section className="section" id="problem">
-      <p className="section-label">01 / The problem</p>
+      <p className="section-label">
+        <span className="section-idx">01</span> The problem
+      </p>
       <div className="problem">
-        <blockquote className="pull">
-          You remember the code. You forget <em>where you were.</em>
-        </blockquote>
+        <div className="problem-lead">
+          <blockquote className="pull">
+            You remember the code. You forget <em>where you were.</em>
+          </blockquote>
+          <p className="problem-aside">
+            Virtual desktops group windows while they stay open. ContextFlow remembers the whole
+            arrangement across restarts, branches, and weeks away.
+          </p>
+        </div>
         <ol className="problem-list">
           {points.map(([title, text], i) => (
             <li key={title}>
               <span className="num">{String(i + 1).padStart(2, "0")}</span>
-              <h3>{title}</h3>
-              <p>{text}</p>
+              <div className="problem-item-body">
+                <h3>{title}</h3>
+                <p>{text}</p>
+              </div>
             </li>
           ))}
         </ol>

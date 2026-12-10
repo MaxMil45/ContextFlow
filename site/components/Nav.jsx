@@ -1,19 +1,32 @@
-import { DOWNLOAD } from "@/content/links";
+import { DOWNLOAD, REPO } from "@/content/links";
+import ThemeToggle from "@/components/ThemeToggle";
 
 export default function Nav() {
   return (
-    <nav className="nav">
-      <a className="nav-brand" href="#top">
-        <img src="/assets/icon.png" alt="" width="22" height="22" />
-        ContextFlow
-      </a>
-      <div className="nav-links">
-        <a href="#problem">Problem</a>
-        <a href="#workspace">Workspace</a>
-        <a href="#features">Features</a>
-        <a href="#details">Under the hood</a>
-      </div>
-      <a className="nav-download" href={DOWNLOAD}>Download</a>
-    </nav>
+    <header className="nav-wrap">
+      <nav className="nav" aria-label="Primary">
+        <a className="nav-brand" href="#top">
+          <span className="nav-icon">
+            <img src="/assets/icon.png" alt="" width="22" height="22" />
+          </span>
+          <span>ContextFlow</span>
+          <span className="nav-ver">0.1.0</span>
+        </a>
+        <div className="nav-links">
+          <a href="#problem">Problem</a>
+          <a href="#workspace">Workspace</a>
+          <a href="#app-view">The app</a>
+          <a href="#features">Features</a>
+          <a href="#details">Your data</a>
+        </div>
+        <div className="nav-right">
+          <a className="nav-github" href={REPO}>GitHub</a>
+          <ThemeToggle />
+          <a className="nav-download" href={DOWNLOAD}>
+            Download <span aria-hidden="true">↓</span>
+          </a>
+        </div>
+      </nav>
+    </header>
   );
 }

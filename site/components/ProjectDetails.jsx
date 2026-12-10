@@ -1,9 +1,3 @@
-const architecture = `Chrome / Edge extension ── native messaging ──┐
-contextflow (command line) ───────────────────┤
-Desktop app (Tauri) ──────────────────────────┴─▶ engine ─▶ Windows
-                                                    │
-                                              SQLite, on your PC`;
-
 const goals = [
   ["Local only.", "No account and no cloud. Workspaces live in one database file on your computer."],
   ["Nothing runs unapproved.", "An imported workspace is reviewed before it can open anything. Start commands run exactly as written, never through a shell, never elevated."],
@@ -21,21 +15,24 @@ const next = [
 export default function ProjectDetails() {
   return (
     <section className="section" id="details">
-      <p className="section-label">04 / Under the hood</p>
+      <p className="section-label">
+        <span className="section-idx">05</span> Practical details
+      </p>
       <div className="details">
-        <div className="details-arch">
-          <h2>Architecture</h2>
+        <div className="details-arch trust-intro">
+          <p className="product-view-kicker">Your workspace belongs to you</p>
+          <h2>Local by design. Clear about its limits.</h2>
           <p>
-            A Rust workspace of thirteen small crates: one for the data model, one for storage, one
-            for browsers, one for editors and folders, one for Windows itself. The app, the command line
-            and the browser extension all go through the same engine.
+            ContextFlow is a Windows desktop tool. Your saved workspaces stay in a local SQLite
+            database on your PC; there is no account or cloud sync.
           </p>
-          <pre className="diagram">{architecture}</pre>
+          <div className="data-stamp"><span className="stamp-mark">CF</span><span>Local database<br /><strong>On this PC</strong></span></div>
         </div>
-        <div className="details-goals">
-          <h3>Technical goals</h3>
+
+        <div className="details-panel">
+          <h3>What happens to your data</h3>
           <dl>
-            {goals.map(([title, text]) => (
+            {goals.slice(0, 3).map(([title, text]) => (
               <div key={title}>
                 <dt>{title}</dt>
                 <dd>{text}</dd>
@@ -43,10 +40,17 @@ export default function ProjectDetails() {
             ))}
           </dl>
         </div>
-        <div className="details-next">
-          <h3>Not done yet</h3>
+
+        <div className="details-panel">
+          <h3>What works today</h3>
+          <ul className="support-list">
+            <li>Windows 10 and 11 · 64-bit desktop app</li>
+            <li>Chrome and Edge tabs with the companion extension</li>
+            <li>VS Code, Visual Studio, JetBrains, Terminal and Explorer context</li>
+          </ul>
+          <h3 className="limits-heading">Still in progress</h3>
           <ul>
-            {next.map((item) => (
+            {next.slice(0, 3).map((item) => (
               <li key={item}>{item}</li>
             ))}
           </ul>

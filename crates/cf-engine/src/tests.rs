@@ -77,6 +77,8 @@ struct Fake {
     /// Windows that appear when an app (by id) is launched.
     on_launch: Vec<(String, Vec<DiscoveredWindow>)>,
     missing_exes: HashSet<String>,
+    /// How many times a saved path was looked at on disk.
+    disk_probes: std::cell::Cell<usize>,
     /// Sub-folders by parent folder, for `list_dirs`: (parent path, folder names).
     dirs: Vec<(String, Vec<String>)>,
     /// When set, only these exact paths exist (overrides `missing_exes`).
@@ -92,6 +94,10 @@ struct Fake {
     packaged_launched: RefCell<Vec<String>>,
     /// Tabs open in the running browser, as the extension reports (None = no extension).
     live_urls: Option<Vec<String>>,
+    /// Open tabs with the profile folder each is in (wins over `live_urls`).
+    live_profile_urls: Option<Vec<(Option<String>, String)>>,
+    /// The profile each pin request was for.
+    pin_profiles: RefCell<Vec<Option<String>>>,
     /// Windows that appear, one per call, when a browser window is opened.
     browser_windows: RefCell<Vec<DiscoveredWindow>>,
     browser_opens: RefCell<Vec<Vec<String>>>,
@@ -153,6 +159,7 @@ impl Desktop for Fake {
         Ok(self.monitors.clone())
     }
     fn exe_exists(&self, path: &str) -> bool {
+        self.disk_probes.set(self.disk_probes.get() + 1);
         // Windows file names are case-insensitive.
         if let Some(existing) = &self.existing_paths {
             return existing.iter().any(|p| p.eq_ignore_ascii_case(path));
@@ -160,6 +167,7 @@ impl Desktop for Fake {
         !self.missing_exes.contains(&application_id(path))
     }
     fn list_dirs(&self, dir: &str) -> Vec<String> {
+        self.disk_probes.set(self.disk_probes.get() + 1);
         self.dirs
             .iter()
             .find(|(parent, _)| parent == dir)
@@ -207,15 +215,24 @@ impl Desktop for Fake {
         }
         Ok(())
     }
-    fn live_browser_urls(&self, _browser: &str) -> Option<Vec<String>> {
-        self.live_urls.clone()
+    fn live_browser_urls(&self, _browser: &str) -> Option<Vec<(Option<String>, String)>> {
+        if let Some(by_profile) = &self.live_profile_urls {
+            return Some(by_profile.clone());
+        }
+        self.live_urls
+            .clone()
+            .map(|urls| urls.into_iter().map(|u| (None, u)).collect())
     }
     fn request_pins(
         &self,
         browser: &str,
+        profile: Option<&str>,
         urls: &[String],
         groups: &[cf_browser::request::GroupRequest],
     ) {
+        self.pin_profiles
+            .borrow_mut()
+            .push(profile.map(str::to_string));
         self.group_requests.borrow_mut().push(groups.to_vec());
         self.events.borrow_mut().push(format!("pin:{}", urls.len()));
         self.pin_requests
@@ -535,6 +552,25 @@ fn only_filter_and_dry_run() {
     assert_eq!(result.steps.len(), 2, "notes is filtered out");
     assert_eq!(step(&result, "code").code, Some("DRY_RUN"));
     assert_eq!(step(&result, "chrome").code, Some("EXE_NOT_FOUND"));
+    assert!(d.launched.borrow().is_empty() && d.placed.borrow().is_empty());
+}
+
+/// An unapproved import is previewed from the snapshot alone: none of its
+/// saved paths (which may be on a network share) is looked at.
+#[test]
+fn an_unapproved_preview_never_looks_at_saved_paths() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        ..Default::default()
+    };
+    let opts = RestoreOptions {
+        dry_run: true,
+        describe_only: true,
+        ..fast()
+    };
+    let result = run(&d, &payload(), &opts);
+    assert!(result.steps.iter().all(|s| s.code == Some("DRY_RUN")));
+    assert_eq!(d.disk_probes.get(), 0);
     assert!(d.launched.borrow().is_empty() && d.placed.borrow().is_empty());
 }
 

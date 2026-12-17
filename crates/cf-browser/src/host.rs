@@ -20,6 +20,17 @@ use crate::state::{remove_state_if_host, write_state};
 /// messages are logged and skipped; only an oversized or truncated frame (the
 /// stream can no longer be trusted) ends the loop early.
 pub fn run(input: &mut dyn Read, dir: &Path, log: &mut dyn FnMut(&str)) {
+    run_reporting(input, dir, log, &mut |_, _| {});
+}
+
+/// [`run`], telling `on_state` the browser and profile id of every state the
+/// extension sends (so the host can learn which profile it serves).
+pub fn run_reporting(
+    input: &mut dyn Read,
+    dir: &Path,
+    log: &mut dyn FnMut(&str),
+    on_state: &mut dyn FnMut(&str, &str),
+) {
     let host_id = uuid::Uuid::new_v4().to_string();
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
@@ -56,6 +67,7 @@ pub fn run(input: &mut dyn Read, dir: &Path, log: &mut dyn FnMut(&str)) {
                 state.host_id = Some(host_id.clone());
                 match write_state(dir, &state) {
                     Ok(()) => {
+                        on_state(&state.browser, &state.profile_id);
                         seen.insert((state.browser.clone(), state.profile_id.clone()));
                     }
                     Err(e) => log(&format!("could not save state: {e}")),
@@ -157,6 +169,20 @@ pub fn serve_requests(
     keep_going: &dyn Fn() -> bool,
     log: &mut dyn FnMut(&str),
 ) {
+    serve_requests_for(requests, out, poll, keep_going, &|| None, log);
+}
+
+/// [`serve_requests`] for the host of one profile: a request meant for another
+/// profile (see [`crate::request::PinRequest::delivery`]) is not passed on.
+/// `own_profile` is the profile folder this host serves, once known.
+pub fn serve_requests_for(
+    requests: &Path,
+    out: &mut dyn Write,
+    poll: Duration,
+    keep_going: &dyn Fn() -> bool,
+    own_profile: &dyn Fn() -> Option<String>,
+    log: &mut dyn FnMut(&str),
+) {
     let mut sent = HashSet::new();
     #[cfg(windows)]
     let mut watcher = (!poll.is_zero())
@@ -164,7 +190,17 @@ pub fn serve_requests(
         .flatten();
 
     while keep_going() {
-        for request in crate::request::pending_requests(requests, Utc::now(), &mut sent) {
+        let own = own_profile();
+        let pending =
+            crate::request::pending_requests_for(requests, Utc::now(), &mut sent, own.as_deref());
+        // A request is waiting for this host to learn its profile: look again
+        // soon rather than at the next file change.
+        let wait = if pending.waiting {
+            poll.min(Duration::from_millis(250))
+        } else {
+            poll
+        };
+        for request in pending.requests {
             let Some(frame) = crate::request::try_frame(&request.to_message()) else {
                 log("skipping pin request: exceeds browser native messaging 1 MiB limit");
                 continue;
@@ -186,16 +222,16 @@ pub fn serve_requests(
                 watcher = DirWatcher::open(requests);
             }
             if let Some(ref w) = watcher {
-                if !w.wait(poll) {
+                if !w.wait(wait) {
                     watcher = None;
                 }
             } else {
-                std::thread::sleep(poll);
+                std::thread::sleep(wait);
             }
         }
         #[cfg(not(windows))]
         {
-            std::thread::sleep(poll);
+            std::thread::sleep(wait);
         }
     }
 }

@@ -62,14 +62,17 @@ pub trait Desktop {
         profile: Option<&str>,
         urls: &[String],
     ) -> Result<(), String>;
-    /// Normalised addresses of the tabs open right now in `browser`, or `None`
-    /// when the extension isn't connected and so the answer is unknown.
-    fn live_browser_urls(&self, browser: &str) -> Option<Vec<String>>;
+    /// Normalised addresses of the tabs open right now in `browser`, each with
+    /// the profile folder it is open in (`None`: not known), or `None` when the
+    /// extension isn't connected and so the answer is unknown.
+    fn live_browser_urls(&self, browser: &str) -> Option<Vec<(Option<String>, String)>>;
     /// Ask the browser extension to pin these tabs once they are open (the
-    /// command line can't). Best effort: without the extension nothing happens.
+    /// command line can't), in the `profile` folder's window (`None`: any).
+    /// Best effort: without the extension nothing happens.
     fn request_pins(
         &self,
         browser: &str,
+        profile: Option<&str>,
         urls: &[String],
         groups: &[cf_browser::request::GroupRequest],
     );
@@ -249,16 +252,17 @@ impl Desktop for Timed<'_> {
             self.inner.open_browser_window(exe, profile, urls)
         })
     }
-    fn live_browser_urls(&self, browser: &str) -> Option<Vec<String>> {
+    fn live_browser_urls(&self, browser: &str) -> Option<Vec<(Option<String>, String)>> {
         self.inner.live_browser_urls(browser)
     }
     fn request_pins(
         &self,
         browser: &str,
+        profile: Option<&str>,
         urls: &[String],
         groups: &[cf_browser::request::GroupRequest],
     ) {
-        self.inner.request_pins(browser, urls, groups);
+        self.inner.request_pins(browser, profile, urls, groups);
     }
     fn raise(&self, hwnd: isize) {
         timed(&self.place, || self.inner.raise(hwnd));
@@ -397,20 +401,30 @@ impl Desktop for WindowsDesktop {
             .map_err(|e| e.to_string())
     }
 
-    fn live_browser_urls(&self, browser: &str) -> Option<Vec<String>> {
-        cf_browser::live_urls(&cf_browser::default_state_dir()?, browser)
+    fn live_browser_urls(&self, browser: &str) -> Option<Vec<(Option<String>, String)>> {
+        let user_data = cf_browser::profiles::user_data_dir(browser);
+        let profile_of = |profile_id: &str| {
+            cf_browser::profiles::profile_folder(
+                user_data.as_deref()?,
+                cf_browser::install::EXTENSION_ID,
+                profile_id,
+            )
+        };
+        cf_browser::live_urls_by_profile(&cf_browser::default_state_dir()?, browser, &profile_of)
     }
 
     fn request_pins(
         &self,
         browser: &str,
+        profile: Option<&str>,
         urls: &[String],
         groups: &[cf_browser::request::GroupRequest],
     ) {
         let Some(dir) = cf_browser::request::default_request_dir() else {
             return;
         };
-        match cf_browser::request::write_request(&dir, browser, urls, groups, chrono::Utc::now()) {
+        let now = chrono::Utc::now();
+        match cf_browser::request::write_request_for(&dir, browser, profile, urls, groups, now) {
             Ok(_) => {}
             Err(e) => tracing::debug!(browser, error = %e, "could not leave a pin request"),
         }

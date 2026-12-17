@@ -34,6 +34,8 @@ pub(crate) fn restore_cmd(
 ) -> Result<()> {
     let only = normalize_app_names(opts.only);
     if opts.dry_run {
+        // A partial restore (--only) runs no cleanup, so none is previewed.
+        let preview_cleanup = !opts.no_cleanup && only.is_empty();
         let args = RestoreArgs {
             version: opts.version,
             only,
@@ -45,10 +47,11 @@ pub(crate) fn restore_cmd(
             session::restore_workspace(db, workspace, &args, &mut |m| println!("  {m}..."))?;
         let summary = cf_app::service::summarize(&outcome);
         println!("Dry run for '{}' v{}", summary.workspace, summary.version);
-        if !opts.no_cleanup {
+        if preview_cleanup {
             super::cleanup::print_restore_previews(
                 db,
                 &outcome.context,
+                outcome.snapshot.version,
                 &cfg.capture.normalized_always_on(),
             );
         }

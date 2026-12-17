@@ -34,6 +34,9 @@ const MAX_REQUEST_BYTES: u64 = 256 * 1024;
 /// Chrome/Edge native messaging host-to-extension message limit (1 MiB).
 const MAX_NATIVE_OUT_BYTES: usize = 1024 * 1024;
 const PREFIX: &str = "pin-";
+/// Requests for one profile's window. A different prefix, so hosts from before
+/// profiles were known (which would pass them on to every profile) never read them.
+const TARGETED_PREFIX: &str = "pinp-";
 
 /// The most groups one request may carry.
 pub const MAX_GROUPS: usize = 20;
@@ -63,6 +66,38 @@ pub struct PinRequest {
     /// how requests written before groups existed read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupRequest>,
+    /// The profile folder (`Default`, `Profile 2`) whose window the tabs open
+    /// in. Only that profile's host passes it on, so a matching tab in another
+    /// profile is never pinned or grouped; a host that doesn't know its profile
+    /// yet holds it back. `None` (and requests written before profiles were
+    /// known): every host passes it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// What the host of one profile does with a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Pass it on now.
+    Send,
+    /// It is for another profile: never pass it on.
+    NotMine,
+    /// It is for one profile, and this host doesn't know its own yet: ask again.
+    Wait,
+}
+
+impl PinRequest {
+    /// What the host of the profile `own` (`None`: not known yet) does with
+    /// this request. Profile folder names compare without case, as Windows
+    /// folder names do.
+    pub fn delivery(&self, own: Option<&str>) -> Delivery {
+        match (self.profile.as_deref(), own) {
+            (None, _) => Delivery::Send,
+            (Some(_), None) => Delivery::Wait,
+            (Some(wanted), Some(own)) if wanted.eq_ignore_ascii_case(own) => Delivery::Send,
+            (Some(_), Some(_)) => Delivery::NotMine,
+        }
+    }
 }
 
 impl PinRequest {
@@ -128,12 +163,26 @@ pub fn write_pin_request(
     write_request(dir, browser, urls, &[], now)
 }
 
-/// Leave a request to pin `urls` and make `groups` in `browser`. Returns the
-/// request, or `None` when there is nothing usable to ask for. Written
-/// atomically, so a host never reads half a file.
+/// Leave a request to pin `urls` and make `groups` in `browser`, in any
+/// profile. See [`write_request_for`].
 pub fn write_request(
     dir: &Path,
     browser: &str,
+    urls: &[String],
+    groups: &[GroupRequest],
+    now: DateTime<Utc>,
+) -> std::io::Result<Option<PinRequest>> {
+    write_request_for(dir, browser, None, urls, groups, now)
+}
+
+/// Leave a request to pin `urls` and make `groups` in the `profile` folder of
+/// `browser` (`None`: whichever profile has them). Returns the request, or
+/// `None` when there is nothing usable to ask for. Written atomically, so a
+/// host never reads half a file.
+pub fn write_request_for(
+    dir: &Path,
+    browser: &str,
+    profile: Option<&str>,
     urls: &[String],
     groups: &[GroupRequest],
     now: DateTime<Utc>,
@@ -143,12 +192,18 @@ pub fn write_request(
     if (urls.is_empty() && groups.is_empty()) || !crate::is_browser(browser) {
         return Ok(None);
     }
+    // A profile that isn't a plain folder name (it can come from an imported
+    // snapshot) is refused, never widened into a request for every profile.
+    if profile.is_some_and(|p| !crate::profiles::is_safe_folder(p)) {
+        return Ok(None);
+    }
     let mut request = PinRequest {
         id: uuid::Uuid::new_v4().to_string(),
         browser: browser.to_string(),
         created_at: now.timestamp_millis(),
         urls,
         groups,
+        profile: profile.map(str::to_string),
     };
     // Ensure the serialized file always fits inside MAX_REQUEST_BYTES (and well
     // below Chrome's 1 MiB host-to-extension native messaging limit) so
@@ -171,7 +226,12 @@ pub fn write_request(
         return Ok(None);
     }
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("{PREFIX}{}.json", request.id));
+    let prefix = if request.profile.is_some() {
+        TARGETED_PREFIX
+    } else {
+        PREFIX
+    };
+    let path = dir.join(format!("{prefix}{}.json", request.id));
     crate::state::write_atomic(&path, &bytes)?;
     Ok(Some(request))
 }
@@ -180,15 +240,38 @@ pub fn write_request(
 const CLOCK_SKEW_MS: i64 = 5_000;
 
 /// The requests in `dir` not passed on yet (by this host: `sent` remembers),
-/// oldest first. Expired, oversized or invalid files are deleted.
+/// oldest first, for a host that doesn't know its profile: requests for one
+/// profile are held back. Expired, oversized or invalid files are deleted.
 pub fn pending_requests(
     dir: &Path,
     now: DateTime<Utc>,
     sent: &mut HashSet<String>,
 ) -> Vec<PinRequest> {
+    pending_requests_for(dir, now, sent, None).requests
+}
+
+/// What [`pending_requests_for`] found.
+#[derive(Debug, Default)]
+pub struct Pending {
+    /// To pass on now, oldest first.
+    pub requests: Vec<PinRequest>,
+    /// Some request for one profile was held back because this host doesn't
+    /// know its profile yet: look again soon.
+    pub waiting: bool,
+}
+
+/// [`pending_requests`] for the host of the profile `own` (`None`: not known
+/// yet). See [`PinRequest::delivery`]. A request held back stays pending.
+pub fn pending_requests_for(
+    dir: &Path,
+    now: DateTime<Utc>,
+    sent: &mut HashSet<String>,
+    own: Option<&str>,
+) -> Pending {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return Pending::default();
     };
+    let mut waiting = false;
     let ttl = REQUEST_TTL.as_millis() as i64;
     let mut out = Vec::new();
     let mut on_disk = HashSet::new();
@@ -197,7 +280,8 @@ pub fn pending_requests(
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(stem) = name
-            .strip_prefix(PREFIX)
+            .strip_prefix(TARGETED_PREFIX)
+            .or_else(|| name.strip_prefix(PREFIX))
             .and_then(|s| s.strip_suffix(".json"))
         else {
             continue;
@@ -229,15 +313,33 @@ pub fn pending_requests(
         let age = now.timestamp_millis().saturating_sub(request.created_at);
         let valid = is_valid_id(&request.id)
             && crate::is_browser(&request.browser)
-            && (-CLOCK_SKEW_MS..=ttl).contains(&age);
+            && (-CLOCK_SKEW_MS..=ttl).contains(&age)
+            && request
+                .profile
+                .as_deref()
+                .is_none_or(crate::profiles::is_safe_folder);
         if !valid {
             let _ = std::fs::remove_file(&path);
             continue;
         }
         on_disk.insert(request.id.clone());
         on_disk.insert(stem.to_string());
-        if !sent.insert(request.id.clone()) {
+        if sent.contains(&request.id) {
             continue;
+        }
+        match request.delivery(own) {
+            // Not marked as sent: looked at again once the profile is known.
+            Delivery::Wait => {
+                waiting = true;
+                continue;
+            }
+            Delivery::NotMine => {
+                sent.insert(request.id.clone());
+                continue;
+            }
+            Delivery::Send => {
+                sent.insert(request.id.clone());
+            }
         }
         request.urls = usable(&request.urls);
         request.groups = usable_groups(&request.groups);
@@ -252,7 +354,10 @@ pub fn pending_requests(
         sent.retain(|id| on_disk.contains(id));
     }
     out.sort_by_key(|r| r.created_at);
-    out
+    Pending {
+        requests: out,
+        waiting,
+    }
 }
 
 /// A native messaging frame: the length as 4 little-endian bytes, then JSON.
@@ -362,6 +467,60 @@ mod tests {
         assert_eq!(left, ["unrelated.txt"]);
     }
 
+    /// A request for one profile goes only to that profile's host, never to
+    /// a host from before profiles (it can't see the file), and is held, not
+    /// lost, by a host that doesn't know its profile yet.
+    #[test]
+    fn a_request_for_one_profile_reaches_that_profile_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let req = write_request_for(
+            dir.path(),
+            "chrome",
+            Some("Profile 2"),
+            &urls(&["https://a.example/"]),
+            &[],
+            now,
+        )
+        .unwrap()
+        .unwrap();
+        // Hosts from before profiles only read `pin-` files.
+        let name = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(!name.file_name().to_string_lossy().starts_with(PREFIX));
+
+        // Starting up: held back, still pending.
+        let mut starting = HashSet::new();
+        let first = pending_requests_for(dir.path(), now, &mut starting, None);
+        assert!(first.requests.is_empty() && first.waiting);
+        // Its profile known: passed on, once.
+        let known = pending_requests_for(dir.path(), now, &mut starting, Some("profile 2"));
+        assert_eq!(known.requests, [req]);
+        assert!(
+            pending_requests_for(dir.path(), now, &mut starting, Some("Profile 2"))
+                .requests
+                .is_empty()
+        );
+        // Another profile's host never passes it on.
+        let mut other = HashSet::new();
+        let theirs = pending_requests_for(dir.path(), now, &mut other, Some("Default"));
+        assert!(theirs.requests.is_empty() && !theirs.waiting);
+        // A profile that isn't a plain folder name writes nothing, rather than
+        // a request for every profile.
+        let odd = write_request_for(
+            dir.path(),
+            "chrome",
+            Some("../x"),
+            &urls(&["https://c.example/"]),
+            &[],
+            now,
+        );
+        assert_eq!(odd.unwrap(), None);
+    }
+
     #[test]
     fn the_message_and_its_frame_are_what_the_extension_reads() {
         let req = PinRequest {
@@ -370,6 +529,7 @@ mod tests {
             created_at: 5,
             urls: urls(&["https://a.example/"]),
             groups: Vec::new(),
+            profile: None,
         };
         let msg = req.to_message();
         assert_eq!(msg["type"], "pin");

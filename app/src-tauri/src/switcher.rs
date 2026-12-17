@@ -17,7 +17,7 @@ use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::commands::{run_restore, summary_from_overview, Feedback};
-use crate::dto::{RestoreRequest, RestoreStatus, WorkspaceSummary};
+use crate::dto::{RestoreRequest, WorkspaceSummary};
 use crate::error::CmdResult;
 use crate::hotkey::EVENT_CAPTURE_SAVED;
 use crate::state::AppState;
@@ -295,13 +295,7 @@ pub async fn quick_switch(
         match result {
             Ok(report) => {
                 let secs = report.duration_ms as f64 / 1000.0;
-                let problems = report
-                    .steps
-                    .iter()
-                    .filter(|s| {
-                        !matches!(s.status, RestoreStatus::Success | RestoreStatus::Skipped)
-                    })
-                    .count();
+                let problems = report.needs_attention();
                 let mut body = format!("{} apps · {secs:.1} s", report.steps.len());
                 if problems > 0 {
                     body.push_str(&format!(" · {problems} need attention"));
@@ -314,6 +308,8 @@ pub async fn quick_switch(
                 }
                 let title = if report.cancelled {
                     format!("Switch to “{}” cancelled", report.workspace)
+                } else if problems > 0 {
+                    format!("“{}” needs attention", report.workspace)
                 } else {
                     format!("“{}” is ready", report.workspace)
                 };

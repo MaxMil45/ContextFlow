@@ -1,4 +1,4 @@
-import { DOWNLOAD } from "@/content/links";
+import { DOWNLOAD, VERSION } from "@/content/links";
 
 export default function Hero() {
   return (
@@ -29,7 +29,7 @@ export default function Hero() {
           <span className="facts-badge">x64</span>
         </div>
         <dl className="hero-facts">
-          <div><dt>Version</dt><dd>0.1.0 preview</dd></div>
+          <div><dt>Version</dt><dd>{VERSION} preview</dd></div>
           <div><dt>Installer</dt><dd>8 MB, no admin prompt</dd></div>
           <div><dt>Licence</dt><dd>Free, MIT or Apache-2.0</dd></div>
           <div><dt>Account</dt><dd>None. Data stays on your PC</dd></div>

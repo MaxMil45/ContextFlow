@@ -46,6 +46,11 @@ pub struct RestoreOptions {
     pub only: Vec<String>,
     /// Report what would happen without launching or moving anything.
     pub dry_run: bool,
+    /// With `dry_run`: describe the snapshot without looking at any saved path
+    /// on disk (programs, folders). For a workspace imported from a file and
+    /// not yet approved: its paths may point at network shares, and merely
+    /// checking them would reach out to those machines.
+    pub describe_only: bool,
     /// Most saved tabs reopened per browser window.
     pub max_tabs_per_window: usize,
     /// Longest the whole restore may take, however many applications there are.
@@ -66,6 +71,7 @@ impl Default for RestoreOptions {
             app_settle: HashMap::new(),
             only: Vec::new(),
             dry_run: false,
+            describe_only: false,
             max_tabs_per_window: 50,
             overall_timeout: Duration::from_secs(120),
             cancel: None,
@@ -424,7 +430,12 @@ impl<'a> WindowSequence<'a> {
                             pinned.len(),
                             groups.len()
                         ));
-                        desktop.request_pins(&self.app.application_id, pinned, groups);
+                        desktop.request_pins(
+                            &self.app.application_id,
+                            profile.as_deref(),
+                            pinned,
+                            groups,
+                        );
                     }
                     log(&job.launch_log);
                     desktop.open_browser_window(exe, profile.as_deref(), urls)
@@ -701,6 +712,20 @@ pub fn restore(
             .iter()
             .filter(|w| w.application_id == app.application_id)
             .collect();
+
+        if opts.dry_run && opts.describe_only {
+            let msg = if existing.is_empty() {
+                format!(
+                    "would be started ({} window(s)) once the workspace is approved",
+                    saved.len()
+                )
+            } else {
+                "already running; its windows would be repositioned once the workspace is approved"
+                    .to_string()
+            };
+            results.push(step(RestoreStatus::Skipped, Some("DRY_RUN"), msg), log);
+            continue;
+        }
 
         let tabs = browser::tab_state(app);
         let folders = editors::editor_work(app);

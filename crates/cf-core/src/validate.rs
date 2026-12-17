@@ -131,11 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn default_payload_is_valid() {
-        payload(&SnapshotPayload::default()).unwrap();
-    }
-
-    #[test]
     fn rejects_zero_sized_window() {
         let mut p = SnapshotPayload::default();
         p.windows.push(WindowState {

@@ -183,9 +183,9 @@ pub(crate) fn plan_tabs<'a>(
     let mut jobs = Vec::new();
 
     // Already running: only add what is missing, and only if we can tell.
-    let open_now: Option<HashSet<String>> = if running {
+    let open_now: Option<Vec<(Option<String>, String)>> = if running {
         match desktop.live_browser_urls(&app.application_id) {
-            Some(urls) => Some(urls.into_iter().collect()),
+            Some(urls) => Some(urls),
             None => {
                 out.notes.push(
                     "tabs were not reopened: the ContextFlow extension isn't connected, so it can't tell which are already open"
@@ -210,7 +210,18 @@ pub(crate) fn plan_tabs<'a>(
             .filter(|u| seen.insert(normalize_url(u)))
             .collect();
         if let Some(open) = &open_now {
-            urls.retain(|u| !open.contains(&normalize_url(u)));
+            // Open in this window's profile. When either side's profile isn't
+            // known (older snapshots), open anywhere counts, so nothing is
+            // opened twice.
+            let open_here: HashSet<&str> = open
+                .iter()
+                .filter(|(p, _)| match (p, &window.profile) {
+                    (Some(p), Some(w)) => p.eq_ignore_ascii_case(w),
+                    _ => true,
+                })
+                .map(|(_, u)| u.as_str())
+                .collect();
+            urls.retain(|u| !open_here.contains(normalize_url(u).as_str()));
         }
         if urls.len() > opts.max_tabs_per_window {
             out.notes.push(format!(

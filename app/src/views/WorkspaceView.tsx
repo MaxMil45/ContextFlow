@@ -104,8 +104,11 @@ export function WorkspaceView({
   // Coming from another workspace, the main action is a switch (save where you are,
   // then bring this one back). In the workspace you're already in, it's a plain restore.
   const mode: "restore" | "switch" = workspace.isActive ? "restore" : "switch";
+  // Only a version the user picked is sent: otherwise the backend chooses (the
+  // pinned one, else the newest saved with the screens connected now, else the
+  // latest), which the version merely shown here would override.
   const startRestore = (dryRun: boolean) => {
-    if (canRestore) setRestore({ dryRun, mode, version, key: Date.now() });
+    if (canRestore) setRestore({ dryRun, mode, version: selectedVersion, key: Date.now() });
   };
 
   const latestRestore = useRef(startRestore);
@@ -150,7 +153,8 @@ export function WorkspaceView({
         message: "This workspace was imported and must be approved before it can be restored.",
       });
     } else {
-      setRestore({ dryRun: false, mode, version, key: pending.key, leaveNote: pending.note });
+      // From the tray, switcher or Resume: the backend picks the version (see startRestore).
+      setRestore({ dryRun: false, mode, key: pending.key, leaveNote: pending.note });
     }
     onPendingHandled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -322,9 +326,9 @@ export function WorkspaceView({
             initialReport={restore.report}
             leaveNote={restore.leaveNote}
             only={restore.only}
-            onStart={() => setRestore({ dryRun: false, mode: restore.mode, version: restore.version, key: Date.now() })}
-            onRetry={(ids) =>
-              setRestore({ dryRun: false, mode: "restore", version: restore.version, only: ids, key: Date.now() })
+            onStart={(previewed) => setRestore({ dryRun: false, mode: restore.mode, version: previewed, key: Date.now() })}
+            onRetry={(ids, ranVersion) =>
+              setRestore({ dryRun: false, mode: "restore", version: ranVersion, only: ids, key: Date.now() })
             }
             onClose={() => setRestore(undefined)}
             onFinished={onChanged}

@@ -71,12 +71,13 @@ impl Desktop for Isolated {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    fn live_browser_urls(&self, _browser: &str) -> Option<Vec<String>> {
+    fn live_browser_urls(&self, _browser: &str) -> Option<Vec<(Option<String>, String)>> {
         None
     }
     fn request_pins(
         &self,
         _browser: &str,
+        _profile: Option<&str>,
         _urls: &[String],
         _groups: &[cf_browser::request::GroupRequest],
     ) {

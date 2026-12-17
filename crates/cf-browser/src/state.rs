@@ -143,19 +143,27 @@ pub fn read_live_states_at(dir: &Path, browser: &str, now: DateTime<Utc>) -> Vec
     out
 }
 
-/// Normalised addresses of every tab currently open in `browser`, or `None` if
-/// no extension is connected (so the caller cannot know).
-pub fn live_urls(dir: &Path, browser: &str) -> Option<Vec<String>> {
+/// Normalised addresses of every tab currently open in `browser`, each with
+/// the profile folder (`Default`, `Profile 2`) it is open in, as `profile_of` works it out from the extension's profile id
+/// (`None` when it can't). So a tab open in one profile doesn't stop it being
+/// reopened in another. `None` if no extension is connected (so the caller
+/// cannot know).
+pub fn live_urls_by_profile(
+    dir: &Path,
+    browser: &str,
+    profile_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<(Option<String>, String)>> {
     let states = read_live_states(dir, browser);
     if states.is_empty() {
         return None;
     }
-    let set: HashSet<String> = states
-        .iter()
-        .flat_map(|s| &s.windows)
-        .flat_map(|w| &w.tabs)
-        .map(|t| normalize_url(&t.url))
-        .collect();
+    let mut set: HashSet<(Option<String>, String)> = HashSet::new();
+    for s in &states {
+        let profile = profile_of(&s.profile_id);
+        for t in s.windows.iter().flat_map(|w| &w.tabs) {
+            set.insert((profile.clone(), normalize_url(&t.url)));
+        }
+    }
     Some(set.into_iter().collect())
 }
 
@@ -208,11 +216,15 @@ mod tests {
         write_state(dir.path(), &state("chrome", "old", old, &["https://a.com"])).unwrap();
         std::fs::write(dir.path().join("chrome-bad.json"), b"{not json").unwrap();
         assert!(read_live_states(dir.path(), "chrome").is_empty());
-        assert_eq!(live_urls(dir.path(), "chrome"), None, "unknown, not empty");
+        assert_eq!(
+            live_urls_by_profile(dir.path(), "chrome", &|_| None),
+            None,
+            "unknown, not empty"
+        );
     }
 
     #[test]
-    fn live_urls_merge_profiles_and_normalize() {
+    fn live_urls_keep_their_profile_and_are_normalized() {
         let dir = tempfile::tempdir().unwrap();
         let now = Utc::now();
         write_state(
@@ -221,9 +233,17 @@ mod tests {
         )
         .unwrap();
         write_state(dir.path(), &state("chrome", "b", now, &["https://b.com"])).unwrap();
-        let mut urls = live_urls(dir.path(), "chrome").unwrap();
+        let folder = |id: &str| (id == "a").then(|| "Profile 2".to_string());
+        let mut urls = live_urls_by_profile(dir.path(), "chrome", &folder).unwrap();
         urls.sort();
-        assert_eq!(urls, ["https://a.com/x", "https://b.com"]);
+        assert_eq!(
+            urls,
+            [
+                (None, "https://b.com".to_string()),
+                (Some("Profile 2".to_string()), "https://a.com/x".to_string()),
+            ]
+        );
+        assert!(live_urls_by_profile(dir.path(), "msedge", &folder).is_none());
     }
 
     #[test]

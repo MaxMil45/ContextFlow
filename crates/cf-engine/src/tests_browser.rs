@@ -658,3 +658,38 @@ fn distinct_deferred_apps_open_in_parallel() {
         began.elapsed()
     );
 }
+
+/// A tab open in the personal profile doesn't stop it coming back in the work
+/// profile it was saved from, and the pin request is for the work profile only.
+#[test]
+fn tabs_open_in_another_profile_still_come_back_in_their_own() {
+    let mut payload = pinned_payload();
+    let mut state = BrowserAppState::from_value(&payload.applications[0].adapter_state).unwrap();
+    state.windows[0].profile = Some("Profile 2".into());
+    payload.applications[0].adapter_state = state.to_value();
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(1, "chrome", "Mail - Google Chrome")]),
+        live_profile_urls: Some(vec![
+            // Open in the personal profile only.
+            (Some("Default".into()), "https://mail.example.com".into()),
+            // Open in the work profile too.
+            (Some("profile 2".into()), "https://docs.example.com".into()),
+        ]),
+        browser_windows: RefCell::new(vec![open_window(12, "chrome", "y")]),
+        ..Default::default()
+    };
+    run(&d, &payload, &fast());
+    assert_eq!(
+        *d.pin_requests.borrow(),
+        vec![(
+            "chrome".to_string(),
+            vec![
+                "https://mail.example.com/".to_string(),
+                "https://chat.example.com/".to_string()
+            ]
+        )],
+        "mail is reopened in the work profile; docs, open there already, is not"
+    );
+    assert_eq!(*d.pin_profiles.borrow(), vec![Some("Profile 2".to_string())]);
+}

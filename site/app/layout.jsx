@@ -24,10 +24,26 @@ export const metadata = {
   description:
     "ContextFlow saves the apps, windows, browser tabs and folders of each piece of work on Windows, and brings them back exactly where they were, with a note on where you left off.",
   icons: { icon: "/assets/icon.png" },
-  openGraph: { images: ["/assets/app.png"] },
+  openGraph: {
+    type: "website",
+    siteName: "ContextFlow",
+    title: "ContextFlow · Never lose project context again",
+    description:
+      "Press one key and your whole Windows desk changes: apps, windows, browser tabs and folders come back where they were.",
+    images: ["/assets/app.png"],
+  },
+  twitter: { card: "summary_large_image", images: ["/assets/app.png"] },
 };
 
-const themeScript = `(function(){try{var t=localStorage.getItem('cf-theme');document.documentElement.dataset.theme=t==='light'?'light':'dark';}catch(e){document.documentElement.dataset.theme='dark';}})();`;
+export const viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#111216" },
+    { media: "(prefers-color-scheme: light)", color: "#f4f2ec" },
+  ],
+};
+
+// Runs before paint: a saved choice wins, otherwise follow the OS setting.
+const themeScript = `(function(){var d=document.documentElement,t=null;try{t=localStorage.getItem('cf-theme');}catch(e){}if(t!=='light'&&t!=='dark'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';}d.dataset.theme=t;})();`;
 
 export default function RootLayout({ children }) {
   return (

@@ -352,6 +352,33 @@ pub struct RestoreReport {
     pub commands: Vec<CommandRun>,
 }
 
+impl RestoreReport {
+    /// How many things need the user's attention: programs that didn't come
+    /// back, programs the cleanup couldn't close, commands that failed, and a
+    /// failed save of the workspace that was left. The card says "ready" only
+    /// when this is zero.
+    pub fn needs_attention(&self) -> usize {
+        let steps = self
+            .steps
+            .iter()
+            .filter(|s| !matches!(s.status, RestoreStatus::Success | RestoreStatus::Skipped))
+            .count();
+        let cleanups = self
+            .cleanups
+            .iter()
+            .flat_map(|c| &c.results)
+            .filter(|r| {
+                matches!(
+                    r.outcome,
+                    super::CleanupOutcome::StillRunning | super::CleanupOutcome::Failed
+                )
+            })
+            .count();
+        let commands = self.commands.iter().filter(|c| !c.ok).count();
+        steps + cleanups + commands + usize::from(self.auto_save_problem)
+    }
+}
+
 /// One start or stop command that ran.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -675,4 +702,51 @@ pub struct SearchHit {
     pub kind: String,
     pub text: String,
     pub detail: Option<String>,
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+
+    /// Every program came back, but the save of the workspace left failed and
+    /// a start command failed: the card must not say all is well.
+    #[test]
+    fn a_failed_save_or_command_needs_attention_even_when_every_program_came_back() {
+        let mut report = RestoreReport {
+            workspace: "Focus".into(),
+            workspace_id: "id".into(),
+            version: 1,
+            dry_run: false,
+            cancelled: false,
+            note: None,
+            overall: RestoreStatus::Success,
+            steps: vec![RestoreStep {
+                application_id: "code".into(),
+                status: RestoreStatus::Success,
+                code: None,
+                message: String::new(),
+                duration_ms: 0,
+            }],
+            cleanups: Vec::new(),
+            duration_ms: 0,
+            saved_at: String::new(),
+            repositories: Vec::new(),
+            switched_from: Some("Mail".into()),
+            auto_saved_version: None,
+            auto_save_note: None,
+            auto_save_problem: false,
+            layout_note: None,
+            commands: Vec::new(),
+        };
+        assert_eq!(report.needs_attention(), 0);
+        report.auto_save_problem = true;
+        report.commands.push(CommandRun {
+            phase: "start".into(),
+            workspace: "Focus".into(),
+            command: "npm run dev".into(),
+            ok: false,
+            message: "exited with code 1".into(),
+        });
+        assert_eq!(report.needs_attention(), 2);
+    }
 }

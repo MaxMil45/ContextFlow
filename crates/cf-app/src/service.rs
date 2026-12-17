@@ -219,6 +219,20 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
             message: r.message.clone(),
         }));
     }
+    // The workspace left should have been saved and wasn't.
+    if outcome.left.problem {
+        problems.push(Problem {
+            subject: format!(
+                "{} (save)",
+                outcome.left.from.as_deref().unwrap_or("previous workspace")
+            ),
+            message: outcome
+                .left
+                .note
+                .clone()
+                .unwrap_or_else(|| "it could not be saved".into()),
+        });
+    }
     for cmd in outcome.commands.iter().filter(|c| !c.ok) {
         problems.push(Problem {
             subject: format!("{} ({} command)", cmd.command, cmd.phase),

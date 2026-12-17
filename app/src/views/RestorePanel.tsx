@@ -21,9 +21,11 @@ type Props = {
   /** Restore only these programs (a retry). */
   only?: string[];
   /** From a preview: go ahead and restore for real. */
-  onStart?: () => void;
+  /** Start for real, with the version the preview showed. */
+  onStart?: (version: number) => void;
   /** Restore again just the programs that failed. */
-  onRetry?: (ids: string[]) => void;
+  /** Try these programs again, from the version that just ran. */
+  onRetry?: (ids: string[], version: number) => void;
   onClose: () => void;
   onFinished: () => void;
 };
@@ -79,15 +81,20 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A preview also shows what the cleanup would close when entering.
+  // A preview also shows what the cleanup would close: the same rules, for the
+  // same version, that the restore itself runs (once the preview knows it).
+  const [cleanupError, setCleanupError] = useState<CommandError>();
+  const previewedVersion = dryRun ? report?.version : undefined;
   useEffect(() => {
-    if (!dryRun) return;
+    if (previewedVersion === undefined || only) return;
     api
-      .previewCleanup(workspace, "entering")
+      .previewSwitchCleanup(workspace, previewedVersion)
       .then(setCleanupPlan)
-      .catch(() => {});
-  }, [dryRun, workspace]);
+      .catch((e) => setCleanupError(toCommandError(e)));
+  }, [previewedVersion, workspace, only]);
 
+  // Start waits for the cleanup preview, so it is never started unseen.
+  const cleanupPending = previewedVersion !== undefined && !only && !cleanupPlan && !cleanupError;
   const running = !report && !error;
   // Programs worth trying again: they failed or only partly opened.
   const retryable =
@@ -150,6 +157,9 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
 
       {error && <ErrorBanner error={error} />}
 
+      {dryRun && cleanupError && (
+        <Notice tone="warn">Couldn't work out what the cleanup would close: {cleanupError.message}</Notice>
+      )}
       {dryRun && cleanupPlan && cleanupPlan.items.length > 0 && (
         <div className="cleanup-results">
           <div className="muted small">Programs that would be closed while the workspace comes back</div>
@@ -203,16 +213,17 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
               </tbody>
             </table>
           )}
-          {dryRun && onStart && (
+          {dryRun && onStart && report && (
             <div className="actions left">
-              <button className="primary" onClick={onStart}>
+              <button className="primary" onClick={() => onStart(report.version)} disabled={cleanupPending}>
                 Start restore
               </button>
+              {cleanupPending && <Spinner label="Checking what the cleanup would close…" />}
             </div>
           )}
           {retryable.length > 0 && onRetry && (
             <div className="actions left">
-              <button className="primary" onClick={() => onRetry(retryable)}>
+              <button className="primary" onClick={() => onRetry(retryable, report!.version)}>
                 Retry {retryable.length === 1 ? friendlyAppName(retryable[0]!) : `${retryable.length} programs`}
               </button>
               <span className="muted small">Only the programs that didn't come back are restored again.</span>

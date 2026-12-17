@@ -63,7 +63,8 @@ fn killing_a_writer_never_leaves_partial_snapshots() {
     let iterations: u64 = std::env::var("CF_CRASH_ITERATIONS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(25);
+        // 5 kills locally keeps `cargo test` quick; CI sets 25 for a deeper check.
+        .unwrap_or(5);
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("crash.db");
     let exe = std::env::current_exe().unwrap();

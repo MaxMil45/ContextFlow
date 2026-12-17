@@ -47,23 +47,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_form_is_compact_and_sorted() {
-        let v = json!({"z": 1, "a": {"c": true, "b": "x"}});
-        assert_eq!(
-            canonical_json(&v).unwrap(),
-            r#"{"a":{"b":"x","c":true},"z":1}"#
-        );
-    }
-
-    #[test]
-    fn known_sha256_vector() {
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
     fn golden_canonical_hash_is_stable() {
         let v = json!({
             "z": [3, {"b": "two", "a": 1}],

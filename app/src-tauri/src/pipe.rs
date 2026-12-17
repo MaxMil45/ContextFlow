@@ -115,12 +115,11 @@ fn result_card(s: &RestoreSummary, took: Duration) -> (&'static str, String, Str
             body.push_str(&format!(" · saved “{}” v{v}", left.workspace));
         }
     }
-    let kind = if s.problems.is_empty() {
-        "saved"
+    if s.problems.is_empty() {
+        ("saved", format!("“{}” is ready", s.workspace), body)
     } else {
-        "error"
-    };
-    (kind, format!("“{}” is ready", s.workspace), body)
+        ("error", format!("“{}” needs attention", s.workspace), body)
+    }
 }
 
 #[cfg(test)]
@@ -155,10 +154,14 @@ mod tests {
             message: "not found".into(),
         });
         s.left = None;
-        let (kind, _, body) = result_card(&s, Duration::from_millis(900));
+        let (kind, title, body) = result_card(&s, Duration::from_millis(900));
         assert_eq!(
-            (kind, body.as_str()),
-            ("error", "2 apps · 0.9 s · 1 need attention")
+            (kind, title.as_str(), body.as_str()),
+            (
+                "error",
+                "“Focus” needs attention",
+                "2 apps · 0.9 s · 1 need attention"
+            )
         );
     }
 }

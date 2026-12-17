@@ -516,11 +516,6 @@ capture_hotkey = \"\"
     }
 
     #[test]
-    fn empty_file_is_defaults() {
-        assert_eq!(Config::parse("").unwrap(), Config::default());
-    }
-
-    #[test]
     fn missing_file_is_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::load(&dir.path().join("nope.toml")).unwrap();

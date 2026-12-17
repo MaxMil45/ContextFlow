@@ -121,8 +121,8 @@ pub async fn save_diagnostics(
         for c in checks(&app) {
             text.push_str(&format!("[{}] {}: {}\n", c.status, c.name, c.message));
         }
-        text.push_str("\n== Settings (config.toml)\n");
-        match cfg.to_toml() {
+        text.push_str("\n== Settings (config.toml, private patterns redacted)\n");
+        match redacted(cfg).to_toml() {
             Ok(toml) => text.push_str(&toml),
             Err(e) => text.push_str(&format!("# could not serialize config: {e}\n")),
         }
@@ -140,6 +140,20 @@ pub async fn save_diagnostics(
     .await
 }
 
+/// The settings with the user's private patterns (window titles and
+/// addresses they chose to hide or leave out) replaced by placeholders: the
+/// report shows how many there are, never what they are.
+fn redacted(mut cfg: cf_config::Config) -> cf_config::Config {
+    for list in [
+        &mut cfg.capture.excluded_title_patterns,
+        &mut cfg.capture.hidden_title_patterns,
+        &mut cfg.browser.excluded_url_patterns,
+    ] {
+        list.iter_mut().for_each(|p| *p = "(redacted)".into());
+    }
+    cfg
+}
+
 fn newest_log_tail(dir: &std::path::Path, lines: usize) -> String {
     let newest = std::fs::read_dir(dir)
         .ok()
@@ -152,9 +166,34 @@ fn newest_log_tail(dir: &std::path::Path, lines: usize) -> String {
         return "(no log file)\n".into();
     };
     let text = std::fs::read_to_string(file.path()).unwrap_or_default();
-    let all: Vec<&str> = text.lines().collect();
+    // Logs written before this version could name a workspace command with
+    // its arguments (which can hold tokens): those lines are left out.
+    let all: Vec<&str> = text
+        .lines()
+        .filter(|l| !(l.contains("running start command") || l.contains("running stop command")))
+        .collect();
     let start = all.len().saturating_sub(lines);
     let mut out = all[start..].join("\n");
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_report_never_shows_private_patterns() {
+        let mut cfg = cf_config::Config::default();
+        cfg.capture
+            .excluded_title_patterns
+            .push("SENTINEL-TITLE".into());
+        cfg.capture
+            .hidden_title_patterns
+            .push("SENTINEL-HIDDEN".into());
+        cfg.browser
+            .excluded_url_patterns
+            .push("SENTINEL-URL".into());
+        let toml = super::redacted(cfg).to_toml().unwrap();
+        assert!(!toml.contains("SENTINEL"), "{toml}");
+        assert!(toml.contains("(redacted)"));
+    }
 }

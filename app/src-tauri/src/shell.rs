@@ -136,7 +136,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     let state = app.state::<AppState>();
                     let next = Database::open(&state.paths.db)
                         .ok()
-                        .and_then(|db| cf_app::park::take_resume(&db).ok().flatten());
+                        .and_then(|db| cf_app::park::next_resume(&db).ok().flatten());
                     if let Some(ctx) = next {
                         crate::ui::send(
                             app,

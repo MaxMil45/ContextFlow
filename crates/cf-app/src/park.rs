@@ -6,7 +6,7 @@
 //! park *Hotfix* for a call, and Resume takes you back through them in order.
 
 use cf_core::{Context, ContextId};
-use cf_storage::{Database, EventKind};
+use cf_storage::{Database, EventKind, StorageError};
 
 const KEY: &str = "return_stack";
 /// Most workspaces kept to come back to.
@@ -55,21 +55,44 @@ pub fn park(db: &Database, id: ContextId, note: Option<&str>) -> anyhow::Result<
     Ok(())
 }
 
-/// Take the workspace to resume off the stack (skipping any since deleted or
-/// archived). The caller then restores it.
-pub fn take_resume(db: &Database) -> anyhow::Result<Option<Context>> {
+/// The workspace Resume goes back to (skipping, and forgetting, any since
+/// deleted or archived). It stays parked until a switch into it succeeds (see
+/// [`resumed`]), so a cancelled or failed restore doesn't lose it.
+pub fn next_resume(db: &Database) -> anyhow::Result<Option<Context>> {
     let mut stack = read(db);
-    while let Some(id) = stack.pop() {
-        if let Ok(ctx) = db.find_context(&id.to_string()) {
-            if !ctx.is_archived {
-                write(db, &stack)?;
-                db.record_event(EventKind::Resume, Some(ctx.id), None, None, None)?;
-                return Ok(Some(ctx));
+    let before = stack.len();
+    let mut found = None;
+    while let Some(&id) = stack.last() {
+        match db.find_context(&id.to_string()) {
+            Ok(ctx) if !ctx.is_archived => {
+                found = Some(ctx);
+                break;
             }
+            // Deleted or archived: forget it. Any other error (the database
+            // is busy, say) is passed on and the stack is left as it was.
+            Ok(_) | Err(StorageError::NotFound(_)) => {
+                stack.pop();
+            }
+            Err(e) => return Err(e.into()),
         }
     }
-    write(db, &stack)?;
-    Ok(None)
+    if stack.len() != before {
+        write(db, &stack)?;
+    }
+    Ok(found)
+}
+
+/// A switch into `id` succeeded: it is no longer parked. Recorded as a resume
+/// when it was parked.
+pub fn resumed(db: &Database, id: ContextId) -> anyhow::Result<()> {
+    let mut stack = read(db);
+    let before = stack.len();
+    stack.retain(|s| *s != id);
+    if stack.len() != before {
+        write(db, &stack)?;
+        db.record_event(EventKind::Resume, Some(id), None, None, None)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -90,9 +113,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Hotfix", "Thesis"]
         );
-        assert_eq!(take_resume(&db).unwrap().unwrap().name, "Hotfix");
-        assert_eq!(take_resume(&db).unwrap().unwrap().name, "Thesis");
-        assert!(take_resume(&db).unwrap().is_none());
+        // Looking doesn't unpark: a cancelled restore keeps it.
+        assert_eq!(next_resume(&db).unwrap().unwrap().name, "Hotfix");
+        assert_eq!(next_resume(&db).unwrap().unwrap().name, "Hotfix");
+        resumed(&db, hotfix.id).unwrap();
+        assert_eq!(next_resume(&db).unwrap().unwrap().name, "Thesis");
+        resumed(&db, thesis.id).unwrap();
+        assert!(next_resume(&db).unwrap().is_none());
+        // Entering a workspace that isn't parked is not a resume.
+        resumed(&db, thesis.id).unwrap();
         // The timeline remembers it all, newest first.
         let kinds: Vec<_> = db
             .recent_events(10)
@@ -123,6 +152,8 @@ mod tests {
         park(&db, a.id, None).unwrap();
         park(&db, b.id, None).unwrap();
         db.delete_context(b.id).unwrap();
-        assert_eq!(take_resume(&db).unwrap().unwrap().name, "A");
+        assert_eq!(next_resume(&db).unwrap().unwrap().name, "A");
+        // The deleted one was forgotten.
+        assert_eq!(read(&db), vec![a.id]);
     }
 }

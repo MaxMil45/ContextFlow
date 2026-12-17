@@ -12,7 +12,7 @@
   --ink: #f1f0eb;
   --ink-2: #c9c8c1;
   --muted: #93928b;
-  --muted-soft: #6c6c67;
+  --muted-soft: #8a8983; /* ≥4.5:1 on every dark surface */
 
   --accent: #4e7bff;
   --accent-hover: #6d93ff;
@@ -107,7 +107,7 @@ html[data-theme="light"] {
   --ink: #17171a;
   --ink-2: #35353a;
   --muted: #626059;
-  --muted-soft: #8d8a81;
+  --muted-soft: #67645c; /* ≥4.5:1 on every light surface */
 
   --accent: #2351d4;
   --accent-hover: #1a40b0;
@@ -424,6 +424,35 @@ kbd {
 
 .nav-github:hover {
   color: var(--ink);
+}
+
+/* Keyboard focus: one visible ring for every interactive element. */
+:where(a, button, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+
+.skip-link {
+  position: absolute;
+  left: 16px;
+  top: -100px;
+  z-index: 100;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  border: 1px solid var(--btn-border);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:hover {
+  color: var(--btn-text);
+}
+
+.skip-link:focus-visible {
+  top: 12px;
 }
 
 .theme-toggle {
@@ -1947,6 +1976,10 @@ details[open] .toggle-icon::after {
     row-gap: 16px;
   }
 
+  /* One column: twelve columns keep eleven 28px gaps, wider than a phone. */
+  .hero,
+  .section,
+  .hero-figure,
   .problem,
   .showcase,
   .details,
@@ -1973,6 +2006,24 @@ details[open] .toggle-icon::after {
 }
 
 @media (max-width: 560px) {
+  /* The nav must fit a 320px phone: drop the version badge, tighten gaps. */
+  .nav {
+    gap: 12px;
+  }
+
+  .nav-ver {
+    display: none;
+  }
+
+  .nav-right {
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .nav-download {
+    padding: 6px 10px;
+  }
+
   .stage-title {
     display: none;
   }
@@ -1988,6 +2039,12 @@ details[open] .toggle-icon::after {
   }
 
   .record .detail {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .nav-download [aria-hidden="true"] {
     display: none;
   }
 }

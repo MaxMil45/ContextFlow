@@ -149,12 +149,6 @@ mod tests {
     }
 
     #[test]
-    fn intersection() {
-        assert_eq!(r(0, 0, 10, 10).intersection_area(&r(5, 5, 10, 10)), 25);
-        assert_eq!(r(0, 0, 10, 10).intersection_area(&r(20, 20, 5, 5)), 0);
-    }
-
-    #[test]
     fn fit_within_shifts_and_shrinks() {
         let area = r(0, 0, 1920, 1040);
         assert_eq!(

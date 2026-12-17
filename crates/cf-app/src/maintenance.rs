@@ -35,16 +35,38 @@ pub fn export_workspaces(
     let snapshots: usize = workspaces.iter().map(|w| w.snapshots.len()).sum();
     let file = ExportFile::new(workspaces, env!("CARGO_PKG_VERSION"));
 
-    let tmp = out.with_extension("partial");
-    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
+    let parent = match out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => {
+            std::fs::create_dir_all(parent)?;
+            parent
+        }
+        None => Path::new("."),
+    };
     let mut bytes = serde_json::to_vec_pretty(&file)?;
     if let Some(p) = passphrase {
         bytes = crate::seal::seal(&bytes, p)?;
     }
-    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, out).with_context(|| format!("writing {}", out.display()))?;
+    // A uniquely named temporary file beside the export: it never clobbers a
+    // file of the user's, two exports can't collide, and it is removed if
+    // anything fails before the rename.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".contextflow-export-")
+        .suffix(".partial")
+        .tempfile_in(parent)
+        .with_context(|| format!("writing {}", out.display()))?;
+    std::io::Write::write_all(&mut tmp, &bytes)
+        .and_then(|()| tmp.as_file().sync_all())
+        .with_context(|| format!("writing {}", out.display()))?;
+    // Without --force, a file that appeared since the check above is still
+    // never replaced.
+    let persisted = if overwrite {
+        tmp.persist(out)
+    } else {
+        tmp.persist_noclobber(out)
+    };
+    persisted
+        .map_err(|e| e.error)
+        .with_context(|| format!("writing {}", out.display()))?;
     tracing::info!(workspaces = contexts.len(), snapshots, "export written");
     Ok(ExportSummary {
         workspaces: contexts.len(),
@@ -236,6 +258,28 @@ mod tests {
         // Imported workspaces must be approved before they can be restored.
         assert!(!other.is_trusted(copy.id).unwrap());
         assert_eq!(other.list_snapshots(copy.id).unwrap().len(), 3);
+    }
+
+    /// Exporting `w.json` must not touch a file of the user's that happens to
+    /// be called `w.partial`, and must leave no temporary file behind.
+    #[test]
+    fn export_leaves_neighbouring_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("w.json");
+        let neighbour = dir.path().join("w.partial");
+        std::fs::write(&neighbour, "mine").unwrap();
+        let (db, ctx) = db_with("Work", 1);
+
+        export_workspaces(&db, std::slice::from_ref(&ctx), &file, false, None).unwrap();
+        export_workspaces(&db, std::slice::from_ref(&ctx), &file, true, None).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "mine");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["w.json", "w.partial"]);
     }
 
     #[test]

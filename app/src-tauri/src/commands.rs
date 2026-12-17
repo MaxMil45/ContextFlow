@@ -286,11 +286,22 @@ pub(crate) fn do_capture(
         .into_iter()
         .collect();
 
-    let result = capture::capture(capture::CaptureOptions {
+    // `only` empty means "every program" to the capture engine, but an explicit
+    // empty choice from the review means "no programs": save repositories only.
+    let no_programs_chosen = request.only.is_some() && only.is_empty();
+    let defaults = capture::CaptureOptions::from_config(cfg, &repos, notes);
+    let include_windows = defaults.include_windows;
+    let mut result = capture::capture(capture::CaptureOptions {
         only: &only,
         unminimize: request.unminimize.unwrap_or(false),
-        ..capture::CaptureOptions::from_config(cfg, &repos, notes)
+        include_windows: include_windows && !no_programs_chosen,
+        ..defaults
     });
+    // Still note the screens: "match the display setup" would otherwise pass
+    // over this version for an older one, with programs, saved on them.
+    if no_programs_chosen && include_windows {
+        result.payload.monitors = cf_windows::enumerate_monitors().unwrap_or_default();
+    }
     // An empty capture would become the version the next switch restores:
     // nothing would come back, after the workspace left had been closed.
     if result.payload.applications.is_empty() && result.payload.git.is_empty() {
@@ -959,6 +970,64 @@ mod tests {
         }
         let summary = super::summarize(&db, &ctx).unwrap();
         assert_eq!(summary.latest.unwrap().version, 3);
+    }
+
+    /// Unticking every program but keeping a repository must save the
+    /// repository alone, never "every program" (an empty `only` filter).
+    #[test]
+    fn a_repository_only_capture_saves_no_programs() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if !git(&repo, &["init", "-q"]) {
+            eprintln!("skipping: git not installed");
+            return;
+        }
+        std::fs::write(repo.join("a.txt"), "1").unwrap();
+        assert!(git(&repo, &["add", "a.txt"]));
+        assert!(git(&repo, &["commit", "-q", "-m", "init"]));
+
+        let db_path = dir.path().join("cf.db");
+        cf_storage::Database::open(&db_path)
+            .unwrap()
+            .create_context("W", None)
+            .unwrap();
+        super::do_capture(
+            &db_path,
+            &cf_config::Config::default(),
+            crate::dto::CaptureRequest {
+                workspace: "W".into(),
+                note: None,
+                unminimize: None,
+                only: Some(Vec::new()),
+                repos: Some(vec![repo.to_string_lossy().into_owned()]),
+            },
+        )
+        .unwrap();
+        let db = cf_storage::Database::open(&db_path).unwrap();
+        let ctx = db.find_context("W").unwrap();
+        let snap = db.get_snapshot(ctx.id, None).unwrap();
+        assert!(
+            snap.payload.applications.is_empty(),
+            "no program was chosen"
+        );
+        assert_eq!(snap.payload.git.len(), 1);
     }
 
     #[test]

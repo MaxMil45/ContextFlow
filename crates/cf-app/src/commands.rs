@@ -67,6 +67,21 @@ pub struct CommandResult {
 }
 
 /// The command line as shown to the user.
+/// A command as the log shows it: the program's file name and how many
+/// arguments it has. Arguments can hold tokens, paths or URLs, and the log
+/// ends up in diagnostics reports, so they are never written there.
+pub fn log_summary(spec: &CommandSpec) -> String {
+    let program = std::path::Path::new(&spec.program)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| spec.program.clone());
+    match spec.args.len() {
+        0 => program,
+        1 => format!("{program} (1 argument)"),
+        n => format!("{program} ({n} arguments)"),
+    }
+}
+
 pub fn display(spec: &CommandSpec) -> String {
     std::iter::once(spec.program.as_str())
         .chain(spec.args.iter().map(String::as_str))
@@ -259,7 +274,7 @@ pub fn run_all(
         .map(|s| {
             log(&format!(
                 "running {phase} command for “{workspace}”: {}",
-                display(s)
+                log_summary(s)
             ));
             run_limited(s, env, workspace, phase, limit)
         })
@@ -435,6 +450,15 @@ mod tests {
         );
         assert!(r.ok, "{r:?}");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("1|{uri}"));
+    }
+
+    #[test]
+    fn the_log_never_shows_command_arguments() {
+        let s = spec(r"C:\tools\deploy.exe", &["--token", "s3cret"], true);
+        let line = log_summary(&s);
+        assert_eq!(line, "deploy.exe (2 arguments)");
+        assert!(!line.contains("s3cret"));
+        assert_eq!(log_summary(&spec("npm", &[], true)), "npm");
     }
 
     #[test]

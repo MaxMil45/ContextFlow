@@ -94,7 +94,11 @@ fn checkpoint(app: &AppHandle) {
     let Some(_capturing) = cf_app::session::background_capture() else {
         return;
     };
-    let cfg = state.config();
+    let mut cfg = state.config();
+    // Checkpoints have their own setting (`checkpoint_minutes`); turning off
+    // "save before switching" must not silently switch them off too. Archived
+    // and fixed workspaces are still left alone by `save_active`.
+    cfg.app.auto_save_on_switch = true;
     let Ok(mut db) = cf_storage::Database::open(&state.paths.db) else {
         return;
     };

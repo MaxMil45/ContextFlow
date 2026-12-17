@@ -202,6 +202,9 @@ export const api = {
   /** What one side of the cleanup would close right now, and what that frees. */
   previewCleanup: (workspace: string, phase: CleanupPhase, fresh = false) =>
     call<CleanupPlan>("preview_cleanup", { workspace, phase, fresh }),
+  /** What restoring `version` would close, both the workspace left and this one: what the restore itself runs. */
+  previewSwitchCleanup: (workspace: string, version: number) =>
+    call<CleanupPlan>("preview_cleanup", { workspace, phase: "entering", switching: true, version }),
 
   /** Closes the programs now (the UI confirms first). */
   runCleanupNow: (workspace: string, phase: CleanupPhase) =>

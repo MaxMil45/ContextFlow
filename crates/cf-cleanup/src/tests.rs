@@ -42,6 +42,8 @@ struct Fake {
     listings: std::cell::Cell<usize>,
     /// Simulate a failing process snapshot when set.
     pids_error: Option<String>,
+    /// Set (as Cancel would be) when the first process is ended.
+    cancel_on_terminate: Option<Arc<AtomicBool>>,
 }
 
 impl Fake {
@@ -84,6 +86,9 @@ impl Processes for Fake {
         1
     }
     fn terminate(&self, pid: u32, _expected_started_at: Option<u64>) -> Result<(), TerminateError> {
+        if let Some(c) = &self.cancel_on_terminate {
+            c.store(true, Ordering::Relaxed);
+        }
         if self.unkillable.contains(&pid) {
             return Err(TerminateError {
                 message: "access is denied".into(),
@@ -124,6 +129,7 @@ fn fast() -> RunOptions {
     RunOptions {
         close_wait: Duration::from_millis(20),
         poll: Duration::from_millis(1),
+        cancel: None,
     }
 }
 
@@ -407,6 +413,7 @@ fn force_mode_does_not_wait_for_a_program_with_no_window() {
     let slow = RunOptions {
         close_wait: Duration::from_secs(30),
         poll: Duration::from_millis(1),
+        cancel: None,
     };
     let t = Instant::now();
     let r = run(
@@ -532,6 +539,7 @@ fn programs_that_ignore_the_request_share_one_wait() {
     let opts = RunOptions {
         close_wait: Duration::from_millis(300),
         poll: Duration::from_millis(1),
+        cancel: None,
     };
     let targets = [
         target("discord", CloseMode::Graceful),
@@ -737,4 +745,77 @@ fn real_dialog_is_detected_and_a_plain_process_is_not() {
         !plain_says,
         "a process with no window was said to have a dialog"
     );
+}
+
+// --------------------------------------------------------------- cancellation
+
+#[test]
+fn a_cancelled_switch_asks_nothing_to_close() {
+    let d = Fake::with(vec![proc(10, "Steam.exe", 100)]);
+    let opts = RunOptions {
+        cancel: Some(Arc::new(AtomicBool::new(true))),
+        ..fast()
+    };
+    let r = run(
+        &d,
+        &[target("steam", CloseMode::Force)],
+        &HashSet::new(),
+        &opts,
+    );
+    assert_eq!(r[0].outcome, Outcome::StillRunning);
+    assert!(d.asked.borrow().is_empty(), "nothing was asked to close");
+    assert!(d.terminated.borrow().is_empty());
+}
+
+#[test]
+fn cancelling_while_ending_programs_ends_no_more() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let d = Fake {
+        cancel_on_terminate: Some(cancel.clone()),
+        ..Fake::with(vec![proc(10, "Steam.exe", 100), proc(20, "Epic.exe", 100)])
+    };
+    let opts = RunOptions {
+        cancel: Some(cancel),
+        ..fast()
+    };
+    let r = run(
+        &d,
+        &[
+            target("steam", CloseMode::Force),
+            target("epic", CloseMode::Force),
+        ],
+        &HashSet::new(),
+        &opts,
+    );
+    assert_eq!(*d.terminated.borrow(), vec![10], "only the first was ended");
+    assert_eq!(r[1].outcome, Outcome::StillRunning);
+}
+
+#[test]
+fn cancelling_during_the_wait_ends_it_and_ends_nothing() {
+    let d = Fake::with(vec![proc(10, "Steam.exe", 100)]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let opts = RunOptions {
+        close_wait: Duration::from_secs(30),
+        poll: Duration::from_millis(5),
+        cancel: Some(cancel.clone()),
+    };
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        cancel.store(true, Ordering::Relaxed);
+    });
+    let t = Instant::now();
+    let r = run(
+        &d,
+        &[target("steam", CloseMode::Force)],
+        &HashSet::new(),
+        &opts,
+    );
+    setter.join().unwrap();
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "the wait ended at Cancel"
+    );
+    assert_eq!(r[0].outcome, Outcome::StillRunning);
+    assert!(d.terminated.borrow().is_empty(), "nothing was force-ended");
 }

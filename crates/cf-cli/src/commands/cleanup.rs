@@ -50,23 +50,20 @@ pub(crate) fn print_plan(heading: &str, plan: &cf_cleanup::CleanupPlan) {
     );
 }
 
-/// For `restore --dry-run`: what the cleanups of this restore would do.
-pub(crate) fn print_restore_previews(db: &Database, ctx: &Context, always_on: &[String]) {
-    if let Ok(Some(previous)) = db.active_context().map(|a| a.filter(|p| *p != ctx.id)) {
-        if let Ok(prev) = db.find_context(&previous.to_string()) {
-            if let Ok(plan) =
-                session::preview_cleanup(db, &prev.name, CleanupPhase::Leaving, always_on)
-            {
-                if !plan.items.is_empty() {
-                    print_plan(&format!("Cleanup on leaving '{}':", prev.name), &plan);
-                }
-            }
+/// What restoring `version` of `ctx` would close: the same rules, for the same
+/// snapshot, as the restore itself (both the workspace left and this one).
+pub(crate) fn print_restore_previews(
+    db: &Database,
+    ctx: &Context,
+    version: u32,
+    always_on: &[String],
+) {
+    match session::preview_switch_cleanup(db, &ctx.name, Some(version), always_on, false) {
+        Ok(plan) if !plan.items.is_empty() => {
+            print_plan(&format!("Cleanup on switching to '{}':", ctx.name), &plan)
         }
-    }
-    if let Ok(plan) = session::preview_cleanup(db, &ctx.name, CleanupPhase::Entering, always_on) {
-        if !plan.items.is_empty() {
-            print_plan(&format!("Cleanup on entering '{}':", ctx.name), &plan);
-        }
+        Ok(_) => {}
+        Err(e) => println!("Couldn't work out what the cleanup would close: {e}"),
     }
 }
 

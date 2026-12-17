@@ -46,6 +46,7 @@ function Shell() {
   const [selectedId, setSelectedId] = useState<string>();
   const [view, setView] = useState<"workspace" | "settings" | "timeline">("workspace");
   const parked = useCommand(() => api.listParked(), []);
+  const reloadParked = parked.reload;
   const [pending, setPending] = useState<Pending>();
   const [creating, setCreating] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -59,8 +60,14 @@ function Shell() {
     workspaces.data?.find((w) => w.id === selectedId) ?? (selectedId ? undefined : workspaces.data?.[0]);
 
   // The tray's handlers outlive renders; give them the latest list.
-  const latest = useRef({ list: workspaces.data, currentId: current?.id, reload: workspaces.reload });
-  latest.current = { list: workspaces.data, currentId: current?.id, reload: workspaces.reload };
+  // Reloading also refreshes the parked list: a switch made from the switcher,
+  // tray or command line may have resumed one.
+  const reloadAll = () => {
+    workspaces.reload();
+    parked.reload();
+  };
+  const latest = useRef({ list: workspaces.data, currentId: current?.id, reload: reloadAll });
+  latest.current = { list: workspaces.data, currentId: current?.id, reload: reloadAll };
 
   const open = useCallback((id: string) => {
     setSelectedId(id);
@@ -74,9 +81,15 @@ function Shell() {
   }, []);
 
   const resume = async () => {
-    const next = await api.takeResume().catch(() => null);
-    parked.reload();
-    if (next) ask("restore", next.id);
+    try {
+      // It stays parked until the restore it leads to succeeds.
+      const next = await api.takeResume();
+      if (next) ask("restore", next.id);
+    } catch (e) {
+      toast.show(`Couldn't resume: ${toCommandError(e).message}`, { tone: "bad" });
+    } finally {
+      parked.reload();
+    }
   };
 
   useEffect(() => {
@@ -107,11 +120,16 @@ function Shell() {
     api.onUiPending(take).then(keep);
     // A quick capture (shortcut or tray) saved a snapshot: show the new version.
     api.onCaptureSaved(() => latest.current.reload()).then(keep);
+    // Coming back to the window: a switch made meanwhile from the command line
+    // may have resumed a parked workspace.
+    const onFocus = () => reloadParked();
+    window.addEventListener("focus", onFocus);
+    unlisteners.push(() => window.removeEventListener("focus", onFocus));
     return () => {
       disposed = true;
       unlisteners.forEach((u) => u());
     };
-  }, [ask]);
+  }, [ask, reloadParked]);
 
   // Keep the tray's "Restore recent" list in step with the workspaces.
   useEffect(() => {

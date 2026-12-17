@@ -253,12 +253,19 @@ fn cleanup_intro(phase: CleanupPhase) -> &'static str {
 
 /// Close the programs of one job. Never touches a protected program or one in
 /// `keep`.
-fn execute_cleanup(job: &CleanupJob, keep: &HashSet<String>) -> CleanupReport {
+fn execute_cleanup(
+    job: &CleanupJob,
+    keep: &HashSet<String>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> CleanupReport {
     let results = cf_cleanup::run(
         &WindowsProcesses,
         &job.targets,
         keep,
-        &cf_cleanup::RunOptions::default(),
+        &cf_cleanup::RunOptions {
+            cancel,
+            ..Default::default()
+        },
     );
     tracing::info!(
         workspace = %job.workspace,
@@ -294,7 +301,7 @@ fn run_cleanup(
         workspace: workspace.to_string(),
         targets: targets.to_vec(),
     };
-    Some(execute_cleanup(&job, keep))
+    Some(execute_cleanup(&job, keep, None))
 }
 
 /// A program named by an earlier job is left out of the later ones: it is
@@ -481,6 +488,62 @@ fn cleanup_inputs(
     Ok((ctx, targets, keep))
 }
 
+/// The cleanup a switch into `ctx` (restoring `snapshot`) runs: the "when
+/// leaving" rules of the workspace being left, then the "when entering" rules
+/// of this one, each program once. The programs the snapshot restores, and the
+/// always-on ones, are kept. Also says whether a workspace is being left.
+/// Shared by the switch and its preview, so the preview shows what it does.
+fn switch_cleanup(
+    db: &Database,
+    ctx: &Context,
+    snapshot: &cf_core::Snapshot,
+    always_on: &[String],
+) -> Result<(Vec<CleanupJob>, HashSet<String>, bool)> {
+    let mut keep = snapshot_app_ids(snapshot);
+    keep.extend(always_on.iter().cloned());
+    let mut jobs = Vec::new();
+    let mut leaves = false;
+    let previous: Option<ContextId> = db.active_context()?.filter(|p| *p != ctx.id);
+    if let Some(previous) = previous {
+        if let Ok(prev_ctx) = db.find_context(&previous.to_string()) {
+            jobs.push(CleanupJob {
+                phase: CleanupPhase::Leaving,
+                workspace: prev_ctx.name,
+                targets: db.cleanup_config(previous)?.on_exit,
+            });
+            leaves = true;
+        }
+    }
+    jobs.push(CleanupJob {
+        phase: CleanupPhase::Entering,
+        workspace: ctx.name.clone(),
+        targets: db.cleanup_config(ctx.id)?.on_enter,
+    });
+    drop_repeats(&mut jobs);
+    jobs.retain(|j| !j.targets.is_empty());
+    Ok((jobs, keep, leaves))
+}
+
+/// What switching into `workspace` with snapshot `version` (None: the one a
+/// restore picks by default) would close, both sides together, without doing it.
+pub fn preview_switch_cleanup(
+    db: &Database,
+    workspace: &str,
+    version: Option<u32>,
+    always_on: &[String],
+    fresh: bool,
+) -> Result<CleanupPlan> {
+    let ctx = db.find_context(workspace)?;
+    let version = match version {
+        Some(v) => Some(v),
+        None => db.pinned_version(ctx.id)?,
+    };
+    let snapshot = db.get_snapshot(ctx.id, version)?;
+    let (jobs, keep, _) = switch_cleanup(db, &ctx, &snapshot, always_on)?;
+    let targets: Vec<CleanupTarget> = jobs.into_iter().flat_map(|j| j.targets).collect();
+    Ok(plan_now(&targets, &keep, fresh))
+}
+
 /// What a workspace's cleanup would do right now, without doing it.
 pub fn preview_cleanup(
     db: &Database,
@@ -500,10 +563,15 @@ pub fn preview_cleanup_sampled(
     fresh: bool,
 ) -> Result<CleanupPlan> {
     let (_, targets, keep) = cleanup_inputs(db, workspace, phase, always_on)?;
+    Ok(plan_now(&targets, &keep, fresh))
+}
+
+/// The plan for `targets` against what is running now.
+fn plan_now(targets: &[CleanupTarget], keep: &HashSet<String>, fresh: bool) -> CleanupPlan {
     // No rules, nothing to preview: skip the CPU measurement, which waits
     // CPU_SAMPLE (it was most of a dry run's time for a workspace without rules).
     if targets.is_empty() {
-        return Ok(cf_cleanup::plan(&targets, &keep, &[]));
+        return cf_cleanup::plan(targets, keep, &[]);
     }
     // Check one cheap process snapshot first: if none of the listed targets
     // are currently running, there is no CPU to measure and no reason to sleep
@@ -522,10 +590,10 @@ pub fn preview_cleanup_sampled(
         p.path.is_some() && target_names.contains(stem)
     });
     if !any_target_running {
-        return Ok(cf_cleanup::plan(&targets, &keep, &[]));
+        return cf_cleanup::plan(targets, keep, &[]);
     }
     let apps = running_apps_sampled(fresh);
-    Ok(cf_cleanup::plan(&targets, &keep, &apps))
+    cf_cleanup::plan(targets, keep, &apps)
 }
 
 /// Run one side of a workspace's cleanup now, on request (not as part of a
@@ -582,8 +650,9 @@ pub fn leave_active_workspace(
         None => Default::default(),
     };
     let ctx = db.find_context(&active.to_string())?;
+    let may_close = leave_rules_may_run(&mut saved, log);
     // Its stop commands run before anything is closed (they may need the programs).
-    let commands = if db.is_trusted(ctx.id).unwrap_or(false) {
+    let commands = if may_close && db.is_trusted(ctx.id).unwrap_or(false) {
         let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_leave;
         let env = db.workspace_env(ctx.id).unwrap_or_default();
         let limit = crate::commands::Limit::new(crate::commands::PHASE_LIMIT, None);
@@ -592,7 +661,7 @@ pub fn leave_active_workspace(
         Vec::new()
     };
     let config = db.cleanup_config(active)?;
-    let report = if leave_rules_may_run(&mut saved, log) {
+    let report = if may_close {
         run_cleanup(
             CleanupPhase::Leaving,
             &ctx.name,
@@ -633,16 +702,18 @@ fn open_windows() -> Vec<crate::autosave::OpenWindow> {
         .collect()
 }
 
-/// Whether the "when leaving" rules of the workspace being left may close its
-/// programs. Not when saving it failed: what was open would then be lost twice,
-/// its layout unsaved and the programs (some force-closed) gone. The save's
-/// note then says why nothing was closed.
+/// Whether anything may close or stop the programs of the workspace being
+/// left: its stop commands, its "when leaving" rules and the "when entering"
+/// rules of the workspace coming up. Not when saving it failed: what was open
+/// would then be lost twice, its layout unsaved and the programs (some
+/// force-closed) gone. The save's note then says why nothing was closed.
 fn leave_rules_may_run(saved: &mut crate::autosave::AutoSave, log: &mut dyn FnMut(&str)) -> bool {
     if !saved.problem {
         return true;
     }
-    const SKIPPED: &str = "Its leave rules were skipped, so nothing was closed.";
-    log("Saving it failed, so its leave rules were skipped: nothing was closed.");
+    const SKIPPED: &str =
+        "Its stop commands and cleanup rules were skipped, so nothing was closed.";
+    log("Saving it failed, so its stop commands and cleanup rules were skipped: nothing was closed.");
     saved.note = Some(match saved.note.take() {
         Some(note) => format!("{note} {SKIPPED}"),
         None => SKIPPED.to_string(),
@@ -788,6 +859,9 @@ pub fn restore_workspace(
         _ => Default::default(),
     };
     lap(&mut phases, &mut mark, "save");
+    // Nothing of the workspace being left is stopped or closed when saving it
+    // failed (see `leave_rules_may_run`).
+    let may_close = leave_rules_may_run(&mut left, log);
 
     // Whether anything of the workspace we were in was undone (its stop
     // commands ran, or its leave rules are queued). If this restore then fails,
@@ -797,7 +871,7 @@ pub fn restore_workspace(
     // The stop commands of the workspace we're leaving, before anything closes.
     // They share one minute and stop at Cancel, so they can't hold the new desk
     // back for long.
-    if switching {
+    if switching && may_close {
         if let Some(prev) = was_in.and_then(|p| db.find_context(&p.to_string()).ok()) {
             if db.is_trusted(prev.id).unwrap_or(false) {
                 let specs = db.workspace_commands(prev.id).unwrap_or_default().on_leave;
@@ -823,30 +897,10 @@ pub fn restore_workspace(
     // close must not delay it.
     let mut jobs: Vec<CleanupJob> = Vec::new();
     let mut keep = HashSet::new();
-    if !args.dry_run && !args.skip_cleanup && args.only.is_empty() {
-        keep = snapshot_app_ids(&snapshot);
-        keep.extend(args.always_on.iter().cloned());
-        let previous: Option<ContextId> = db.active_context()?.filter(|p| *p != ctx.id);
-        if let Some(previous) = previous {
-            if let Ok(prev_ctx) = db.find_context(&previous.to_string()) {
-                // Not when saving it failed (see `leave_rules_may_run`).
-                if leave_rules_may_run(&mut left, log) {
-                    jobs.push(CleanupJob {
-                        phase: CleanupPhase::Leaving,
-                        workspace: prev_ctx.name,
-                        targets: db.cleanup_config(previous)?.on_exit,
-                    });
-                    left_previous = true;
-                }
-            }
-        }
-        jobs.push(CleanupJob {
-            phase: CleanupPhase::Entering,
-            workspace: ctx.name.clone(),
-            targets: db.cleanup_config(ctx.id)?.on_enter,
-        });
-        drop_repeats(&mut jobs);
-        jobs.retain(|j| !j.targets.is_empty());
+    if !args.dry_run && !args.skip_cleanup && args.only.is_empty() && may_close {
+        let (planned, kept, leaves) = switch_cleanup(db, &ctx, &snapshot, &args.always_on)?;
+        (jobs, keep) = (planned, kept);
+        left_previous |= leaves;
         for job in &jobs {
             log(cleanup_intro(job.phase));
         }
@@ -872,6 +926,8 @@ pub fn restore_workspace(
         app_settle,
         only: args.only.clone(),
         dry_run: args.dry_run,
+        // An unapproved import is only described (see `describe_only`).
+        describe_only: args.dry_run && !db.is_trusted(ctx.id).unwrap_or(false),
         max_tabs_per_window: args.max_tabs_per_window,
         overall_timeout: args.overall_timeout,
         cancel: args.cancel.clone(),
@@ -888,7 +944,11 @@ pub fn restore_workspace(
     // The cleanup runs on its own thread while the desk comes up. The first
     // thing it can affect is the report, so it is waited for before that.
     let (run, cleanups, cleanup_wait) = alongside(
-        || in_parallel(&jobs, |job| execute_cleanup(job, &keep)),
+        || {
+            in_parallel(&jobs, |job| {
+                execute_cleanup(job, &keep, args.cancel.clone())
+            })
+        },
         || cf_engine::restore(&WindowsDesktop, &snapshot.payload, &opts, log),
     );
     // The engine counts from its own start; the switch began earlier.
@@ -980,6 +1040,16 @@ pub fn restore_workspace(
                 &limit,
                 log,
             ));
+            // Back in it: no longer parked, unless Cancel came during its start
+            // commands (then Resume can still finish the job). A failure here
+            // costs only the stack entry.
+            let cancelled_late = args
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+            if !cancelled_late {
+                let _ = crate::park::resumed(db, ctx.id);
+            }
         } else if left_previous {
             db.set_active_context(None)?;
         }
@@ -1052,6 +1122,78 @@ mod tests {
             began.elapsed() < super::CPU_SAMPLE / 2,
             "took {:?}",
             began.elapsed()
+        );
+    }
+
+    /// The preview of a switch shows both sides (the workspace left and the
+    /// one entered), for the version previewed, as the switch runs them.
+    #[test]
+    fn a_switch_preview_shows_both_sides_for_the_previewed_version() {
+        use cf_core::{CleanupConfig, CloseMode};
+        let rule = |p: &str| CleanupTarget {
+            process: p.into(),
+            mode: CloseMode::Graceful,
+        };
+        let mut db = cf_storage::Database::open_in_memory().unwrap();
+        let left = db.create_context("Left", None).unwrap();
+        let entered = db.create_context("Entered", None).unwrap();
+        db.set_cleanup_config(
+            left.id,
+            CleanupConfig {
+                on_enter: Vec::new(),
+                on_exit: vec![rule("cf_probe_left_xyz")],
+            },
+        )
+        .unwrap();
+        db.set_cleanup_config(
+            entered.id,
+            CleanupConfig {
+                on_enter: vec![rule("cf_probe_entered_xyz"), rule("cf_probe_kept_xyz")],
+                on_exit: Vec::new(),
+            },
+        )
+        .unwrap();
+        // v1 restores the "kept" program; v2 doesn't.
+        let mut with_kept = cf_core::SnapshotPayload::default();
+        with_kept.applications.push(cf_core::ApplicationState {
+            application_id: "cf_probe_kept_xyz".into(),
+            executable_path: r"C:\x\cf_probe_kept_xyz.exe".into(),
+            launch_arguments: Vec::new(),
+            working_directory: None,
+            adapter_id: None,
+            adapter_state: serde_json::Value::Null,
+        });
+        db.create_snapshot(entered.id, with_kept, cf_core::CaptureStatus::Complete)
+            .unwrap();
+        db.create_snapshot(
+            entered.id,
+            cf_core::SnapshotPayload::default(),
+            cf_core::CaptureStatus::Complete,
+        )
+        .unwrap();
+        db.set_active_context(Some(left.id)).unwrap();
+
+        let names = |version| {
+            let plan = super::preview_switch_cleanup(&db, "Entered", version, &[], false).unwrap();
+            plan.items
+                .into_iter()
+                .map(|i| (i.process, i.action))
+                .collect::<Vec<_>>()
+        };
+        let v1 = names(Some(1));
+        assert_eq!(v1.len(), 3, "{v1:?}");
+        assert_eq!(
+            v1[0].0, "cf_probe_left_xyz",
+            "the side being left comes first"
+        );
+        assert!(
+            matches!(v1[2].1, cf_cleanup::PlannedAction::KeptByWorkspace),
+            "{v1:?}"
+        );
+        let v2 = names(Some(2));
+        assert!(
+            matches!(v2[2].1, cf_cleanup::PlannedAction::NotRunning),
+            "{v2:?}"
         );
     }
 
@@ -1132,7 +1274,7 @@ mod tests {
         assert!(!super::leave_rules_may_run(&mut failed, &mut |l| lines.push(l.to_string())));
         assert_eq!(
             failed.note.as_deref(),
-            Some("It could not be saved: the disk is full. Its leave rules were skipped, so nothing was closed.")
+            Some("It could not be saved: the disk is full. Its stop commands and cleanup rules were skipped, so nothing was closed.")
         );
         assert_eq!(lines.len(), 1);
     }

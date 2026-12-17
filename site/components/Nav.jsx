@@ -1,16 +1,17 @@
-import { DOWNLOAD, REPO } from "@/content/links";
+import { DOWNLOAD, REPO, VERSION } from "@/content/links";
 import ThemeToggle from "@/components/ThemeToggle";
 
 export default function Nav() {
   return (
     <header className="nav-wrap">
+      <a className="skip-link" href="#main">Skip to content</a>
       <nav className="nav" aria-label="Primary">
         <a className="nav-brand" href="#top">
           <span className="nav-icon">
             <img src="/assets/icon.png" alt="" width="22" height="22" />
           </span>
           <span>ContextFlow</span>
-          <span className="nav-ver">0.1.0</span>
+          <span className="nav-ver">{VERSION}</span>
         </a>
         <div className="nav-links">
           <a href="#problem">Problem</a>

@@ -12,6 +12,8 @@ mod protection;
 mod real;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cf_core::{CleanupTarget, CloseMode};
@@ -313,11 +315,14 @@ pub struct TargetResult {
 }
 
 /// Timing of a cleanup run.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RunOptions {
     /// How long a program gets to close after being asked.
     pub close_wait: Duration,
     pub poll: Duration,
+    /// Set when the switch is cancelled: nothing more is asked to close, the
+    /// wait ends, and nothing is force-ended.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for RunOptions {
@@ -325,9 +330,20 @@ impl Default for RunOptions {
         Self {
             close_wait: Duration::from_secs(6),
             poll: Duration::from_millis(250),
+            cancel: None,
         }
     }
 }
+
+impl RunOptions {
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+}
+
+const CANCELLED: &str = "left open: the switch was cancelled";
 
 /// What a cleanup needs to know about the system, read once at its start.
 struct System {
@@ -384,6 +400,8 @@ struct Asked<'a> {
     errors: Vec<TerminateError>,
     /// Processes that were left running because they are showing a dialog.
     held_back: Vec<u32>,
+    /// The switch was cancelled before all of it was asked or ended.
+    cancelled: bool,
 }
 
 impl Asked<'_> {
@@ -471,11 +489,19 @@ pub fn run(
         .iter()
         .map(|t| {
             let pids = check(&system, t, &keep_norm)?;
+            if opts.cancelled() {
+                return Err(result(t, Outcome::StillRunning, CANCELLED));
+            }
             let mut asked = 0usize;
             let mut live_pids = Vec::with_capacity(pids.len());
+            let mut stopped = false;
             for (p, started) in pids {
                 if procs.started_at(p) == Some(started) {
-                    asked += procs.request_close(p);
+                    // Checked before every request: Cancel stops the asking at once.
+                    stopped = stopped || opts.cancelled();
+                    if !stopped {
+                        asked += procs.request_close(p);
+                    }
                     live_pids.push((p, started));
                 }
             }
@@ -483,6 +509,7 @@ pub fn run(
                 target: t,
                 asked,
                 remaining: live_pids,
+                cancelled: stopped,
                 errors: Vec::new(),
                 held_back: Vec::new(),
             })
@@ -506,7 +533,7 @@ pub fn run(
             .flat_map(|a| a.remaining.iter().copied())
             .collect();
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if waiting.is_empty() || remaining.is_zero() {
+        if waiting.is_empty() || remaining.is_zero() || opts.cancelled() {
             break;
         }
         procs.wait_for_exit(&waiting, opts.poll.min(remaining));
@@ -522,6 +549,11 @@ pub fn run(
     for a in steps.iter_mut().flatten() {
         if a.target.mode == CloseMode::Force {
             for &(pid, started) in &a.remaining {
+                // Checked before every process: nothing is ended after Cancel.
+                if a.cancelled || opts.cancelled() {
+                    a.cancelled = true;
+                    break;
+                }
                 if procs.started_at(pid) != Some(started) {
                     continue;
                 }
@@ -574,6 +606,9 @@ pub fn run(
                     Outcome::StillRunning,
                     "not ended: it still has a window open, probably asking whether to save. Answer it, then close the program",
                 );
+            }
+            if a.cancelled && !left.is_empty() {
+                return result(t, Outcome::StillRunning, CANCELLED);
             }
             if t.mode == CloseMode::Graceful {
                 if left.is_empty() {

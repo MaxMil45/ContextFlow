@@ -1,12 +1,30 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { parts } from "@/content/showcase";
 
 export default function Showcase() {
   const [activeId, setActiveId] = useState(parts[0].id);
   const active = parts.find((p) => p.id === activeId);
   const lit = (name) => active.windows.includes(name);
+  const tabRefs = useRef([]);
+
+  // Tabs pattern: one tab stop; arrows, Home and End move and select.
+  function onTabKey(e, i) {
+    const last = parts.length - 1;
+    const next = {
+      ArrowRight: i === last ? 0 : i + 1,
+      ArrowDown: i === last ? 0 : i + 1,
+      ArrowLeft: i === 0 ? last : i - 1,
+      ArrowUp: i === 0 ? last : i - 1,
+      Home: 0,
+      End: last,
+    }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    setActiveId(parts[next].id);
+    tabRefs.current[next]?.focus();
+  }
 
   return (
     <section className="section" id="workspace">
@@ -16,15 +34,25 @@ export default function Showcase() {
       <div className="showcase">
         <div className="showcase-text">
           <h2>Four kinds of context, saved as one workspace.</h2>
-          <div className="tabs" role="tablist" aria-label="Parts of a workspace">
+          <div
+            className="tabs"
+            role="tablist"
+            aria-label="Parts of a workspace"
+            aria-orientation="vertical"
+          >
             {parts.map((p, i) => (
               <button
                 key={p.id}
+                ref={(el) => (tabRefs.current[i] = el)}
+                id={`showcase-tab-${p.id}`}
                 type="button"
                 role="tab"
                 aria-selected={p.id === activeId}
+                aria-controls="showcase-panel"
+                tabIndex={p.id === activeId ? 0 : -1}
                 className={p.id === activeId ? "tab active" : "tab"}
                 onClick={() => setActiveId(p.id)}
+                onKeyDown={(e) => onTabKey(e, i)}
               >
                 <span className="num">{String(i + 1).padStart(2, "0")}</span>
                 <span className="tab-label">{p.label}</span>
@@ -32,7 +60,14 @@ export default function Showcase() {
               </button>
             ))}
           </div>
-          <div className="showcase-copy" role="tabpanel">
+          <div
+            className="showcase-copy"
+            role="tabpanel"
+            id="showcase-panel"
+            tabIndex={0}
+            aria-labelledby={`showcase-tab-${activeId}`}
+            aria-live="polite"
+          >
             <h3>{active.title}</h3>
             <p>{active.text}</p>
           </div>
@@ -73,7 +108,7 @@ export default function Showcase() {
               {/* VS Code window (left 55%) */}
               <g
                 className={lit("code") ? "win on" : "win"}
-                onClick={() => setActiveId(activeId === "apps" ? "editors" : "editors")}
+                onClick={() => setActiveId("editors")}
               >
                 <rect className="win-bg" x="24" y="24" width="298" height="274" rx="4" />
                 {/* Title bar */}
@@ -198,7 +233,9 @@ export default function Showcase() {
               <span>Saved snapshot · “Dev”</span>
               <span className="record-count">{active.record.length} highlighted</span>
             </div>
-            <table className="record">
+            {/* Clicking a window above or a row here is a mouse shortcut for the
+                tabs, which are the keyboard way to the same thing. */}
+            <table className="record" aria-label="What the snapshot holds">
               <tbody>
                 {parts.map((p) =>
                   p.record.map(([kind, value, detail]) => (

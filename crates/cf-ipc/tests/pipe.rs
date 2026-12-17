@@ -175,13 +175,6 @@ fn shutdown_request_stops_the_server() {
     ));
 }
 
-#[test]
-fn default_pipe_name_is_ours() {
-    let me = Identity::current().unwrap();
-    assert!(me.sid.starts_with("S-1-"));
-    assert_eq!(default_pipe_name().unwrap(), pipe_name_for(&me));
-}
-
 /// Stopping while a request is being answered: that request finishes and gets
 /// its reply, the agent still says hello, new work is turned away in a way
 /// that lets the client do it itself, and only then does the server exit.

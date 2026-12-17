@@ -169,7 +169,8 @@ pub async fn park_current(
     Ok(name)
 }
 
-/// Take the workspace to come back to; the window then switches to it.
+/// The workspace to come back to; the window then switches to it. It stays
+/// parked until that switch succeeds.
 #[tauri::command]
 pub async fn take_resume(
     app: AppHandle,
@@ -178,7 +179,7 @@ pub async fn take_resume(
     let path = state.paths.db.clone();
     let out = blocking(move || {
         let db = open(&path)?;
-        Ok(cf_app::park::take_resume(&db)
+        Ok(cf_app::park::next_resume(&db)
             .map_err(CommandError::from)?
             .map(|c| ParkedWorkspace {
                 id: c.id.to_string(),

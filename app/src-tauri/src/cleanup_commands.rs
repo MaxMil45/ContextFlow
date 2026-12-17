@@ -68,19 +68,29 @@ pub async fn set_cleanup_config(
     .await
 }
 
-/// What one side of a workspace's cleanup would do right now.
+/// What one side of a workspace's cleanup would do right now. With
+/// `switching`, what a switch into it (restoring `version`) would close, both
+/// sides together: the same rules the switch itself runs.
 #[tauri::command]
 pub async fn preview_cleanup(
     state: State<'_, AppState>,
     workspace: String,
     phase: CleanupPhase,
     fresh: Option<bool>,
+    switching: Option<bool>,
+    version: Option<u32>,
 ) -> CmdResult<CleanupPlan> {
     let path = state.paths.db.clone();
     let always_on = state.config().capture.normalized_always_on();
     blocking(move || {
         let db = open(&path)?;
         let fresh = fresh.unwrap_or(false);
+        if switching.unwrap_or(false) {
+            return Ok(cf_app::session::preview_switch_cleanup(
+                &db, &workspace, version, &always_on, fresh,
+            )?
+            .into());
+        }
         Ok(cf_app::session::preview_cleanup_sampled(
             &db,
             &workspace,

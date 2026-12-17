@@ -65,6 +65,14 @@ impl EditorWork {
 /// The saved folders, solutions or projects to reopen for `app`, if it carries any.
 pub(crate) fn editor_work(app: &ApplicationState) -> Option<EditorWork> {
     let (editor, state) = cf_detect::saved(app.adapter_id.as_deref(), &app.adapter_state)?;
+    // The saved state must belong to the program it is attached to. Otherwise a
+    // workspace that pairs, say, `notepad.exe` with the Windows Terminal state
+    // would start the terminal launcher, or hand an editor's command-line
+    // switches to some other program. Such an entry is started as a plain
+    // program, with no folders or projects.
+    if !(editor.is_app)(&app.application_id) {
+        return None;
+    }
     let wording = match editor.adapter_id {
         cf_detect::VISUAL_STUDIO => &crate::browser::SOLUTIONS,
         cf_detect::JETBRAINS => &crate::browser::PROJECTS,

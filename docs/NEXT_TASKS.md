@@ -29,7 +29,7 @@ When a task is done, tick it here and update [ROADMAP.md](ROADMAP.md).
 * If `cargo test` fails with "Access is denied" on
   `target\debug\contextflow-browser-host.exe`, Chrome is running that file.
   Close Chrome, or run `cargo test --workspace --exclude cf-cli` plus
-  `cargo test -p cf-cli --lib --bin contextflow --bin contextflow-launch`, and
+  `cargo test -p cf-cli --bin contextflow --bin contextflow-launch`, and
   say that the helper's own tests did not run.
 * Use the Edit and Write tools for file changes. Shell heredocs break on
   quotes and Windows backslashes.

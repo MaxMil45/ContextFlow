@@ -151,7 +151,8 @@ fn leave(
     log: &mut dyn FnMut(&str),
 ) -> Result<LeaveSummary> {
     let cfg = Config::load(config_path)?;
-    let outcome = session::leave_active_workspace(db, Some(&cfg), req.note.as_deref(), log)?;
+    let outcome =
+        session::leave_active_workspace(db, Some(&cfg), req.note.as_deref(), None, None, log)?;
     Ok(summarize_leave(outcome))
 }
 

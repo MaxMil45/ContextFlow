@@ -1,4 +1,5 @@
 use crate::text::from_wide;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 
@@ -127,6 +128,7 @@ unsafe fn build_discovered_window(
     hwnd: HWND,
     title: String,
     class: String,
+    paths: &mut HashMap<u32, Option<String>>,
 ) -> Option<DiscoveredWindow> {
     let mut r: RECT = zeroed();
     if GetWindowRect(hwnd, &mut r) == 0 {
@@ -137,6 +139,10 @@ unsafe fn build_discovered_window(
     if pid == 0 {
         return None;
     }
+    let executable_path = paths
+        .entry(pid)
+        .or_insert_with(|| process_image_path(pid))
+        .clone();
 
     let display_state = if IsIconic(hwnd) != 0 {
         DisplayState::Minimized
@@ -178,7 +184,7 @@ unsafe fn build_discovered_window(
                 return Some(DiscoveredWindow {
                     hwnd: hwnd as isize,
                     process_id: pid,
-                    executable_path: process_image_path(pid),
+                    executable_path,
                     title,
                     class_name: class,
                     rect,
@@ -193,7 +199,7 @@ unsafe fn build_discovered_window(
     Some(DiscoveredWindow {
         hwnd: hwnd as isize,
         process_id: pid,
-        executable_path: process_image_path(pid),
+        executable_path,
         title,
         class_name: class,
         rect,
@@ -211,6 +217,7 @@ pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
     }
 
     let mut out = Vec::new();
+    let mut paths = HashMap::new();
     for hwnd in handles {
         unsafe {
             // User-facing top-level windows only: visible, unowned, not cloaked
@@ -230,7 +237,7 @@ pub fn enumerate_windows() -> Result<Vec<DiscoveredWindow>> {
             if class == "Progman" || class == "WorkerW" {
                 continue;
             }
-            if let Some(win) = build_discovered_window(hwnd, title, class) {
+            if let Some(win) = build_discovered_window(hwnd, title, class, &mut paths) {
                 out.push(win);
             }
         }
@@ -286,11 +293,12 @@ pub fn enumerate_other_desktop_windows() -> Result<Vec<DiscoveredWindow>> {
     }
 
     let mut out = Vec::new();
+    let mut paths = HashMap::new();
     for (hwnd, title, class) in candidates {
         if !other_desktop.contains(&(hwnd as isize)) {
             continue;
         }
-        if let Some(win) = unsafe { build_discovered_window(hwnd, title, class) } {
+        if let Some(win) = unsafe { build_discovered_window(hwnd, title, class, &mut paths) } {
             out.push(win);
         }
     }

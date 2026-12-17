@@ -1,4 +1,5 @@
 import { DOWNLOAD, VERSION } from "@/content/links";
+import StageMedia from "./StageMedia";
 
 export default function Hero() {
   return (
@@ -45,14 +46,7 @@ export default function Hero() {
             <span className="stage-title">Writing → Dev · real desk switch</span>
             <span className="stage-meta">3 apps · 3.4 s</span>
           </div>
-          <div className="stage-media">
-            <img
-              src="/assets/switch-real.gif"
-              width="960"
-              height="540"
-              alt="Screen recording: on the Writing desk, Ctrl+Alt+W and “de” switch to Dev; Calculator closes, VS Code, Chrome and Windows Terminal come back in place, and a card says “Dev” is ready, 3 apps, 3.4 s. Then Ctrl+Alt+W and “wr” switch back to Writing."
-            />
-          </div>
+          <StageMedia />
         </div>
         <figcaption>
           <span className="fig">Fig. 01</span>

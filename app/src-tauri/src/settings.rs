@@ -22,7 +22,7 @@ fn conflict(msg: impl std::fmt::Display) -> CommandError {
 }
 
 fn open(path: &Path) -> CmdResult<Database> {
-    Database::open(path).map_err(Into::into)
+    crate::state::open_db(path).map_err(Into::into)
 }
 
 // ------------------------------------------------------------------ settings
@@ -194,6 +194,7 @@ pub async fn save_settings(
             CommandError::from(e)
         })?;
 
+        crate::recovery::notify_config_changed();
         tracing::info!("settings saved");
         Ok(settings_from(
             &next,
@@ -507,27 +508,51 @@ pub async fn verify_data(state: State<'_, AppState>) -> CmdResult<VerifyResult> 
 pub async fn preview_retention(state: State<'_, AppState>) -> CmdResult<RetentionResult> {
     let paths_state = state.inner();
     let (db, cfg) = (paths_state.paths.db.clone(), paths_state.config());
-    blocking(move || prune_with(&db, &cfg, false)).await
+    blocking(move || prune_with(&db, &cfg, None)).await
 }
 
-/// Delete the snapshots the retention rules select. The UI shows the preview first.
+/// Delete the snapshots the retention rules select, but only those in
+/// `reviewed` (the preview the person confirmed): one that became a candidate
+/// after the preview is kept.
 #[tauri::command]
-pub async fn apply_retention(state: State<'_, AppState>) -> CmdResult<RetentionResult> {
+pub async fn apply_retention(
+    state: State<'_, AppState>,
+    reviewed: Vec<PruneItem>,
+) -> CmdResult<RetentionResult> {
     let paths_state = state.inner();
     let (db, cfg) = (paths_state.paths.db.clone(), paths_state.config());
-    blocking(move || prune_with(&db, &cfg, true)).await
+    blocking(move || prune_with(&db, &cfg, Some(reviewed))).await
 }
 
-fn prune_with(db_path: &Path, cfg: &Config, apply: bool) -> CmdResult<RetentionResult> {
+fn prune_with(
+    db_path: &Path,
+    cfg: &Config,
+    reviewed: Option<Vec<PruneItem>>,
+) -> CmdResult<RetentionResult> {
     let policy = maintenance::retention_policy(cfg).ok_or_else(|| {
         conflict("set how many snapshots to keep, or how many days, in Settings first")
     })?;
     let mut db = open(db_path)?;
-    let items = maintenance::prune_all(&mut db, &policy, apply)?;
+    let reviewed: Option<Vec<maintenance::PruneItem>> = reviewed.map(|items| {
+        // An id that doesn't parse matches nothing, so nothing of it is deleted.
+        items
+            .into_iter()
+            .filter_map(|i| {
+                Some(maintenance::PruneItem {
+                    workspace_id: i.workspace_id.parse().ok()?,
+                    workspace: i.workspace,
+                    versions: i.versions,
+                })
+            })
+            .collect()
+    });
+    let items =
+        maintenance::prune_reviewed(&mut db, &policy, reviewed.is_some(), reviewed.as_deref())?;
     Ok(RetentionResult {
         items: items
             .into_iter()
             .map(|i| PruneItem {
+                workspace_id: i.workspace_id.to_string(),
                 workspace: i.workspace,
                 versions: i.versions,
             })

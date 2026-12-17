@@ -1,7 +1,7 @@
 import { Play, Square, Terminal, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
-import { useCommand } from "../hooks";
+import { useCommand, useQueuedSave } from "../hooks";
 import { api, toCommandError, type CommandSpecDto, type WorkspaceCommandsDto } from "../ipc/client";
 import { ErrorBanner, SkeletonText } from "./ui";
 
@@ -50,17 +50,18 @@ const SIDES = [
 
 /** A workspace's start and stop commands (in the Focus rules tab). */
 export function CommandsSection({ workspace, trusted }: { workspace: string; trusted: boolean }) {
-  const loaded = useCommand(() => api.getWorkspaceCommands(workspace), [workspace]);
+  const commands = useCommand(() => api.getWorkspaceCommands(workspace), [workspace]);
   const [error, setError] = useState<string>();
+  const edit = useQueuedSave<WorkspaceCommandsDto>(
+    commands,
+    (next) => api.setWorkspaceCommands(workspace, next),
+    (e) => setError(toCommandError(e).message),
+  );
+  const loaded = { ...commands, data: edit.data };
 
-  const save = async (next: WorkspaceCommandsDto) => {
+  const save = (next: WorkspaceCommandsDto) => {
     setError(undefined);
-    try {
-      await api.setWorkspaceCommands(workspace, next);
-      loaded.reload();
-    } catch (e) {
-      setError(toCommandError(e).message);
-    }
+    return edit.save(next);
   };
 
   return (

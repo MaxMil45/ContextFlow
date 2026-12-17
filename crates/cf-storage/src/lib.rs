@@ -13,6 +13,8 @@ mod export;
 mod history;
 mod migrations;
 mod repo;
+#[cfg(windows)]
+mod secrets;
 mod timeline;
 
 pub use error::{Result, StorageError};
@@ -21,7 +23,7 @@ pub use export::{
 };
 pub use history::{RestoreRunRecord, RestoreRunSummary, RestoreStepRecord, RestoreTiming};
 pub use repo::{
-    ContextOverview, Database, IntegrityReport, RetentionPolicy, SaveMode, SnapshotOrigin,
-    AUTO_SAVES_KEPT,
+    check_file, ContextOverview, Database, IntegrityReport, RetentionPolicy, SaveMode,
+    SnapshotOrigin, AUTO_SAVES_KEPT,
 };
 pub use timeline::{EventKind, EventRecord};

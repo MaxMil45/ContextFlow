@@ -22,6 +22,7 @@ import type { DiffStatus } from "../bindings/DiffStatus";
 import type { FileResult } from "../bindings/FileResult";
 import type { ImportedWorkspace } from "../bindings/ImportedWorkspace";
 import type { PlanItem } from "../bindings/PlanItem";
+import type { PruneItem } from "../bindings/PruneItem";
 import type { RetentionResult } from "../bindings/RetentionResult";
 import type { RunningApp } from "../bindings/RunningApp";
 import type { Settings } from "../bindings/Settings";
@@ -147,7 +148,8 @@ export const api = {
   removeWorkspaceEnvVar: (workspace: string, name: string) =>
     call<EnvEntryDto[]>("remove_workspace_env_var", { workspace, name }),
   /** Park the workspace you're in, to come back to with Resume. */
-  parkCurrent: (note?: string) => call<string>("park_current", { note: note?.trim() || null }),
+  parkCurrent: (note?: string, expected?: string) =>
+    call<string>("park_current", { note: note?.trim() || null, expected: expected ?? null }),
   /** The workspace to come back to (taken off the stack); `null` when nothing is parked. */
   takeResume: () => call<ParkedWorkspace | null>("take_resume"),
   listParked: () => call<ParkedWorkspace[]>("list_parked"),
@@ -207,11 +209,25 @@ export const api = {
     call<CleanupPlan>("preview_cleanup", { workspace, phase: "entering", switching: true, version }),
 
   /** Closes the programs now (the UI confirms first). */
-  runCleanupNow: (workspace: string, phase: CleanupPhase) =>
-    call<CleanupReport>("run_cleanup_now", { workspace, phase }),
+  /** With `expected` (the rules shown), refuses if the saved rules differ; with
+   * `only` (the programs the confirmation listed), closes no others. */
+  runCleanupNow: (workspace: string, phase: CleanupPhase, expected?: CleanupTarget[], only?: string[]) =>
+    call<CleanupReport>("run_cleanup_now", {
+      workspace,
+      phase,
+      expected: expected ?? null,
+      only: only ?? null,
+    }),
 
-  /** Leave the active workspace, running its "when leaving" cleanup. */
-  leaveWorkspace: (note?: string) => call<LeaveReport>("leave_workspace", { note: note?.trim() || null }),
+  /** Leave the active workspace, running its "when leaving" cleanup. With
+   * `expected`, refuses if the active workspace is no longer that one; with
+   * `confirmed` (what the dialog listed), closes only those programs, that way. */
+  leaveWorkspace: (note?: string, expected?: string, confirmed?: CleanupTarget[]) =>
+    call<LeaveReport>("leave_workspace", {
+      note: note?.trim() || null,
+      expected: expected ?? null,
+      confirmed: confirmed ?? null,
+    }),
 
   // --- capture review and compare
   discoverCapture: (workspace: string) => call<CaptureDiscovery>("discover_capture", { workspace }),
@@ -243,7 +259,8 @@ export const api = {
   /** Write a plain-text report for a bug report; `null` = cancelled. */
   saveDiagnostics: () => call<FileResult | null>("save_diagnostics"),
   previewRetention: () => call<RetentionResult>("preview_retention"),
-  applyRetention: () => call<RetentionResult>("apply_retention"),
+  /** Deletes only the snapshots in `reviewed` (the preview shown) that the rules still select. */
+  applyRetention: (reviewed: PruneItem[]) => call<RetentionResult>("apply_retention", { reviewed }),
   refreshTrayMenu: () => call<void>("refresh_tray_menu"),
 
   /** A quick capture (the shortcut, or the tray's Capture now) saved a snapshot of this workspace. */

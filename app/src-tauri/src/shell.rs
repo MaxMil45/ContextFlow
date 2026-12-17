@@ -6,8 +6,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_notification::NotificationExt as _;
 
-use cf_storage::Database;
-
 use crate::dto::{RestoreReport, RestoreStatus};
 use crate::state::AppState;
 
@@ -23,7 +21,7 @@ struct TrayData {
 }
 
 fn load_tray_data(db_path: &std::path::Path) -> TrayData {
-    let Ok(db) = Database::open(db_path) else {
+    let Ok(db) = crate::state::open_db(db_path) else {
         return TrayData {
             recent: Vec::new(),
             parked_name: None,
@@ -114,40 +112,46 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 "open" => crate::show_main_window(app),
                 "quick_capture" => crate::hotkey::quick_capture(app.clone()),
                 "capture" => {
-                    // The workspace you're in (else the one used last), worked out here
-                    // because the window may still be loading.
-                    let state = app.state::<AppState>();
-                    let target = cf_storage::Database::open(&state.paths.db)
-                        .ok()
-                        .and_then(|db| crate::hotkey::target_workspace(&db).ok());
-                    match target {
-                        Some(ctx) => crate::ui::send(
-                            app,
-                            crate::ui::UiAction {
-                                kind: "capture".into(),
-                                workspace_id: ctx.id.to_string(),
-                                report: None,
-                            },
-                        ),
-                        None => crate::show_main_window(app),
-                    }
+                    // Resolve the target workspace off the tray UI thread so
+                    // SQLite busy_timeout can never stall menu handling.
+                    let app = app.clone();
+                    let db_path = app.state::<AppState>().paths.db.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let target = crate::state::open_db(&db_path)
+                            .ok()
+                            .and_then(|db| crate::hotkey::target_workspace(&db).ok());
+                        match target {
+                            Some(ctx) => crate::ui::send(
+                                &app,
+                                crate::ui::UiAction {
+                                    kind: crate::ui::UiActionKind::Capture,
+                                    workspace_id: ctx.id.to_string(),
+                                    report: None,
+                                },
+                            ),
+                            None => crate::show_main_window(&app),
+                        }
+                    });
                 }
                 "resume" => {
-                    let state = app.state::<AppState>();
-                    let next = Database::open(&state.paths.db)
-                        .ok()
-                        .and_then(|db| cf_app::park::next_resume(&db).ok().flatten());
-                    if let Some(ctx) = next {
-                        crate::ui::send(
-                            app,
-                            crate::ui::UiAction {
-                                kind: "restore".into(),
-                                workspace_id: ctx.id.to_string(),
-                                report: None,
-                            },
-                        );
-                    }
-                    refresh_tray(app);
+                    let app = app.clone();
+                    let db_path = app.state::<AppState>().paths.db.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let next = crate::state::open_db(&db_path)
+                            .ok()
+                            .and_then(|db| cf_app::park::next_resume(&db).ok().flatten());
+                        if let Some(ctx) = next {
+                            crate::ui::send(
+                                &app,
+                                crate::ui::UiAction {
+                                    kind: crate::ui::UiActionKind::Restore,
+                                    workspace_id: ctx.id.to_string(),
+                                    report: None,
+                                },
+                            );
+                        }
+                        refresh_tray(&app);
+                    });
                 }
                 "quit" => {
                     // A clean end: no "pick up where you left off" next time.
@@ -159,7 +163,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                         crate::ui::send(
                             app,
                             crate::ui::UiAction {
-                                kind: "restore".into(),
+                                kind: crate::ui::UiActionKind::Restore,
                                 workspace_id: workspace_id.to_string(),
                                 report: None,
                             },

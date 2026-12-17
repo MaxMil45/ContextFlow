@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Result};
 use chrono::Utc;
 
-use cf_cli::maintenance;
-use cf_cli::session::Paths;
+use cf_app::maintenance;
+use cf_app::session::Paths;
 use cf_config::Config;
 use cf_core::Context;
 use cf_storage::Database;

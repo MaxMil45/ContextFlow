@@ -234,6 +234,12 @@ pub fn running_pids() -> std::io::Result<std::collections::HashSet<u32>> {
     Ok(snapshot()?.into_iter().map(|e| e.pid).collect())
 }
 
+/// The executable file names of every running process, from a single ToolHelp
+/// snapshot without calling `OpenProcess` on any process.
+pub fn running_process_names() -> std::io::Result<Vec<String>> {
+    Ok(snapshot()?.into_iter().map(|e| e.name).collect())
+}
+
 /// The session this program runs in; only processes in it are ever touched.
 pub fn current_session() -> Option<u32> {
     let mut session = 0u32;
@@ -253,7 +259,7 @@ unsafe extern "system" fn post_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // A Store app (Calculator, Photos) draws inside a frame window that belongs
     // to ApplicationFrameHost, so its own process has no such window: the frame
     // hosting its content is the one to close.
-    if (owner_pid == req.pid || hosts_content_of(hwnd, req.pid))
+    if window_is_of(owner_pid, req.pid, || hosts_content_of(hwnd, req.pid))
         && IsWindowVisible(hwnd) != 0
         && GetWindow(hwnd, GW_OWNER).is_null()
         && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0
@@ -261,6 +267,13 @@ unsafe extern "system" fn post_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
         req.sent += 1;
     }
     1
+}
+
+/// Whether a window belongs to process `pid`: its own process owns it, or (a
+/// Store app) it is the frame ApplicationFrameHost draws around that process's
+/// content. `hosts_content` is only asked when the owner is another process.
+fn window_is_of(owner_pid: u32, pid: u32, hosts_content: impl FnOnce() -> bool) -> bool {
+    owner_pid == pid || hosts_content()
 }
 
 /// The class of the frame window ApplicationFrameHost draws around a Store app.
@@ -322,7 +335,11 @@ unsafe extern "system" fn look_for_prompt(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let search = &mut *(lparam as *mut PromptSearch);
     let mut owner_pid = 0u32;
     GetWindowThreadProcessId(hwnd, &mut owner_pid);
-    if owner_pid != search.pid || IsWindowVisible(hwnd) == 0 {
+    // Like `post_close`: a Store app's window is a frame owned by another
+    // process, and a "Save changes?" question in it counts just the same.
+    if !window_is_of(owner_pid, search.pid, || hosts_content_of(hwnd, search.pid))
+        || IsWindowVisible(hwnd) == 0
+    {
         return 1;
     }
     // A window with a visible popup of its own has a dialog open on it.
@@ -489,4 +506,21 @@ pub fn terminate_process_checked(pid: u32, expected_started_at: u64) -> std::io:
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod window_ownership_tests {
+    use super::window_is_of;
+
+    #[test]
+    fn a_window_of_the_process_counts_without_asking_the_frame_host() {
+        assert!(window_is_of(7, 7, || panic!("not needed")));
+    }
+
+    #[test]
+    fn a_store_app_frame_counts_for_the_process_it_shows() {
+        // Owned by ApplicationFrameHost, but showing this process's content.
+        assert!(window_is_of(99, 7, || true));
+        assert!(!window_is_of(99, 7, || false));
+    }
 }

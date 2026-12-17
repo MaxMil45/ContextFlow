@@ -305,3 +305,12 @@ pub struct LeaveReport {
     /// Its stop commands that ran.
     pub commands: Vec<super::CommandRun>,
 }
+
+impl From<CleanupTarget> for cf_core::CleanupTarget {
+    fn from(t: CleanupTarget) -> Self {
+        Self {
+            process: t.process,
+            mode: t.mode.into(),
+        }
+    }
+}

@@ -15,12 +15,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_save_mode.sql"),
     include_str!("../migrations/0009_timeline_and_commands.sql"),
     include_str!("../migrations/0010_workspace_env.sql"),
+    #[cfg(windows)]
+    "-- 0011: protect workspace environments with Windows DPAPI in this transaction",
 ];
 
-pub fn run(conn: &mut Connection) -> Result<()> {
+pub fn run(conn: &mut Connection, initial: i64) -> Result<()> {
     let supported = MIGRATIONS.len() as i64;
     // Fast read-only check when the schema is already current.
-    let initial: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if initial < 0 {
         return Err(StorageError::Integrity(format!(
             "negative database schema version: {initial}"
@@ -55,6 +56,10 @@ pub fn run(conn: &mut Connection) -> Result<()> {
         let target = index as i64 + 1;
         tracing::info!(target, "applying database migration");
         tx.execute_batch(sql)?;
+        #[cfg(windows)]
+        if target == 11 {
+            crate::secrets::migrate(&tx)?;
+        }
         tx.pragma_update(None, "user_version", target)?;
     }
     tx.commit()?;

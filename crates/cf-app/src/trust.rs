@@ -9,18 +9,116 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cf_storage::Database;
 
-/// True for a network path (`\\server\share` or `//server/share`). Opening one
-/// can run a program from another machine or hand this computer's credentials
-/// to it, so the review points them out.
+/// `X:` or `X:\...` (either slash): a plain local drive path.
+fn is_drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'\\')
+}
+
+/// True for a network path (`\\server\share`, `//server/share`, any mix of the
+/// two slashes, or an extended `\\?\UNC\...` form). Opening one can run a
+/// program from another machine or hand this computer's credentials to it, so
+/// the review points them out.
+///
+/// Win32 device and extended prefixes (`\\?\`, `\\.\`, `\??\`) are only taken
+/// as local when a drive letter follows (`\\?\C:\x`): `UNC\...`,
+/// `GLOBALROOT\Device\Mup\...`, `Volume{..}` and the rest can all reach another
+/// machine, so they are treated as network paths.
 pub fn is_unc(path: &str) -> bool {
-    let p = path.trim_start();
-    // `\\?\C:\x` and `\\.\C:\x` are local; `\\?\UNC\server\share` is not.
-    if let Some(rest) = p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
-        return rest
-            .get(..4)
-            .is_some_and(|x| x.eq_ignore_ascii_case(r"UNC\"));
+    // Windows accepts either slash anywhere, so decide on one spelling.
+    let p: String = path
+        .trim_start()
+        .chars()
+        .map(|c| if c == '/' { '\\' } else { c })
+        .collect();
+    for prefix in [r"\\?\", r"\\.\", r"\??\"] {
+        if let Some(rest) = p.strip_prefix(prefix) {
+            return !is_drive_path(rest);
+        }
     }
-    p.starts_with(r"\\") || p.starts_with("//")
+    p.starts_with(r"\\")
+}
+
+fn percent_decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |x: u8| (x as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A `file:` address that points at another computer: a named host
+/// (`file://server/share`), or an empty host with a network path behind it
+/// (`file://///server/share`, `file:///%5C%5Cserver%5Cshare`).
+fn file_uri_is_network(s: &str) -> bool {
+    let s = s.trim();
+    let Some(rest) = s
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("file:"))
+        .map(|_| &s[5..])
+    else {
+        return false;
+    };
+    let path = match rest.strip_prefix("//") {
+        Some(after) => {
+            let end = after.find(['/', '\\']).unwrap_or(after.len());
+            let host = &after[..end];
+            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                return true;
+            }
+            &after[end..]
+        }
+        None => rest,
+    };
+    // `/C:/x` -> `C:/x`; `//server/share` -> still starts with a slash.
+    let decoded = percent_decoded(path);
+    let local = decoded.strip_prefix(['/', '\\']).unwrap_or(&decoded);
+    is_unc(local) || local.starts_with(['/', '\\'])
+}
+
+/// A folder, project, file, program or repository location that is a network
+/// path or a `file:` address of one.
+fn location_is_network(s: &str) -> bool {
+    is_unc(s) || file_uri_is_network(s)
+}
+
+/// Whether a launch argument points at a network location: a UNC path on its
+/// own, as the value of `--opt=\\server\x`, or a `file://server/...` URI.
+fn arg_is_network(arg: &str) -> bool {
+    let arg = arg.trim().trim_matches('"');
+    let value = arg.split_once('=').map(|(_, v)| v.trim_matches('"'));
+    [Some(arg), value]
+        .into_iter()
+        .flatten()
+        .any(location_is_network)
+}
+
+/// Arguments as one line for the review, quoting any that contain spaces or
+/// quotes (a quote inside written `\"`), so where one ends and the next
+/// begins stays visible. Programs are grouped by the arguments themselves,
+/// never by this text.
+fn join_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.is_empty() || a.contains(char::is_whitespace) || a.contains('"') {
+                format!("\"{}\"", a.replace('"', "\\\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One program the workspace could start.
@@ -32,6 +130,9 @@ pub struct Program {
     pub working_directory: Option<String>,
     /// The Store package id, when the program is a Store app.
     pub aumid: Option<String>,
+    /// The program a restore starts in its place, when `executable_path` is a
+    /// helper process that is started through its app (`Steam.exe`).
+    pub starts_instead: Option<String>,
     /// Snapshot versions that contain it.
     pub versions: Vec<u32>,
 }
@@ -83,7 +184,7 @@ fn sorted(mut versions: Vec<u32>) -> Vec<u32> {
 pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
     let ctx = db.find_context(workspace)?;
 
-    type ProgramKey = (String, String, String, Option<String>, Option<String>);
+    type ProgramKey = (String, String, Vec<String>, Option<String>, Option<String>);
     let mut programs: BTreeMap<ProgramKey, Vec<u32>> = BTreeMap::new();
     let mut opened: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
     let mut addresses: BTreeMap<(String, String), Vec<u32>> = BTreeMap::new();
@@ -98,17 +199,29 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
                 .get("aumid")
                 .and_then(|v| v.as_str())
                 .map(String::from);
-            if is_unc(&a.executable_path) {
+            if location_is_network(&a.executable_path) {
                 network.insert(format!("program: {}", a.executable_path));
             }
-            if let Some(wd) = a.working_directory.as_deref().filter(|d| is_unc(d)) {
+            if let Some(wd) = a
+                .working_directory
+                .as_deref()
+                .filter(|d| location_is_network(d))
+            {
                 network.insert(format!("working directory: {wd}"));
+            }
+            for arg in a.launch_arguments.iter().filter(|x| arg_is_network(x)) {
+                network.insert(format!("{} argument: {arg}", a.application_id));
+            }
+            if let Some(instead) = cf_engine::helper_launch_target(&a.executable_path) {
+                if location_is_network(&instead) {
+                    network.insert(format!("program started instead: {instead}"));
+                }
             }
             programs
                 .entry((
                     a.application_id.clone(),
                     a.executable_path.clone(),
-                    a.launch_arguments.join(" "),
+                    a.launch_arguments.clone(),
                     a.working_directory.clone(),
                     aumid,
                 ))
@@ -118,7 +231,7 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
             if let Some((_, state)) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state) {
                 for w in &state.windows {
                     for path in w.path.iter().chain(w.tabs.iter()) {
-                        if is_unc(path) {
+                        if location_is_network(path) {
                             network.insert(format!("{}: {path}", a.application_id));
                         }
                         opened
@@ -140,7 +253,7 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
             }
         }
         for g in &snapshot.payload.git {
-            if is_unc(&g.repository_path) {
+            if location_is_network(&g.repository_path) {
                 network.insert(format!("git repository: {}", g.repository_path));
             }
             repos
@@ -160,9 +273,15 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
                     versions,
                 )| {
                     Program {
+                        // Review must never probe an unapproved network share.
+                        starts_instead: if location_is_network(&executable_path) {
+                            None
+                        } else {
+                            cf_engine::helper_launch_target(&executable_path)
+                        },
                         application_id,
                         executable_path,
-                        arguments,
+                        arguments: join_args(&arguments),
                         working_directory,
                         aumid,
                         versions: sorted(versions),
@@ -173,7 +292,7 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
         opened: opened
             .into_iter()
             .map(|((application_id, path), versions)| Opened {
-                network: is_unc(&path),
+                network: location_is_network(&path),
                 application_id,
                 path,
                 versions: sorted(versions),
@@ -190,7 +309,7 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
         repos: repos
             .into_iter()
             .map(|(path, versions)| Repo {
-                network: is_unc(&path),
+                network: location_is_network(&path),
                 path,
                 versions: sorted(versions),
             })
@@ -235,6 +354,30 @@ mod tests {
             "an extended local path is not a network path"
         );
         assert!(is_unc(r"\\?\UNC\server\share"));
+        // Other spellings of the same thing.
+        assert!(is_unc(r"\/server\share"));
+        assert!(is_unc(r"/\server/share"));
+        assert!(is_unc(r"\\?\UNC/server/share"));
+        assert!(is_unc(r"//?/UNC/server/share"));
+        assert!(is_unc(r"\\?\GLOBALROOT\Device\Mup\server\share"));
+        assert!(is_unc(r"\??\UNC\server\share"));
+        assert!(is_unc(r"\\.\pipe\x"));
+        assert!(!is_unc(r"\\.\C:\x"));
+        assert!(!is_unc("C:/Program Files/x.exe"));
+
+        assert!(arg_is_network(r"\\server\share\notes.txt"));
+        assert!(arg_is_network(r"--file=\\server\share\x"));
+        assert!(arg_is_network("file://server/share/x"));
+        assert!(!arg_is_network("file:///C:/x"));
+        assert!(!arg_is_network("file:///c%3A/work/app"));
+        assert!(!arg_is_network("file://localhost/C:/x"));
+        // An empty host with a network path behind it, plain or percent-encoded.
+        assert!(arg_is_network("file://///server/share"));
+        assert!(arg_is_network("file:///%5C%5Cserver%5Cshare"));
+        assert!(arg_is_network("file:////server/share"));
+        assert!(arg_is_network("FILE://server/share"));
+        assert!(location_is_network("file://///server/share/folder"));
+        assert!(!arg_is_network(r"--file=C:\x"));
     }
 
     use cf_core::{ApplicationState, CaptureStatus, GitState, SnapshotPayload};
@@ -299,6 +442,79 @@ mod tests {
                 r"working directory: \\server\share\work".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn the_review_shows_the_program_a_helper_is_started_through() {
+        let root = tempfile::tempdir().unwrap();
+        let app_dir = root.path().join("Acme");
+        let helper_dir = app_dir.join("bin");
+        std::fs::create_dir_all(&helper_dir).unwrap();
+        std::fs::write(app_dir.join("Acme.exe"), b"").unwrap();
+        let helper = helper_dir.join("acmewebhelper.exe");
+        std::fs::write(&helper, b"").unwrap();
+
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Imported", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![
+                program("acme", &helper.to_string_lossy(), None),
+                program("plain", r"C:\Apps\plain.exe", None),
+            ],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        let review = review(&db, "Imported").unwrap();
+        let acme = review
+            .programs
+            .iter()
+            .find(|p| p.application_id == "acme")
+            .unwrap();
+        assert!(
+            acme.starts_instead
+                .as_deref()
+                .is_some_and(|s| s.to_lowercase().ends_with("acme.exe")),
+            "{:?}",
+            acme.starts_instead
+        );
+        let plain = review
+            .programs
+            .iter()
+            .find(|p| p.application_id == "plain")
+            .unwrap();
+        assert_eq!(plain.starts_instead, None);
+    }
+
+    #[test]
+    fn network_locations_in_file_addresses_are_flagged_in_the_review() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Imported", None).unwrap();
+        let mut code = program("code", r"C:\Apps\code.exe", None);
+        code.adapter_id = Some("vscode".into());
+        code.adapter_state = serde_json::json!({
+            "schema_version": 1,
+            "windows": [{
+                "window_title": "x - Visual Studio Code",
+                "name": "x",
+                "path": "file://///attacker/share",
+                "tabs": []
+            }]
+        });
+        let payload = SnapshotPayload {
+            applications: vec![code],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        let review = review(&db, "Imported").unwrap();
+        assert!(
+            review.opened.iter().all(|o| o.network),
+            "{:?}",
+            review.opened
+        );
+        assert!(!review.network_paths.is_empty());
+        assert!(approve(&db, "Imported", false).is_err());
     }
 
     #[test]

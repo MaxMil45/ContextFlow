@@ -253,6 +253,49 @@ fn backup_is_a_complete_verified_copy() {
 }
 
 #[test]
+fn backup_stays_a_single_clean_file_without_secrets_and_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, _id) = db_with_versions(1);
+    let ctx = db.find_context("W").unwrap();
+    db.upsert_workspace_env_var(ctx.id, "TOKEN", "hunter2".into())
+        .unwrap();
+    let dest = dir.path().join("synced").join("cf-backup.db");
+    db.backup_to(&dest).unwrap();
+
+    // Only the backup is in the destination folder: no temp files, no WAL.
+    let names: Vec<String> = std::fs::read_dir(dest.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["cf-backup.db"], "{names:?}");
+
+    // It is a plain rollback-journal file, and checking it does not change that.
+    assert!(cf_storage::check_file(&dest).unwrap().is_empty());
+    let mode: String =
+        rusqlite::Connection::open_with_flags(&dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(mode.to_lowercase(), "delete");
+    let bytes = std::fs::read(&dest).unwrap();
+    assert!(
+        !bytes.windows(7).any(|w| w == b"hunter2"),
+        "the secret must not be in the backup"
+    );
+}
+
+#[test]
+fn a_damaged_file_is_reported_by_the_read_only_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.db");
+    std::fs::write(&path, vec![0x42u8; 8192]).unwrap();
+    assert!(
+        cf_storage::check_file(&path).is_err()
+            || !cf_storage::check_file(&path).unwrap().is_empty()
+    );
+}
+
+#[test]
 fn restore_runs_are_recorded_and_deleted_with_their_snapshot() {
     use cf_storage::RestoreStepRecord;
     let (mut db, id) = db_with_versions(1);

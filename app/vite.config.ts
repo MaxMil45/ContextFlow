@@ -24,7 +24,7 @@ export default defineConfig({
     target: "chrome120",
     minify: process.env.TAURI_ENV_DEBUG ? false : "esbuild",
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
-    // Two pages: the app, and the tiny framework-free quick-capture card.
+    // Three pages: the main app, the quick-capture toast card, and the workspace switcher.
     rollupOptions: {
       input: {
         main: resolve(__dirname, "index.html"),

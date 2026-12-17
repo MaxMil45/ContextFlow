@@ -4,7 +4,7 @@
 //! * each test gets its own temporary database and config (never the real ones);
 //! * `capture` always passes `--no-windows`, so nothing reads the real desktop
 //!   and results are deterministic;
-//! * `restore` is only ever run with `--dry-run`;
+//! * real restores only target the empty snapshot in the import trust test;
 //! * `shortcut` and `browser install` are never run.
 
 use std::path::Path;
@@ -19,6 +19,12 @@ fn cmd(dir: &Path) -> Command {
 }
 
 fn cf(dir: &Path, args: &[&str]) -> Output {
+    // The Windows desktop locks are shared even across separate test databases.
+    // Let captures contend normally, but keep real restores separate from them.
+    static DESKTOP: std::sync::RwLock<()> = std::sync::RwLock::new(());
+    let _restore = (args.first() == Some(&"restore") && !args.contains(&"--dry-run"))
+        .then(|| DESKTOP.write().unwrap());
+    let _capture = (args.first() == Some(&"capture")).then(|| DESKTOP.read().unwrap());
     cmd(dir).args(args).output().expect("run contextflow")
 }
 

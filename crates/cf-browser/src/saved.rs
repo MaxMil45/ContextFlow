@@ -50,7 +50,9 @@ impl BrowserAppState {
     }
 
     pub fn to_value(&self) -> serde_json::Value {
-        serde_json::to_value(self).expect("browser state always serialises")
+        // Plain data, so this cannot fail; an empty value (read back as "no
+        // tabs") is better than a panic in the app if it ever did.
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
     }
 
     /// Parse from `ApplicationState::adapter_state`; `None` if absent or from a
@@ -86,6 +88,19 @@ pub fn normalize_url(url: &str) -> String {
         host.to_ascii_lowercase(),
         path
     )
+}
+
+/// Which page an address is: the normalised address plus its fragment, when it
+/// has one (`#/inbox` and `#/settings` of one web app are different pages). An
+/// empty fragment (`/` and `/#`) counts as none.
+pub fn page_key(url: &str) -> String {
+    let fragment = url.trim().split_once('#').map_or("", |(_, f)| f.trim());
+    let base = normalize_url(url);
+    if fragment.is_empty() {
+        base
+    } else {
+        format!("{base}#{fragment}")
+    }
 }
 
 pub struct MatchResult {

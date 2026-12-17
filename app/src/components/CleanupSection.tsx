@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { formatBytes, formatCpu, friendlyAppName } from "../format";
-import { useCommand } from "../hooks";
+import { useCommand, useQueuedSave } from "../hooks";
 import {
   api,
   toCommandError,
@@ -115,18 +115,18 @@ export function CleanupSection({ workspace, onActivity }: { workspace: string; o
   const config = useCommand(() => api.getCleanupConfig(workspace), [workspace]);
   const [error, setError] = useState<CommandError>();
   const [report, setReport] = useState<CleanupReport>();
+  const edit = useQueuedSave<CleanupConfig>(
+    config,
+    (next) => api.setCleanupConfig(workspace, next),
+    (e) => setError(toCommandError(e)),
+  );
 
-  async function save(next: CleanupConfig) {
+  function save(next: CleanupConfig) {
     setError(undefined);
-    try {
-      await api.setCleanupConfig(workspace, next);
-      config.reload();
-    } catch (e) {
-      setError(toCommandError(e));
-    }
+    return edit.save(next);
   }
 
-  const data = config.data;
+  const data = edit.data;
   return (
     <section className="card cleanup">
       <header className="card-header">
@@ -149,6 +149,8 @@ export function CleanupSection({ workspace, onActivity }: { workspace: string; o
               workspace={workspace}
               phase={phase}
               targets={phase === "entering" ? data.onEnter : data.onExit}
+              saving={edit.saving}
+              revision={edit.revision}
               onChange={(targets) =>
                 save(phase === "entering" ? { ...data, onEnter: targets } : { ...data, onExit: targets })
               }
@@ -176,12 +178,16 @@ function CleanupSide({
   workspace,
   phase,
   targets,
+  saving,
+  revision,
   onChange,
   onRan,
 }: {
   workspace: string;
   phase: CleanupPhase;
   targets: CleanupTarget[];
+  saving: boolean;
+  revision: number;
   onChange: (targets: CleanupTarget[]) => void;
   onRan: (report: CleanupReport) => void;
 }) {
@@ -189,11 +195,12 @@ function CleanupSide({
   const lastRefresh = useRef(0);
   const key = JSON.stringify(targets);
   // Refresh measures again; other reloads may reuse the last few seconds' sample.
+  // The preview reads the saved rules, so it is taken again once edits are saved.
   const plan = useCommand(() => {
     const fresh = refresh !== lastRefresh.current;
     lastRefresh.current = refresh;
     return targets.length ? api.previewCleanup(workspace, phase, fresh) : Promise.resolve(undefined);
-  }, [workspace, phase, key, refresh]);
+  }, [workspace, phase, key, refresh, revision]);
   const [picking, setPicking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const items = useMemo(() => new Map(plan.data?.items.map((i) => [i.process, i])), [plan.data]);
@@ -259,7 +266,7 @@ function CleanupSide({
         {targets.length > 0 && <button onClick={() => setRefresh((n) => n + 1)}>Refresh</button>}
         <button
           className={anyForce ? "danger" : undefined}
-          disabled={closing.length === 0}
+          disabled={closing.length === 0 || saving || plan.loading}
           onClick={() => setConfirming(true)}
           title="Close these programs now, without restoring anything"
         >
@@ -288,7 +295,17 @@ function CleanupSide({
           title="Close these programs now?"
           confirmLabel={anyForce ? "Close (some by force)" : "Close"}
           danger={anyForce}
-          action={async () => onRan(await api.runCleanupNow(workspace, phase))}
+          action={async () =>
+            onRan(
+              await api.runCleanupNow(
+                workspace,
+                phase,
+                // The rules as the preview shown here read them (one item per rule).
+                plan.data!.items.map((i) => ({ process: i.process, mode: i.mode })),
+                closing.map((i) => i.process),
+              ),
+            )
+          }
           onClose={() => {
             setConfirming(false);
             setRefresh((n) => n + 1);

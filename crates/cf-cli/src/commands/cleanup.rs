@@ -2,8 +2,8 @@
 
 use anyhow::{bail, Result};
 
+use cf_app::session::{self, CleanupPhase};
 use cf_cleanup::{PlannedAction, WindowsProcesses};
-use cf_cli::session::{self, CleanupPhase};
 use cf_core::{cleanup::normalize_process_name, CleanupTarget, CloseMode, Context};
 use cf_storage::Database;
 
@@ -166,9 +166,6 @@ pub(crate) fn cleanup_cmd(db: &Database, cmd: CleanupCmd, always_on: &[String]) 
         } => {
             let ctx = db.find_context(&workspace)?;
             let process = normalize_process_name(&process)?;
-            if let Some(reason) = cf_cleanup::protected_reason(&format!("{process}.exe"), None) {
-                bail!("'{process}' can't be closed by a workspace: {reason}");
-            }
             let mut config = db.cleanup_config(ctx.id)?;
             let list = if on_exit {
                 &mut config.on_exit
@@ -184,7 +181,7 @@ pub(crate) fn cleanup_cmd(db: &Database, cmd: CleanupCmd, always_on: &[String]) 
                     CloseMode::Graceful
                 },
             });
-            db.set_cleanup_config(ctx.id, config)?;
+            cf_app::workspace::save_cleanup_config(db, &ctx.id.to_string(), config)?;
             println!(
                 "'{}' will {} {process} when {}.",
                 ctx.name,
@@ -210,7 +207,7 @@ pub(crate) fn cleanup_cmd(db: &Database, cmd: CleanupCmd, always_on: &[String]) 
             if list.len() == before {
                 bail!("{process} isn't in that list");
             }
-            db.set_cleanup_config(ctx.id, config)?;
+            cf_app::workspace::save_cleanup_config(db, &ctx.id.to_string(), config)?;
             println!("Removed {process}.");
         }
         CleanupCmd::Apps => {

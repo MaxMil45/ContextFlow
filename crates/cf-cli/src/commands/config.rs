@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 
-use cf_cli::capture;
+use cf_app::capture;
 use cf_config::Config;
 
 use crate::ConfigCmd;

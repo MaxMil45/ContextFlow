@@ -226,9 +226,13 @@ fn read_workspace_env(conn: &rusqlite::Connection, id: ContextId) -> Result<Work
         None => Err(StorageError::NotFound(format!("no workspace with id {id}"))),
         Some(None) => Ok(WorkspaceEnv::default()),
         // Never echo serde error messages here: they can quote secret values.
-        Some(Some(json)) => serde_json::from_str(&json).map_err(|_| {
-            StorageError::Integrity(format!("stored environment of {id} could not be read"))
-        }),
+        Some(Some(json)) => {
+            #[cfg(windows)]
+            let json = crate::secrets::unprotect(&json)?;
+            serde_json::from_str(&json).map_err(|_| {
+                StorageError::Integrity(format!("stored environment of {id} could not be read"))
+            })
+        }
     }
 }
 
@@ -240,7 +244,10 @@ fn write_workspace_env(
     let json = if env.is_empty() {
         None
     } else {
-        Some(serde_json::to_string(env).map_err(CoreError::from)?)
+        let json = serde_json::to_string(env).map_err(CoreError::from)?;
+        #[cfg(windows)]
+        let json = crate::secrets::protect(&json)?;
+        Some(json)
     };
     let n = conn.execute(
         "UPDATE contexts SET env_json = ?1 WHERE id = ?2",
@@ -256,6 +263,38 @@ fn write_workspace_env(
 mod tests {
     use super::*;
     use cf_core::CommandSpec;
+
+    #[cfg(windows)]
+    #[test]
+    fn old_environments_are_protected_on_upgrade_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upgrade.db");
+        let db = Database::open(&path).unwrap();
+        let ctx = db.create_context("Upgrade", None).unwrap();
+        let env = db
+            .upsert_workspace_env_var(ctx.id, "TOKEN", "test-only-value".into())
+            .unwrap();
+        db.raw_connection()
+            .execute(
+                "UPDATE contexts SET env_json=?1",
+                [serde_json::to_string(&env).unwrap()],
+            )
+            .unwrap();
+        db.raw_connection()
+            .pragma_update(None, "user_version", 10)
+            .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let db = Database::open(&path).unwrap();
+            let stored: String = db
+                .raw_connection()
+                .query_row("SELECT env_json FROM contexts", [], |r| r.get(0))
+                .unwrap();
+            assert!(stored.starts_with("dpapi:v1:"));
+            assert!(!stored.contains("test-only-value"));
+            assert_eq!(db.workspace_env(ctx.id).unwrap(), env);
+        }
+    }
 
     #[test]
     fn timeline_records_and_lists_events_newest_first() {

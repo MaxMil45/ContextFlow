@@ -48,12 +48,24 @@ pub(crate) fn open_args(uri: &str, _more: &[String]) -> Vec<String> {
     vec!["--new-window".into(), "--folder-uri".into(), uri.into()]
 }
 
-/// Only plain `file:///` folder addresses are ever stored or reopened.
+/// Only plain `file:///` folder addresses on a local drive are ever stored or
+/// reopened. What follows `file:///` is percent-decoded first and must start
+/// with a drive letter, so `file://///server/share` and
+/// `file:///%5C%5Cserver%5Cshare` (both network paths) are refused.
 pub fn is_safe_folder_uri(uri: &str) -> bool {
-    uri.starts_with("file:///")
-        && uri.len() <= MAX_URI_LEN
+    let Some(rest) = uri.strip_prefix("file:///") else {
+        return false;
+    };
+    uri.len() <= MAX_URI_LEN
         && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
         && !uri.to_ascii_lowercase().contains("%00")
+        && percent_decode(rest).is_some_and(|p| {
+            let b = p.as_bytes();
+            b.len() >= 3
+                && b[0].is_ascii_alphabetic()
+                && b[1] == b':'
+                && matches!(b[2], b'/' | b'\\')
+        })
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -305,6 +317,12 @@ mod tests {
             "file:///c:/a b",
             "file:///c:/a\nb",
             "file:///c:/a%00b",
+            // Network paths in `file:` clothing.
+            "file://///attacker/share",
+            "file:///%5C%5Cattacker%5Cshare",
+            "file:////attacker/share",
+            "file:///%2F%2Fattacker/share",
+            "file:///home/me/app",
             &format!("file:///{}", "x".repeat(MAX_URI_LEN)),
         ] {
             assert!(!is_safe_folder_uri(bad), "{bad}");

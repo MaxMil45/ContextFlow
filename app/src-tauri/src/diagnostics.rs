@@ -11,13 +11,47 @@ use crate::dto::FileResult;
 use crate::error::{CmdResult, CommandError, ErrorCode};
 use crate::state::AppState;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum HealthStatus {
+    Ok,
+    Warn,
+    Bad,
+}
+
+impl HealthStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Bad => "bad",
+        }
+    }
+}
+
+impl std::fmt::Display for HealthStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<cf_app::health::Status> for HealthStatus {
+    fn from(s: cf_app::health::Status) -> Self {
+        match s {
+            cf_app::health::Status::Ok => Self::Ok,
+            cf_app::health::Status::Warn => Self::Warn,
+            cf_app::health::Status::Bad => Self::Bad,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct HealthCheck {
     pub name: String,
-    /// `ok`, `warn` or `bad`.
-    pub status: String,
+    pub status: HealthStatus,
     pub message: String,
 }
 
@@ -29,7 +63,7 @@ fn checks(app: &AppHandle) -> Vec<HealthCheck> {
             .into_iter()
             .map(|c| HealthCheck {
                 name: c.name,
-                status: c.status.as_str().into(),
+                status: c.status.into(),
                 message: c.message,
             })
             .collect();
@@ -37,12 +71,12 @@ fn checks(app: &AppHandle) -> Vec<HealthCheck> {
     out.push(match keys.summary() {
         Some(problem) => HealthCheck {
             name: "Shortcuts".into(),
-            status: "warn".into(),
+            status: HealthStatus::Warn,
             message: problem,
         },
         None => HealthCheck {
             name: "Shortcuts".into(),
-            status: "ok".into(),
+            status: HealthStatus::Ok,
             message: format!(
                 "switcher {} · quick capture {}",
                 or_off(&cfg.app.switcher_hotkey),
@@ -53,7 +87,7 @@ fn checks(app: &AppHandle) -> Vec<HealthCheck> {
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     out.push(HealthCheck {
         name: "Start with Windows".into(),
-        status: "ok".into(),
+        status: HealthStatus::Ok,
         message: if autostart {
             "on: ContextFlow starts in the tray when you sign in".into()
         } else {
@@ -141,8 +175,8 @@ pub async fn save_diagnostics(
 }
 
 /// The settings with the user's private patterns (window titles and
-/// addresses they chose to hide or leave out) replaced by placeholders: the
-/// report shows how many there are, never what they are.
+/// addresses they chose to hide or leave out) and custom local paths replaced
+/// by placeholders: the report shows what is configured, never private details.
 fn redacted(mut cfg: cf_config::Config) -> cf_config::Config {
     for list in [
         &mut cfg.capture.excluded_title_patterns,
@@ -150,6 +184,12 @@ fn redacted(mut cfg: cf_config::Config) -> cf_config::Config {
         &mut cfg.browser.excluded_url_patterns,
     ] {
         list.iter_mut().for_each(|p| *p = "(redacted)".into());
+    }
+    if cfg.storage.database_path.is_some() {
+        cfg.storage.database_path = Some(std::path::PathBuf::from("(redacted)"));
+    }
+    if cfg.storage.backup_dir.is_some() {
+        cfg.storage.backup_dir = Some(std::path::PathBuf::from("(redacted)"));
     }
     cfg
 }
@@ -195,5 +235,18 @@ mod tests {
         let toml = super::redacted(cfg).to_toml().unwrap();
         assert!(!toml.contains("SENTINEL"), "{toml}");
         assert!(toml.contains("(redacted)"));
+    }
+
+    #[test]
+    fn the_report_redacts_custom_storage_paths() {
+        let mut cfg = cf_config::Config::default();
+        cfg.storage.database_path = Some(std::path::PathBuf::from(
+            r"C:\Users\alice\Private\contextflow.db",
+        ));
+        cfg.storage.backup_dir = Some(std::path::PathBuf::from(r"C:\Users\alice\Backups"));
+        let toml = super::redacted(cfg).to_toml().unwrap();
+        assert!(!toml.contains("alice"), "{toml}");
+        assert!(!toml.contains("Private"), "{toml}");
+        assert!(toml.contains("(redacted)"), "{toml}");
     }
 }

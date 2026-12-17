@@ -150,6 +150,7 @@ pub async fn park_current(
     app: AppHandle,
     state: State<'_, AppState>,
     note: Option<String>,
+    expected: Option<String>,
 ) -> CmdResult<String> {
     let path = state.paths.db.clone();
     let name = blocking(move || {
@@ -161,6 +162,14 @@ pub async fn park_current(
             )
         })?;
         let ctx = db.find_context(&active.to_string())?;
+        if let Some(w) = expected {
+            if crate::error::parse_workspace_id(&w)? != ctx.id {
+                return Err(CommandError::new(
+                    ErrorCode::Conflict,
+                    format!("you are now in “{}”, so nothing was parked", ctx.name),
+                ));
+            }
+        }
         cf_app::park::park(&db, ctx.id, note.as_deref()).map_err(CommandError::from)?;
         Ok(ctx.name)
     })
@@ -222,7 +231,7 @@ pub async fn list_timeline(
             .into_iter()
             .map(|e| TimelineEntry {
                 at: e.at.to_rfc3339(),
-                kind: e.kind.as_str().into(),
+                kind: e.kind.into(),
                 workspace_id: e.workspace_id.map(|i| i.to_string()),
                 workspace: e.workspace,
                 from_id: e.from_id.map(|i| i.to_string()),
@@ -251,7 +260,7 @@ pub async fn search_workspaces(
                 workspace_id: h.workspace_id,
                 workspace: h.workspace,
                 version: h.version,
-                kind: h.kind.into(),
+                kind: SearchHitKind::from_str_kind(h.kind),
                 text: h.text,
                 detail: h.detail,
             })

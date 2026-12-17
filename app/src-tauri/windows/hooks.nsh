@@ -18,7 +18,7 @@
   ; the PowerShell command, and require a trailing backslash so sibling folders
   ; like `ContextFlow2` never match.
   System::Call 'kernel32::SetEnvironmentVariableW(w "CF_INSTDIR", w "$INSTDIR") i .r0'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; $$find = { Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'contextflow-browser-host.exe' -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [System.StringComparison]::OrdinalIgnoreCase) } }; & $$find | Invoke-CimMethod -MethodName Terminate | Out-Null; for ($$i = 0; $$i -lt 20; $$i++) { if (-not (& $$find)) { break }; Start-Sleep -Milliseconds 150 }"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; $$find = { Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'contextflow-browser-host.exe' -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$dir, [System.StringComparison]::OrdinalIgnoreCase) } }; & $$find | Invoke-CimMethod -MethodName Terminate | Out-Null; for ($$i = 0; $$i -lt 20; $$i++) { if (-not (& $$find)) { break }; Start-Sleep -Milliseconds 150 }"`
   Pop $0
 !macroend
 
@@ -43,7 +43,7 @@
 !macro CF_USER_PATH MODE
   System::Call 'kernel32::SetEnvironmentVariableW(w "CF_INSTDIR", w "$INSTDIR") i .r0'
   System::Call 'kernel32::SetEnvironmentVariableW(w "CF_PATH_MODE", w "${MODE}") i .r0'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$top = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\'); $$d = $$top + '\bin'; $$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$old = [string]$$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); $$parts = @($$old -split ';' | Where-Object { $$_ -and $$_.TrimEnd('\') -ne $$d -and $$_.TrimEnd('\') -ne $$top }); if ($$env:CF_PATH_MODE -eq 'add') { $$parts += $$d }; $$new = $$parts -join ';'; if ($$new -ne $$old) { if ($$new) { $$k.SetValue('Path', $$new, 'ExpandString') } else { $$k.DeleteValue('Path', $$false) }; [Environment]::SetEnvironmentVariable('CF_PATH_REFRESH', '1', 'User'); [Environment]::SetEnvironmentVariable('CF_PATH_REFRESH', $$null, 'User') }; $$k.Close()"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$top = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\'); $$d = $$top + '\bin'; $$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $$old = [string]$$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); $$parts = @($$old -split ';' | Where-Object { $$_ -and $$_.TrimEnd('\') -ne $$d -and $$_.TrimEnd('\') -ne $$top }); if ($$env:CF_PATH_MODE -eq 'add') { $$parts += $$d }; $$new = $$parts -join ';'; if ($$new -ne $$old) { if ($$new) { $$k.SetValue('Path', $$new, 'ExpandString') } else { $$k.DeleteValue('Path', $$false) }; [Environment]::SetEnvironmentVariable('CF_PATH_REFRESH', '1', 'User'); [Environment]::SetEnvironmentVariable('CF_PATH_REFRESH', $$null, 'User') }; $$k.Close()"`
   Pop $0
 !macroend
 
@@ -57,7 +57,7 @@
 ; other folders are left alone.
 !macro CF_PUT_AWAY_SHORTCUTS
   System::Call 'kernel32::SetEnvironmentVariableW(w "CF_INSTDIR", w "$INSTDIR") i .r0'
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$top = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; $$keep = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ContextFlow\desktop-icons'; $$dir = [Environment]::GetFolderPath('Desktop'); if ($$dir -and (Test-Path -LiteralPath $$dir)) { $$sh = New-Object -ComObject WScript.Shell; Get-ChildItem -LiteralPath $$dir -Filter '*.lnk' -File | ForEach-Object { try { $$t = $$sh.CreateShortcut($$_.FullName).TargetPath; if ($$t -and (Split-Path -Leaf $$t) -ieq 'contextflow-launch.exe' -and $$t.StartsWith($$top, [System.StringComparison]::OrdinalIgnoreCase)) { New-Item -ItemType Directory -Force -Path $$keep | Out-Null; Move-Item -LiteralPath $$_.FullName -Destination (Join-Path $$keep $$_.Name) -Force } } catch { } } }"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$top = [System.IO.Path]::GetFullPath($$env:CF_INSTDIR).TrimEnd('\') + '\'; $$keep = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ContextFlow\desktop-icons'; $$dir = [Environment]::GetFolderPath('Desktop'); if ($$dir -and (Test-Path -LiteralPath $$dir)) { $$sh = New-Object -ComObject WScript.Shell; Get-ChildItem -LiteralPath $$dir -Filter '*.lnk' -File | ForEach-Object { try { $$t = $$sh.CreateShortcut($$_.FullName).TargetPath; if ($$t -and (Split-Path -Leaf $$t) -ieq 'contextflow-launch.exe' -and $$t.StartsWith($$top, [System.StringComparison]::OrdinalIgnoreCase)) { New-Item -ItemType Directory -Force -Path $$keep | Out-Null; Move-Item -LiteralPath $$_.FullName -Destination (Join-Path $$keep $$_.Name) -Force } } catch { } } }"`
   Pop $0
 !macroend
 
@@ -67,7 +67,7 @@
 ; dropped; one whose launcher isn't there (installed to another folder now)
 ; stays put away.
 !macro CF_BRING_BACK_SHORTCUTS
-  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$keep = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ContextFlow\desktop-icons'; $$dir = [Environment]::GetFolderPath('Desktop'); if ($$dir -and (Test-Path -LiteralPath $$keep) -and (Test-Path -LiteralPath $$dir)) { $$sh = New-Object -ComObject WScript.Shell; Get-ChildItem -LiteralPath $$keep -Filter '*.lnk' -File | ForEach-Object { try { $$t = $$sh.CreateShortcut($$_.FullName).TargetPath; if ($$t -and (Test-Path -LiteralPath $$t -PathType Leaf)) { $$dest = Join-Path $$dir $$_.Name; if (Test-Path -LiteralPath $$dest) { Remove-Item -LiteralPath $$_.FullName -Force } else { Move-Item -LiteralPath $$_.FullName -Destination $$dest } } } catch { } }; if (-not (Get-ChildItem -LiteralPath $$keep -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $$keep -Force } }"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$keep = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'ContextFlow\desktop-icons'; $$dir = [Environment]::GetFolderPath('Desktop'); if ($$dir -and (Test-Path -LiteralPath $$keep) -and (Test-Path -LiteralPath $$dir)) { $$sh = New-Object -ComObject WScript.Shell; Get-ChildItem -LiteralPath $$keep -Filter '*.lnk' -File | ForEach-Object { try { $$t = $$sh.CreateShortcut($$_.FullName).TargetPath; if ($$t -and (Test-Path -LiteralPath $$t -PathType Leaf)) { $$dest = Join-Path $$dir $$_.Name; if (Test-Path -LiteralPath $$dest) { Remove-Item -LiteralPath $$_.FullName -Force } else { Move-Item -LiteralPath $$_.FullName -Destination $$dest } } } catch { } }; if (-not (Get-ChildItem -LiteralPath $$keep -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $$keep -Force } }"`
   Pop $0
 !macroend
 

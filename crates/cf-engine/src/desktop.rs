@@ -62,7 +62,8 @@ pub trait Desktop {
         profile: Option<&str>,
         urls: &[String],
     ) -> Result<(), String>;
-    /// Normalised addresses of the tabs open right now in `browser`, each with
+    /// Page keys (`cf_browser::page_key`: the normalised address, plus the
+    /// fragment when the tab has one) of the tabs open right now in `browser`, each with
     /// the profile folder it is open in (`None`: not known), or `None` when the
     /// extension isn't connected and so the answer is unknown.
     fn live_browser_urls(&self, browser: &str) -> Option<Vec<(Option<String>, String)>>;

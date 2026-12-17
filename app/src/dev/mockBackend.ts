@@ -9,7 +9,15 @@ import type {
   AppInfo,
   BrowserStatus,
   CleanupConfig,
+  CleanupPhase,
   CleanupPlan,
+  CleanupReport,
+  CleanupTarget,
+  CommandError,
+  LeaveReport,
+  ParkedWorkspace,
+  PlanItem,
+  RestoreReport,
   RestoreRunEntry,
   SaveMode,
   Settings,
@@ -151,7 +159,9 @@ const runs: RestoreRunEntry[] = [
   },
 ];
 
-const cleanup: CleanupConfig = {
+const SPIDER_ID = "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90";
+
+const defaultCleanup: CleanupConfig = {
   onEnter: [
     { process: "discord", mode: "graceful" },
     { process: "steam", mode: "force" },
@@ -159,20 +169,58 @@ const cleanup: CleanupConfig = {
   onExit: [],
 };
 
-const plan: CleanupPlan = {
-  items: [
-    {
-      process: "discord",
-      displayName: "Discord.exe",
-      mode: "graceful",
-      action: { kind: "close", processCount: 6, ramBytes: 412 * 1024 * 1024, cpuPercent: 1.2 },
-      executables: ["C:\\Users\\me\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe"],
-    },
-    { process: "steam", displayName: "steam.exe", mode: "force", action: { kind: "not_running" }, executables: [] },
-  ],
-  ramBytes: 412 * 1024 * 1024,
-  cpuPercent: 1.2,
+const runningMock: Record<string, { displayName: string; processCount: number; ramBytes: number; cpuPercent: number; exe: string }> = {
+  discord: {
+    displayName: "Discord.exe",
+    processCount: 6,
+    ramBytes: 412 * 1024 * 1024,
+    cpuPercent: 1.2,
+    exe: "C:\\Users\\me\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe",
+  },
+  slack: {
+    displayName: "slack.exe",
+    processCount: 4,
+    ramBytes: 280 * 1024 * 1024,
+    cpuPercent: 0.8,
+    exe: "C:\\Users\\me\\AppData\\Local\\slack\\slack.exe",
+  },
 };
+
+function buildCleanupPlan(targets: CleanupTarget[]): CleanupPlan {
+  let ramBytes = 0;
+  let cpuPercent = 0;
+  const items: PlanItem[] = targets.map((t) => {
+    const info = runningMock[t.process.toLowerCase()];
+    if (info) {
+      ramBytes += info.ramBytes;
+      cpuPercent += info.cpuPercent;
+      return {
+        process: t.process,
+        displayName: info.displayName,
+        mode: t.mode,
+        action: {
+          kind: "close",
+          processCount: info.processCount,
+          ramBytes: info.ramBytes,
+          cpuPercent: info.cpuPercent,
+        },
+        executables: [info.exe],
+      };
+    }
+    return {
+      process: t.process,
+      displayName: `${t.process}.exe`,
+      mode: t.mode,
+      action: { kind: "not_running" },
+      executables: [],
+    };
+  });
+  return { items, ramBytes, cpuPercent };
+}
+
+function mockErr(code: CommandError["code"], message: string): CommandError {
+  return { code, message };
+}
 
 const browser: BrowserStatus = {
   browsers: [
@@ -198,6 +246,14 @@ const info: AppInfo = {
 
 /** Save settings changed in this session (the sample data itself is never edited). */
 const saveModes = new Map<string, SaveMode>();
+/** Per-workspace cleanup configs (in-memory only, reset per test). */
+const cleanupConfigs = new Map<string, CleanupConfig>();
+/** Currently active workspace id (reset per test). */
+let activeWorkspaceId: string | null = SPIDER_ID;
+/** Parked workspace stack (newest first, reset per test). */
+let parkedStack: ParkedWorkspace[] = [];
+/** Recorded IPC calls for assertions in UI tests (reset per test). */
+export const mockCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
 /** Per-workspace sample env vars (in-memory only, reset per test). */
 const workspaceEnvs = new Map<string, Map<string, string>>();
 const envEntries = (wsId: string) =>
@@ -207,14 +263,19 @@ const envEntries = (wsId: string) =>
   }));
 const withMode = (w: WorkspaceSummary): WorkspaceSummary => ({
   ...w,
+  isActive: w.id === activeWorkspaceId,
   saveMode: saveModes.get(w.id) ?? w.saveMode,
   latest: versions(w.id)[0] ?? null,
 });
+
+const getCleanup = (wsId: string): CleanupConfig =>
+  cleanupConfigs.get(wsId) ?? (wsId === SPIDER_ID ? defaultCleanup : { onEnter: [], onExit: [] });
 
 const find = (id: unknown) => workspaces.find((w) => w.id === id || w.name === id) ?? workspaces[0]!;
 
 /** Answers for the commands the screens read; changes are accepted and echoed. */
 function answer(cmd: string, args: Record<string, unknown>): unknown {
+  mockCalls.push({ cmd, args });
   switch (cmd) {
     case "app_info":
       return info;
@@ -224,19 +285,132 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       return versions(find(args.workspace).id);
     case "get_snapshot": {
       const w = find(args.workspace);
-      if (!versions(w.id).length) throw { code: "not_found", message: "this workspace has no snapshots yet" };
+      if (!versions(w.id).length) throw mockErr("not_found", "this workspace has no snapshots yet");
       return detail(w.id, (args.version as number | null) ?? undefined);
     }
     case "list_restore_runs":
-      return find(args.workspace).id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" ? runs : [];
+      return find(args.workspace).id === SPIDER_ID ? runs : [];
     case "get_cleanup_config":
-      return find(args.workspace).id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" ? cleanup : { onEnter: [], onExit: [] };
-    case "set_cleanup_config":
-      return args.config;
-    case "preview_cleanup":
-      return find(args.workspace).id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" && args.phase === "entering" ? plan : { items: [], ramBytes: 0, cpuPercent: 0 };
+      return getCleanup(find(args.workspace).id);
+    case "set_cleanup_config": {
+      const w = find(args.workspace);
+      const cfg = args.config as CleanupConfig;
+      cleanupConfigs.set(w.id, {
+        onEnter: [...cfg.onEnter],
+        onExit: [...cfg.onExit],
+      });
+      return getCleanup(w.id);
+    }
+    case "preview_cleanup": {
+      const w = find(args.workspace);
+      const cfg = getCleanup(w.id);
+      const phase = args.phase as CleanupPhase;
+      const targets = phase === "leaving" ? cfg.onExit : cfg.onEnter;
+      return buildCleanupPlan(targets);
+    }
+    case "run_cleanup_now": {
+      const w = find(args.workspace);
+      const phase = args.phase as CleanupPhase;
+      const cfg = getCleanup(w.id);
+      const saved = phase === "leaving" ? cfg.onExit : cfg.onEnter;
+      const expected = args.expected as CleanupTarget[] | null | undefined;
+      if (expected != null) {
+        const same =
+          expected.length === saved.length &&
+          expected.every((e, idx) => e.process === saved[idx]?.process && e.mode === saved[idx]?.mode);
+        if (!same) {
+          throw mockErr("conflict", "the rules changed since you looked; nothing was closed");
+        }
+      }
+      const only = args.only as string[] | null | undefined;
+      const targets = only ? saved.filter((t) => only.includes(t.process)) : saved;
+      const report: CleanupReport = {
+        phase,
+        workspace: w.name,
+        results: targets.map((t) => ({
+          process: t.process,
+          mode: t.mode,
+          outcome: runningMock[t.process.toLowerCase()]
+            ? t.mode === "force"
+              ? "terminated"
+              : "closed"
+            : "not_running",
+          message: runningMock[t.process.toLowerCase()]
+            ? t.mode === "force"
+              ? "force closed"
+              : "closed"
+            : "not running",
+        })),
+      };
+      return report;
+    }
+    case "park_current": {
+      const active = workspaces.find((w) => w.id === activeWorkspaceId);
+      if (!active) {
+        throw mockErr("conflict", "you aren't in a workspace, so there is nothing to park");
+      }
+      const expected = args.expected as string | null | undefined;
+      if (expected && expected !== active.id) {
+        throw mockErr("conflict", `you are now in “${active.name}”, so nothing was parked`);
+      }
+      parkedStack = [{ id: active.id, name: active.name }, ...parkedStack.filter((p) => p.id !== active.id)];
+      return active.name;
+    }
+    case "leave_workspace": {
+      const active = workspaces.find((w) => w.id === activeWorkspaceId);
+      if (!active) {
+        const empty: LeaveReport = {
+          workspace: null,
+          cleanup: null,
+          savedVersion: null,
+          saveNote: null,
+          saveProblem: false,
+          commands: [],
+        };
+        return empty;
+      }
+      const expected = args.expected as string | null | undefined;
+      if (expected && expected !== active.id) {
+        throw mockErr("conflict", "the active workspace changed; nothing was left or closed");
+      }
+      const cfg = getCleanup(active.id);
+      const confirmed = args.confirmed as CleanupTarget[] | null | undefined;
+      const onExit =
+        confirmed == null
+          ? cfg.onExit
+          : cfg.onExit.filter((t) => confirmed.some((c) => c.process === t.process && c.mode === t.mode));
+      activeWorkspaceId = null;
+      const report: LeaveReport = {
+        workspace: active.name,
+        cleanup: onExit.length
+          ? {
+              phase: "leaving",
+              workspace: active.name,
+              results: onExit.map((t) => ({
+                process: t.process,
+                mode: t.mode,
+                outcome: runningMock[t.process.toLowerCase()]
+                  ? t.mode === "force"
+                    ? "terminated"
+                    : "closed"
+                  : "not_running",
+                message: runningMock[t.process.toLowerCase()]
+                  ? t.mode === "force"
+                    ? "force closed"
+                    : "closed"
+                  : "not running",
+              })),
+            }
+          : null,
+        savedVersion: null,
+        saveNote: null,
+        saveProblem: false,
+        commands: [],
+      };
+      return report;
+    }
     case "get_workspace_commands":
-      return find(args.workspace).id === "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" ? commands : { onEnter: [], onLeave: [] };
+      return find(args.workspace).id === SPIDER_ID ? commands : { onEnter: [], onLeave: [] };
     case "set_workspace_commands":
       return args.commands;
     case "get_workspace_env":
@@ -248,14 +422,14 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       for (const [k, v] of map?.entries() ?? []) {
         if (k.toUpperCase() === target) return v;
       }
-      throw { code: "not_found", message: `no environment variable named “${String(args.name ?? "")}”` };
+      throw mockErr("not_found", `no environment variable named “${String(args.name ?? "")}”`);
     }
     case "set_workspace_env_var": {
       const w = find(args.workspace);
       const name = String(args.name ?? "").trim();
       const value = String(args.value ?? "");
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-        throw { code: "invalid", message: `“${name}” is not a valid environment variable name` };
+        throw mockErr("conflict", `“${name}” is not a valid environment variable name`);
       }
       let map = workspaceEnvs.get(w.id);
       if (!map) {
@@ -296,6 +470,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         { name: "Browser extension", status: "warn", message: "Edge: not connected" },
       ];
     case "list_parked":
+      return parkedStack;
     case "search_workspaces":
       return [];
     case "list_timeline":
@@ -339,7 +514,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
             : "is back",
         durationMs: 300 + i * 120,
       }));
-      return {
+      const report: RestoreReport = {
         workspace: w.name,
         workspaceId: w.id,
         version: history[w.id]?.[0]?.version ?? 1,
@@ -353,7 +528,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         savedAt: history[w.id]?.[0]?.createdAt ?? ago(5),
         repositories: [],
         // The workspace being left is the active one, not a fixed name.
-        switchedFrom: cmd === "switch_workspace" ? (workspaces.find((x) => x.isActive)?.name ?? null) : null,
+        switchedFrom: cmd === "switch_workspace" ? (workspaces.find((x) => x.id === activeWorkspaceId)?.name ?? null) : null,
         // What happened to the workspace that was left: saved; not saved for an
         // ordinary reason (nothing to report); or a save that failed.
         autoSavedVersion: cmd === "switch_workspace" && w.name !== "Chess" && w.name !== "Uni" ? 3 : null,
@@ -367,6 +542,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         layoutNote: null,
         commands: [],
       };
+      return report;
     }
     case "cancel_restore":
       return false;
@@ -376,15 +552,19 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       return null;
     default:
       console.warn(`[mock] no sample answer for "${cmd}"`, args);
-      throw { code: "internal", message: `"${cmd}" isn't available in the preview` };
+      throw mockErr("internal", `"${cmd}" isn't available in the preview`);
   }
 }
 
 export function installMockBackend() {
   saveModes.clear();
   removed.clear();
+  cleanupConfigs.clear();
+  activeWorkspaceId = SPIDER_ID;
+  parkedStack = [];
+  mockCalls.length = 0;
   workspaceEnvs.clear();
-  workspaceEnvs.set("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", new Map([["RUST_LOG", "info"]]));
+  workspaceEnvs.set(SPIDER_ID, new Map([["RUST_LOG", "info"]]));
   mockWindows("main");
   mockIPC((cmd, payload) => answer(cmd, (payload ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   console.info("[mock] ContextFlow preview with sample data");

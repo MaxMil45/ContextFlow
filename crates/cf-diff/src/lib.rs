@@ -48,11 +48,20 @@ pub struct ExecutableChange {
     pub change: FieldChange<String>,
 }
 
+/// An application in both states whose launch settings or what it has open
+/// (browser tabs, editor folders) differ. `what` names each difference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettingsChange {
+    pub application_id: String,
+    pub what: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ApplicationDiff {
     pub added: Vec<String>,
     pub removed: Vec<String>,
     pub executable_changed: Vec<ExecutableChange>,
+    pub settings_changed: Vec<SettingsChange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -96,6 +105,7 @@ impl DiffReport {
         self.applications.added.is_empty()
             && self.applications.removed.is_empty()
             && self.applications.executable_changed.is_empty()
+            && self.applications.settings_changed.is_empty()
             && self.monitors.is_empty()
             && self.git.is_empty()
             && self.windows.is_empty()
@@ -115,6 +125,13 @@ impl DiffReport {
             out.push(format!(
                 "~ application {}: executable {} -> {}",
                 c.application_id, c.change.before, c.change.after
+            ));
+        }
+        for c in &self.applications.settings_changed {
+            out.push(format!(
+                "~ application {}: {} changed",
+                c.application_id,
+                c.what.join(", ")
             ));
         }
         for m in &self.monitors.added {
@@ -238,30 +255,93 @@ pub fn diff(before: &SnapshotPayload, after: &SnapshotPayload) -> DiffReport {
     report
 }
 
+/// The string at `key` of `v`, if there is one.
+fn str_at<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(|x| x.as_str())
+}
+
+/// One saved tab as restore uses it: its address or file, whether it was
+/// pinned, and its group. Its title is left out: it changes on its own.
+type OpenTab<'a> = (&'a str, bool, Option<String>);
+
+/// What an application has open, as its adapter saved it, without what
+/// changes on its own (tab titles): per window, its path, its profile and its
+/// tabs, in order. The windows are sorted: the order the system listed them
+/// in is not a change.
+fn opened(state: &serde_json::Value) -> Vec<(Option<&str>, Option<&str>, Vec<OpenTab<'_>>)> {
+    let Some(windows) = state.get("windows").and_then(|w| w.as_array()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            let tabs = w
+                .get("tabs")
+                .and_then(|t| t.as_array())
+                .map(|tabs| {
+                    tabs.iter()
+                        .filter_map(|t| match t.as_str() {
+                            Some(path) => Some((path, false, None)),
+                            None => Some((
+                                str_at(t, "url")?,
+                                t.get("pinned").and_then(|p| p.as_bool()).unwrap_or(false),
+                                t.get("group")
+                                    .filter(|g| !g.is_null())
+                                    .map(|g| g.to_string()),
+                            )),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Older VS Code snapshots kept the folder as `folder_uri`.
+            let path = str_at(w, "path").or_else(|| str_at(w, "folder_uri"));
+            (path, str_at(w, "profile"), tabs)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 fn diff_applications(before: &SnapshotPayload, after: &SnapshotPayload) -> ApplicationDiff {
-    let index = |p: &SnapshotPayload| -> BTreeMap<String, String> {
+    fn index(p: &SnapshotPayload) -> BTreeMap<String, &cf_core::ApplicationState> {
         let mut m = BTreeMap::new();
         for a in &p.applications {
-            m.entry(a.application_id.clone())
-                .or_insert_with(|| a.executable_path.clone());
+            m.entry(a.application_id.clone()).or_insert(a);
         }
         m
-    };
+    }
     let (b, a) = (index(before), index(after));
     let mut out = ApplicationDiff::default();
-    for (id, exe) in &b {
-        match a.get(id) {
-            None => out.removed.push(id.clone()),
-            Some(new_exe) if path_key(new_exe) != path_key(exe) => {
-                out.executable_changed.push(ExecutableChange {
-                    application_id: id.clone(),
-                    change: FieldChange {
-                        before: exe.clone(),
-                        after: new_exe.clone(),
-                    },
-                })
-            }
-            Some(_) => {}
+    for (id, old) in &b {
+        let Some(new) = a.get(id) else {
+            out.removed.push(id.clone());
+            continue;
+        };
+        if path_key(&new.executable_path) != path_key(&old.executable_path) {
+            out.executable_changed.push(ExecutableChange {
+                application_id: id.clone(),
+                change: FieldChange {
+                    before: old.executable_path.clone(),
+                    after: new.executable_path.clone(),
+                },
+            });
+        }
+        let mut what = Vec::new();
+        if old.launch_arguments != new.launch_arguments {
+            what.push("launch arguments".to_string());
+        }
+        let dir = |d: &Option<String>| d.as_deref().map(path_key);
+        if dir(&old.working_directory) != dir(&new.working_directory) {
+            what.push("working directory".to_string());
+        }
+        if opened(&old.adapter_state) != opened(&new.adapter_state) {
+            what.push("open tabs or folders".to_string());
+        }
+        if !what.is_empty() {
+            out.settings_changed.push(SettingsChange {
+                application_id: id.clone(),
+                what,
+            });
         }
     }
     out.added = a
@@ -577,6 +657,35 @@ mod tests {
             .iter()
             .any(|n| n.contains("never switches branches")));
         assert!(r.notices.iter().any(|n| n.contains("M2")));
+    }
+
+    #[test]
+    fn a_new_background_tab_is_a_change_but_a_new_tab_title_is_not() {
+        let tabs = |urls: &[&str]| {
+            let tabs: Vec<_> = urls
+                .iter()
+                .map(|u| serde_json::json!({ "url": u, "title": "t" }))
+                .collect();
+            serde_json::json!({ "windows": [{ "window_title": "w", "tabs": tabs }] })
+        };
+        let mut before = base();
+        before.applications[0].adapter_state = tabs(&["https://a"]);
+        let mut after = before.clone();
+        after.applications[0].adapter_state["windows"][0]["tabs"][0]["title"] = "new".into();
+        assert!(diff(&before, &after).is_empty());
+        after.applications[0].adapter_state["windows"][0]["tabs"][0]["pinned"] = true.into();
+        assert!(
+            !diff(&before, &after).is_empty(),
+            "pinning is restored, so it counts"
+        );
+
+        after.applications[0].adapter_state = tabs(&["https://a", "https://b"]);
+        let r = diff(&before, &after);
+        assert_eq!(r.applications.settings_changed.len(), 1);
+        assert_eq!(
+            r.applications.settings_changed[0].what,
+            vec!["open tabs or folders"]
+        );
     }
 
     #[test]

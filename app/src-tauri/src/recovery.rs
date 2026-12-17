@@ -11,6 +11,7 @@
 //! to "keep it as I captured it", and never while a restore is running.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
@@ -20,8 +21,16 @@ use crate::state::AppState;
 const SESSION_KEY: &str = "session_open";
 static QUIT_DONE: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy)]
+enum CheckpointSignal {
+    Reload,
+    Quit,
+}
+
+static CHECKPOINT_TX: Mutex<Option<mpsc::Sender<CheckpointSignal>>> = Mutex::new(None);
+
 fn open(app: &AppHandle) -> Option<cf_storage::Database> {
-    cf_storage::Database::open(&app.state::<AppState>().paths.db).ok()
+    crate::state::open_db(&app.state::<AppState>().paths.db).ok()
 }
 
 /// Call once at start-up: offer to resume if the last session didn't end with
@@ -36,7 +45,7 @@ pub fn on_start(app: &AppHandle) {
             crate::ui::send(
                 app,
                 crate::ui::UiAction {
-                    kind: "recover".into(),
+                    kind: crate::ui::UiActionKind::Recover,
                     workspace_id: id,
                     report: None,
                 },
@@ -65,22 +74,60 @@ pub fn on_quit(app: &AppHandle) {
     if QUIT_DONE.swap(true, Ordering::SeqCst) {
         return;
     }
+    if let Some(tx) = CHECKPOINT_TX
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        let _ = tx.send(CheckpointSignal::Quit);
+    }
     if let Some(db) = open(app) {
         let _ = db.set_state_value(SESSION_KEY, None);
     }
 }
 
+/// Wake the background checkpoint thread after Settings are saved so changes
+/// to `checkpoint_minutes` take effect immediately without waiting out the old
+/// sleep interval.
+pub fn notify_config_changed() {
+    if let Some(tx) = CHECKPOINT_TX
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        let _ = tx.send(CheckpointSignal::Reload);
+    }
+}
+
 /// Save the workspace you're in every few minutes, in the background.
 pub fn start_checkpoints(app: &AppHandle) {
+    let (tx, rx) = mpsc::channel::<CheckpointSignal>();
+    {
+        let mut slot = CHECKPOINT_TX.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = slot.replace(tx) {
+            let _ = prev.send(CheckpointSignal::Quit);
+        }
+    }
     let app = app.clone();
     std::thread::spawn(move || loop {
         let minutes = app.state::<AppState>().config().app.checkpoint_minutes;
-        // Re-read after sleeping too, so disabling checkpoints takes effect immediately.
-        std::thread::sleep(Duration::from_secs(60 * u64::from(minutes.max(1))));
-        if app.state::<AppState>().config().app.checkpoint_minutes == 0 {
-            continue;
+        if minutes == 0 {
+            match rx.recv() {
+                Ok(CheckpointSignal::Reload) => continue,
+                Ok(CheckpointSignal::Quit) | Err(_) => break,
+            }
         }
-        checkpoint(&app);
+        let wait = Duration::from_secs(60 * u64::from(minutes));
+        match rx.recv_timeout(wait) {
+            Ok(CheckpointSignal::Reload) => continue,
+            Ok(CheckpointSignal::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if app.state::<AppState>().config().app.checkpoint_minutes == 0 {
+                    continue;
+                }
+                checkpoint(&app);
+            }
+        }
     });
 }
 
@@ -99,7 +146,10 @@ fn checkpoint(app: &AppHandle) {
     // "save before switching" must not silently switch them off too. Archived
     // and fixed workspaces are still left alone by `save_active`.
     cfg.app.auto_save_on_switch = true;
-    let Ok(mut db) = cf_storage::Database::open(&state.paths.db) else {
+    // A switch waits for this capture only so long (`CAPTURE_WAIT`): keep the
+    // slowest part, Git, well inside it.
+    cfg.timeouts.git_ms = cfg.timeouts.git_ms.min(10_000);
+    let Ok(mut db) = crate::state::open_db(&state.paths.db) else {
         return;
     };
     if db.active_context().ok().flatten().is_none() {

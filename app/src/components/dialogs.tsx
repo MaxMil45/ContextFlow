@@ -289,6 +289,7 @@ export function TrustDialog({
               key={`${p.applicationId}|${p.executablePath}|${p.arguments}|${p.workingDirectory ?? ""}|${p.aumid ?? ""}`}
             >
               <div className="mono">{p.executablePath}</div>
+              {p.startsInstead && <div>Starts instead: <code>{p.startsInstead}</code></div>}
               {p.aumid && <div className="muted small mono">Store package: {p.aumid}</div>}
               {p.arguments && <div className="muted small mono">arguments: {p.arguments}</div>}
               {p.workingDirectory && (

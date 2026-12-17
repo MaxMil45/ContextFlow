@@ -1,0 +1,631 @@
+//! Polling loop state, multi-window browser/editor sequences, and window placement.
+
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use cf_core::{ApplicationState, MonitorInfo, RestoreStatus, WindowState};
+use cf_windows::DiscoveredWindow;
+
+use crate::plan::{cancelled_step, settle_for, window_app_id, Budget, LaunchPlan};
+use crate::{
+    browser, editors, pairing, window_open, Desktop, Observation, PlaceError, RestoreOptions,
+    StepReport,
+};
+
+pub(crate) struct Pending<'a> {
+    pub(crate) app: &'a ApplicationState,
+    pub(crate) saved: Vec<&'a WindowState>,
+    /// Windows of this app that existed before we launched it.
+    pub(crate) baseline: HashSet<isize>,
+    pub(crate) launched: bool,
+    pub(crate) started: Instant,
+    pub(crate) last_count: usize,
+    pub(crate) last_change: Instant,
+    /// Tabs or folders added to an already-running browser / VS Code, if any.
+    pub(crate) tabs: Option<browser::TabRestore>,
+    /// How `tabs` is described in the report.
+    pub(crate) wording: &'static browser::Wording,
+    /// Its windows were put in place as soon as the first one showed.
+    pub(crate) placed_early: bool,
+    /// When its first new window was seen (a started app only).
+    pub(crate) first_seen: Option<Instant>,
+}
+
+impl<'a> Pending<'a> {
+    pub(crate) fn new(
+        app: &'a ApplicationState,
+        saved: Vec<&'a WindowState>,
+        baseline: HashSet<isize>,
+        launched: bool,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            app,
+            saved,
+            baseline,
+            launched,
+            started: now,
+            last_count: 0,
+            last_change: now,
+            tabs: None,
+            wording: &browser::TABS,
+            placed_early: false,
+            first_seen: None,
+        }
+    }
+}
+
+/// A browser or editor opening its windows one by one without blocking other
+/// applications: distinct apps run concurrently in the main poll loop, while
+/// windows of the same app still open in order so they can never be mixed up.
+pub(crate) struct WindowSequence<'a> {
+    pub(crate) app: &'a ApplicationState,
+    pub(crate) saved_all: Vec<&'a WindowState>,
+    pub(crate) baseline: HashSet<isize>,
+    pub(crate) known: HashSet<isize>,
+    /// True when the app was already running (Stage 3); false when cold-started (Stage 4).
+    pub(crate) running: bool,
+    pub(crate) wording: &'static browser::Wording,
+    pub(crate) began: Instant,
+    pub(crate) jobs: VecDeque<window_open::WindowJob<'a>>,
+    pub(crate) active: Option<(window_open::WindowJob<'a>, Instant)>,
+    pub(crate) out: browser::TabRestore,
+}
+
+impl<'a> WindowSequence<'a> {
+    /// Launch the next queued window for this app (skipping any whose launch
+    /// itself errors). Returns `true` if a window is now in flight.
+    pub(crate) fn start_next(
+        &mut self,
+        desktop: &dyn Desktop,
+        budget: &Budget,
+        log: &mut dyn FnMut(&str),
+    ) -> bool {
+        while self.active.is_none() {
+            let Some(job) = self.jobs.pop_front() else {
+                return false;
+            };
+            if budget.cancelled() {
+                self.jobs.clear();
+                return false;
+            }
+            if budget.expired() {
+                self.out
+                    .failures
+                    .push("not opened: the restore ran out of time".into());
+                self.jobs.clear();
+                return false;
+            }
+            let launched = match &job.action {
+                window_open::LaunchAction::Browser {
+                    exe,
+                    profile,
+                    urls,
+                    pinned,
+                    groups,
+                } => {
+                    // Pinned tabs are asked for before the window opens, so the
+                    // request is waiting when a starting browser connects its extension.
+                    if !pinned.is_empty() || !groups.is_empty() {
+                        log(&format!(
+                            "asking the extension to pin {} tab(s) and make {} group(s)",
+                            pinned.len(),
+                            groups.len()
+                        ));
+                        desktop.request_pins(
+                            &self.app.application_id,
+                            profile.as_deref(),
+                            pinned,
+                            groups,
+                        );
+                    }
+                    log(&job.launch_log);
+                    desktop.open_browser_window(exe, profile.as_deref(), urls)
+                }
+                window_open::LaunchAction::Editor { exe, args, env } => {
+                    log(&job.launch_log);
+                    if env.is_empty() {
+                        desktop.open_app_window(exe, args)
+                    } else {
+                        desktop.open_app_window_with_env(exe, args, env)
+                    }
+                }
+            };
+            match launched {
+                Ok(()) => {
+                    self.out.tabs_opened += job.item_count;
+                    // Never wait past the overall budget; the timeout message
+                    // then reports the wait actually used.
+                    let mut job = job;
+                    job.wait = job.wait.min(budget.remaining());
+                    let deadline = Instant::now() + job.wait;
+                    self.active = Some((job, deadline));
+                    return true;
+                }
+                Err(e) => {
+                    self.out
+                        .failures
+                        .push(format!("{}: {e}", job.launch_err_prefix));
+                }
+            }
+        }
+        true
+    }
+}
+
+/// What the engine is still waiting on: applications that are starting,
+/// multi-window browser/editor sequences, and windows to put in place once more
+/// (see [`window_open::Recheck`]).
+pub(crate) struct Waiting<'a> {
+    pub(crate) apps: Vec<Pending<'a>>,
+    pub(crate) sequences: Vec<WindowSequence<'a>>,
+    pub(crate) rechecks: Vec<window_open::Recheck>,
+    pub(crate) observations: Vec<Observation>,
+}
+
+impl Waiting<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.apps.is_empty() && self.sequences.is_empty() && self.rechecks.is_empty()
+    }
+
+    /// How long to sleep before looking again: `poll`, or less when a
+    /// recheck, app settle, or sequence deadline is due sooner.
+    pub(crate) fn sleep_for(&self, poll: Duration, opts: &RestoreOptions) -> Duration {
+        let now = Instant::now();
+        let recheck_min = self
+            .rechecks
+            .iter()
+            .map(|r| r.ready_at().saturating_duration_since(now))
+            .fold(poll, Duration::min);
+        let app_min = self
+            .apps
+            .iter()
+            .filter(|p| p.launched && p.last_count > 0)
+            .map(|p| {
+                let s = settle_for(opts, &p.app.application_id);
+                (p.last_change + s).saturating_duration_since(now)
+            })
+            .fold(recheck_min, Duration::min);
+        self.sequences
+            .iter()
+            .filter_map(|s| {
+                s.active
+                    .as_ref()
+                    .map(|(_, d)| d.saturating_duration_since(now))
+            })
+            .fold(app_min, Duration::min)
+    }
+}
+
+/// What a deferred application needs opened.
+pub(crate) enum DeferredWork {
+    Tabs(cf_browser::BrowserAppState),
+    Folders(editors::EditorWork),
+}
+
+/// A browser or VS Code that is not running and has saved tabs or folders. It
+/// is started only after every other application, because opening its windows
+/// is the slowest part.
+pub(crate) struct Deferred<'a> {
+    pub(crate) app: &'a ApplicationState,
+    pub(crate) exe: String,
+    pub(crate) work: DeferredWork,
+    pub(crate) saved: Vec<&'a WindowState>,
+    pub(crate) began: Instant,
+}
+
+/// A running browser or editor with tabs or folders that may need adding.
+pub(crate) struct RunningWork<'a> {
+    pub(crate) app: &'a ApplicationState,
+    pub(crate) saved: Vec<&'a WindowState>,
+    pub(crate) baseline: HashSet<isize>,
+    pub(crate) tabs: Option<cf_browser::BrowserAppState>,
+    pub(crate) folders: Option<editors::EditorWork>,
+}
+
+/// An application that only needs starting.
+pub(crate) struct Launch<'a> {
+    pub(crate) app: &'a ApplicationState,
+    pub(crate) plan: LaunchPlan,
+    pub(crate) saved: Vec<&'a WindowState>,
+    pub(crate) baseline: HashSet<isize>,
+    pub(crate) began: Instant,
+}
+
+/// The finished applications, and a progress line as each one finishes
+/// ("code is back (3 of 7)"), so a front end can show the desk filling up.
+pub(crate) struct Results {
+    pub(crate) steps: Vec<StepReport>,
+    pub(crate) total: usize,
+    /// A dry run says what it would do, not what came back.
+    pub(crate) quiet: bool,
+}
+
+impl Results {
+    pub(crate) fn push(&mut self, step: StepReport, log: &mut dyn FnMut(&str)) {
+        if !self.quiet {
+            let what = match step.status {
+                RestoreStatus::Failed => "didn't come back",
+                RestoreStatus::Skipped => "was skipped",
+                _ => "is back",
+            };
+            log(&format!(
+                "{} {what} ({} of {})",
+                step.application_id,
+                self.steps.len() + 1,
+                self.total
+            ));
+        }
+        self.steps.push(step);
+    }
+}
+
+/// Convert a completed running-app window sequence into a `Pending` entry so
+/// its already-open windows are arranged into the unused saved slots.
+pub(crate) fn finish_running_sequence<'a>(mut seq: WindowSequence<'a>, waiting: &mut Waiting<'a>) {
+    let saved: Vec<&WindowState> = seq
+        .saved_all
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !seq.out.used_saved.contains(i))
+        .map(|(_, s)| s)
+        .collect();
+    waiting.rechecks.append(&mut seq.out.rechecks);
+    let mut p = Pending::new(seq.app, saved, seq.baseline, false);
+    p.tabs = Some(seq.out);
+    p.wording = seq.wording;
+    waiting.apps.push(p);
+}
+
+/// Put in place every waiting application that is ready (a running one at
+/// once, a started one once its windows have stopped changing for `settle`)
+/// or out of time, advance every multi-window browser/editor sequence, and
+/// place again the new windows whose recheck is due.
+/// Returns `true` if any sequence launched another window on this tick.
+pub(crate) fn place_ready<'a>(
+    desktop: &dyn Desktop,
+    waiting: &mut Waiting<'a>,
+    results: &mut Results,
+    monitors: &[MonitorInfo],
+    opts: &RestoreOptions,
+    budget: &Budget,
+    log: &mut dyn FnMut(&str),
+) -> bool {
+    let cancelled = budget.cancelled();
+    if cancelled {
+        waiting.rechecks.clear();
+    }
+    if waiting.is_empty() {
+        return false;
+    }
+    // One look at the desktop serves sequences, rechecks, and apps together.
+    // Pre-compute each window's normalized app id once for this tick so inner
+    // loops don't re-parse executable paths per waiting sequence/app.
+    let windows_res = desktop.windows();
+    let indexed_windows: Option<Vec<(&DiscoveredWindow, Option<String>)>> = windows_res
+        .as_ref()
+        .ok()
+        .map(|ws| ws.iter().map(|w| (w, window_app_id(w))).collect());
+    let now = Instant::now();
+    let mut progressed = false;
+
+    if !waiting.sequences.is_empty() {
+        let mut still_running = Vec::new();
+        for mut seq in std::mem::take(&mut waiting.sequences) {
+            if cancelled {
+                seq.active = None;
+                seq.jobs.clear();
+            } else if let Some((_, deadline)) = &seq.active {
+                let found = indexed_windows.as_ref().and_then(|ws| {
+                    ws.iter()
+                        .find(|(w, app_id)| {
+                            app_id.as_deref() == Some(seq.app.application_id.as_str())
+                                && !seq.known.contains(&w.hwnd)
+                        })
+                        .map(|(w, _)| w.hwnd)
+                });
+                if let Some(hwnd) = found {
+                    let (job, _) = seq.active.take().unwrap();
+                    seq.known.insert(hwnd);
+                    seq.out.claim_and_place(
+                        desktop,
+                        hwnd,
+                        &job,
+                        monitors,
+                        opts.settle,
+                        &mut waiting.rechecks,
+                    );
+                    if seq.start_next(desktop, budget, log) {
+                        progressed = true;
+                    }
+                } else if now >= *deadline || budget.expired() {
+                    let (job, _) = seq.active.take().unwrap();
+                    if !budget.cancelled() {
+                        seq.out.failures.push(format!(
+                            "{} did not appear within {} seconds",
+                            job.what,
+                            job.wait.as_secs()
+                        ));
+                    }
+                    if seq.start_next(desktop, budget, log) {
+                        progressed = true;
+                    }
+                }
+            }
+            if seq.active.is_some() {
+                still_running.push(seq);
+            } else if seq.running {
+                finish_running_sequence(seq, waiting);
+            } else {
+                let report = browser::started_report(
+                    &seq.app.application_id,
+                    seq.wording,
+                    &seq.out,
+                    seq.began,
+                    budget.expired(),
+                    budget.cancelled(),
+                );
+                results.push(report, log);
+            }
+        }
+        waiting.sequences = still_running;
+    }
+
+    let mut fired = Vec::new();
+    let mut steady = Vec::new();
+    waiting.rechecks.retain_mut(|r| {
+        if let Ok(windows) = &windows_res {
+            r.look(windows, now);
+        }
+        if !r.is_ready(now) {
+            return true;
+        }
+        // If the window is already at its target rect and state, skip the
+        // second synchronous placement call (zero UI-thread IPC stall).
+        if r.is_already_in_place() {
+            steady.push(Observation {
+                kind: "recheck",
+                application_id: r.saved.application_id.clone(),
+                status: "steady",
+                ms: r.moved_ms.unwrap_or(0),
+            });
+            return false;
+        }
+        let _ = window_open::place_saved(desktop, r.hwnd, &r.saved, monitors);
+        fired.push((
+            r.hwnd,
+            r.saved.application_id.clone(),
+            r.last_seen,
+            r.moved_ms,
+        ));
+        false
+    });
+    waiting.observations.extend(steady);
+    if !fired.is_empty() {
+        // Did placing it again change anything? Only then was it needed.
+        let after = desktop.windows().unwrap_or_default();
+        for (hwnd, application_id, before, moved_ms) in fired {
+            let now_at = after.iter().find(|w| w.hwnd == hwnd).map(|w| w.rect);
+            let corrected = matches!((before, now_at), (Some(b), Some(a)) if a != b);
+            waiting.observations.push(Observation {
+                kind: "recheck",
+                application_id,
+                status: if corrected { "corrected" } else { "steady" },
+                ms: moved_ms.unwrap_or(0),
+            });
+        }
+    }
+    if waiting.apps.is_empty() {
+        return progressed;
+    }
+    let mut still_waiting = Vec::new();
+    for mut p in waiting.apps.drain(..) {
+        let timed_out = now.duration_since(p.started) >= opts.timeout || budget.expired();
+        let windows = match &indexed_windows {
+            Some(w) => w,
+            None => {
+                let e = windows_res
+                    .as_ref()
+                    .expect_err("indexed_windows is None iff windows_res is Err");
+                if cancelled {
+                    results.push(cancelled_step(p.app), log);
+                } else if timed_out {
+                    results.push(
+                        StepReport {
+                            application_id: p.app.application_id.clone(),
+                            status: RestoreStatus::Failed,
+                            code: Some("WINDOW_ENUM_FAILED"),
+                            message: format!("could not list windows: {e}"),
+                            duration_ms: p.started.elapsed().as_millis() as u64,
+                        },
+                        log,
+                    );
+                } else {
+                    // Transient enumeration failure: retry on the next tick
+                    // instead of mistaking it for "no windows exist".
+                    still_waiting.push(p);
+                }
+                continue;
+            }
+        };
+        // Windows opened for tabs were already placed; leave them alone.
+        let claimed = p.tabs.as_ref().map(|t| &t.claimed);
+        let current: Vec<&DiscoveredWindow> = windows
+            .iter()
+            .filter(|(_, app_id)| app_id.as_deref() == Some(p.app.application_id.as_str()))
+            .filter(|(w, _)| !claimed.is_some_and(|c| c.contains(&w.hwnd)))
+            .map(|(w, _)| *w)
+            .collect();
+        let new_count = if p.launched {
+            current
+                .iter()
+                .filter(|w| !p.baseline.contains(&w.hwnd))
+                .count()
+        } else {
+            current.len()
+        };
+        if new_count != p.last_count {
+            p.last_count = new_count;
+            p.last_change = now;
+        }
+        if p.launched && new_count > 0 && p.first_seen.is_none() {
+            p.first_seen = Some(now);
+        }
+        let app_settle = settle_for(opts, &p.app.application_id);
+        let ready =
+            !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= app_settle);
+        if cancelled && !ready {
+            results.push(cancelled_step(p.app), log);
+            continue;
+        }
+
+        if ready || timed_out {
+            if let (true, Some(first)) = (p.launched, p.first_seen) {
+                // A shortened (learned) settle cannot see a window that comes
+                // later than it, so such a run must not teach a shorter one.
+                let status = match (ready, app_settle < opts.settle) {
+                    (false, _) => "timed_out",
+                    (true, true) => "settled_early",
+                    (true, false) => "settled",
+                };
+                waiting.observations.push(Observation {
+                    kind: "settle",
+                    application_id: p.app.application_id.clone(),
+                    status,
+                    ms: p.last_change.saturating_duration_since(first).as_millis() as u64,
+                });
+            }
+            let report = finish(desktop, &p, &current, monitors, opts.timeout);
+            let report = match &p.tabs {
+                Some(t) => browser::merge_into(report, p.wording, t),
+                None => report,
+            };
+            results.push(report, log);
+        } else {
+            // A started app's windows go into place as soon as the first one
+            // shows, not only once they have settled. They are placed again,
+            // and reported, when they have (a splash screen may come first).
+            if p.launched && new_count > 0 && !p.placed_early {
+                let _ = finish(desktop, &p, &current, monitors, opts.timeout);
+                p.placed_early = true;
+            }
+            still_waiting.push(p);
+        }
+    }
+    waiting.apps = still_waiting;
+    progressed
+}
+
+/// Place the windows of one app and produce its report.
+fn finish(
+    desktop: &dyn Desktop,
+    p: &Pending<'_>,
+    current: &[&DiscoveredWindow],
+    monitors: &[MonitorInfo],
+    timeout: Duration,
+) -> StepReport {
+    let app_id = p.app.application_id.clone();
+    let report = |status, code, message: String| StepReport {
+        application_id: app_id.clone(),
+        status,
+        code,
+        message,
+        duration_ms: p.started.elapsed().as_millis() as u64,
+    };
+
+    if current.is_empty() {
+        if !p.launched {
+            return report(
+                RestoreStatus::Failed,
+                Some("WINDOW_CLOSED"),
+                "was running, but its window closed before it could be arranged".into(),
+            );
+        }
+        return report(
+            RestoreStatus::Failed,
+            Some("WINDOW_TIMEOUT"),
+            format!(
+                "started, but no window appeared within {} seconds",
+                timeout.as_secs()
+            ),
+        );
+    }
+    // Said of every result below: did this restore start the app, or was it
+    // already running (for example a browser that only needed tabs added)?
+    let how = if p.launched {
+        "started"
+    } else {
+        "already running"
+    };
+    if p.saved.is_empty() {
+        return report(RestoreStatus::Success, None, how.into());
+    }
+
+    // Pair saved windows with open ones: the same title first, and where
+    // several fit (twins, or titles that changed) the nearest one.
+    let saved_windows: Vec<(&str, cf_core::Rect)> =
+        p.saved.iter().map(|w| (w.title.as_str(), w.rect)).collect();
+    let open_windows: Vec<(&str, cf_core::Rect)> =
+        current.iter().map(|w| (w.title.as_str(), w.rect)).collect();
+    let pairs: Vec<(&WindowState, &DiscoveredWindow)> =
+        pairing::pair(&saved_windows, &open_windows)
+            .into_iter()
+            .map(|(s, o)| (p.saved[s], current[o]))
+            .collect();
+
+    let (mut placed, mut denied, mut failed) = (0usize, 0usize, 0usize);
+    for (saved, win) in &pairs {
+        let target = window_open::resolved_target(saved, monitors);
+        // After an early placement, a window that stayed put needs no second
+        // synchronous placement call when settling finishes.
+        if p.placed_early && win.rect == target && win.display_state == saved.display_state {
+            placed += 1;
+            desktop.placed(saved, win.hwnd);
+            continue;
+        }
+        match desktop.place(win.hwnd, target, saved.display_state) {
+            Ok(()) => {
+                placed += 1;
+                desktop.placed(saved, win.hwnd);
+            }
+            Err(PlaceError::AccessDenied) => denied += 1,
+            Err(PlaceError::Other(e)) => {
+                tracing::warn!(app = %app_id, error = %e, "could not place window");
+                failed += 1;
+            }
+        }
+    }
+
+    let total = p.saved.len();
+    if denied > 0 {
+        return report(
+            RestoreStatus::RequiresUserIntervention,
+            Some("ACCESS_DENIED"),
+            format!(
+                "{denied} window(s) belong to an app running as administrator and can't be moved; run ContextFlow as administrator or move them yourself"
+            ),
+        );
+    }
+    if failed > 0 && placed == 0 {
+        return report(
+            RestoreStatus::Failed,
+            Some("PLACE_FAILED"),
+            "the windows opened but could not be moved".into(),
+        );
+    }
+    if failed > 0 || placed < total {
+        return report(
+            RestoreStatus::PartialSuccess,
+            Some("FEWER_WINDOWS"),
+            format!(
+                "arranged {placed} of {total} saved window(s); the app only opened {} (ContextFlow can't yet reopen individual documents or tabs)",
+                current.len()
+            ),
+        );
+    }
+    report(
+        RestoreStatus::Success,
+        None,
+        format!("{how}; {placed} window(s) arranged"),
+    )
+}

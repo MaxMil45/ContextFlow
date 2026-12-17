@@ -231,7 +231,16 @@ pub fn is_installed(path: &Path) -> bool {
 /// answer. Starts each for a moment.
 pub fn profile_paths() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
-    for shell in ["powershell.exe", "pwsh.exe"] {
+    // Full paths only: a bare name would be looked up in the working directory
+    // and on PATH first. PowerShell 7 is looked for in its default MSI folder.
+    let pwsh = std::env::var_os("ProgramFiles").map(|p| {
+        PathBuf::from(p)
+            .join("PowerShell")
+            .join("7")
+            .join("pwsh.exe")
+    });
+    let shells = [Some(crate::shortcut::system_powershell()), pwsh];
+    for shell in shells.into_iter().flatten().filter(|s| s.is_file()) {
         let mut cmd = std::process::Command::new(shell);
         cmd.args([
             "-NoProfile",

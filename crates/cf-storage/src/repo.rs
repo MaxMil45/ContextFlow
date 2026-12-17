@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
@@ -200,8 +200,8 @@ pub(crate) fn is_unique_violation(e: &rusqlite::Error) -> bool {
     matches!(
         e,
         rusqlite::Error::SqliteFailure(f, _)
-            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-                || f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            if f.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                || f.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
     )
 }
 
@@ -299,8 +299,7 @@ fn publish_no_overwrite(tmp: &Path, dest: &Path) -> std::io::Result<()> {
 /// Before a newer ContextFlow changes the schema of an existing database, keep
 /// a consistent copy next to it (`contextflow.db.before-schema-8.bak`), so an
 /// update can always be undone. A new, empty database needs none.
-fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+fn backup_before_migrating(conn: &Connection, path: &Path, current: i64) -> Result<()> {
     let latest = migrations::latest_version();
     if current <= 0 || current >= latest {
         return Ok(());
@@ -319,13 +318,21 @@ fn backup_before_migrating(conn: &Connection, path: &Path) -> Result<()> {
         "{name}.before-schema-{latest}.{}.tmp",
         uuid::Uuid::new_v4()
     ));
-    let tmp_str = path_utf8(&tmp)?;
-    let vacuum_res = conn.execute("VACUUM INTO ?1", [tmp_str]);
-    if let Err(e) = vacuum_res {
-        remove_sqlite_files(&tmp);
-        return Err(e.into());
-    }
-    if let Err(e) = scrub_backup_secrets(&tmp) {
+    let work = private_work_dir()?;
+    let staged = work.join("migration.db");
+    let prepared = (|| -> Result<()> {
+        conn.execute("VACUUM INTO ?1", [path_utf8(&staged)?])?;
+        scrub_backup_secrets(&staged)?;
+        std::fs::copy(&staged, &tmp)?;
+        if !check_file(&tmp)?.is_empty() {
+            return Err(StorageError::Integrity(
+                "pre-migration copy failed integrity check".into(),
+            ));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    if let Err(e) = prepared {
         remove_sqlite_files(&tmp);
         return Err(e);
     }
@@ -377,16 +384,79 @@ impl Database {
         // Set busy_timeout before backup_before_migrating so VACUUM INTO waits
         // on concurrent openers instead of failing immediately with SQLITE_BUSY.
         conn.busy_timeout(Duration::from_secs(5))?;
-        backup_before_migrating(&conn, path)?;
-        Self::init(conn)
+        // Read once and shared by the backup and migration steps below.
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        backup_before_migrating(&conn, path, version)?;
+        Self::init(conn, version)
+    }
+
+    /// Open a database that this process (or another copy of the app) has
+    /// already opened with [`Database::open`], for the many short-lived
+    /// connections a running app makes.
+    ///
+    /// It skips what only the first open needs: creating the folder, switching
+    /// to WAL mode (kept in the file itself) and the migration step, leaving
+    /// the per-connection settings and one `user_version` read. A database that
+    /// is missing or needs migrating takes the full [`Database::open`] path, and
+    /// one written by a newer version is refused, exactly as with `open`.
+    pub fn open_existing(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Self::open(path);
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let latest = migrations::latest_version();
+        if version > latest {
+            return Err(StorageError::UnsupportedSchema {
+                found: version,
+                supported: latest,
+            });
+        }
+        if version != latest {
+            drop(conn);
+            return Self::open(path);
+        }
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        Ok(Self { conn })
+    }
+
+    /// Open the database for reading only (no write, no migration, no WAL
+    /// switch): for checks and diagnostics that must not change the file. A
+    /// database that is not at this version's schema is refused.
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let latest = migrations::latest_version();
+        if version > latest {
+            return Err(StorageError::UnsupportedSchema {
+                found: version,
+                supported: latest,
+            });
+        }
+        if version != latest {
+            return Err(StorageError::Conflict(format!(
+                "the database is at schema {version}, and opening it read-only cannot update it to {latest}"
+            )));
+        }
+        Ok(Self { conn })
     }
 
     /// Private in-memory database, for tests and dry runs.
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, 0)
     }
 
-    fn init(mut conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection, version: i64) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         // Switching a brand-new database into WAL mode requires an exclusive
         // lock and SQLite can return SQLITE_BUSY immediately if two processes
@@ -410,9 +480,7 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
-        // Cheap when the schema is current (one pragma read), and it refuses a
-        // database written by a newer version.
-        migrations::run(&mut conn)?;
+        migrations::run(&mut conn, version)?;
         Ok(Self { conn })
     }
 
@@ -977,6 +1045,28 @@ impl Database {
         self.raw_snapshot(context_id, version)?.into_snapshot()
     }
 
+    /// Stream the latest snapshots for search without retaining all payloads.
+    pub fn visit_latest_snapshots(&self, mut visit: impl FnMut(String, Snapshot)) -> Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.context_id, s.version_number, s.created_at, s.snapshot_hash,
+                    s.capture_status, s.payload_json, c.name
+             FROM contexts c JOIN context_snapshots s ON s.id = (
+                SELECT id FROM context_snapshots WHERE context_id = c.id
+                ORDER BY version_number DESC LIMIT 1
+             )
+             WHERE c.is_archived = 0 ORDER BY c.updated_at DESC, c.name",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let raw = RawSnapshot::from_row(row)?;
+            match raw.into_snapshot() {
+                Ok(snap) => visit(row.get(7)?, snap),
+                Err(_) => tracing::warn!("skipping unreadable snapshot in search"),
+            }
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------ deletion / retention
 
     /// Permanently delete one snapshot and its restore history. Version numbers
@@ -1083,11 +1173,25 @@ impl Database {
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
     ) -> Result<Vec<u32>> {
+        self.prune_within(context_id, policy, now, None)
+    }
+
+    /// [`Self::prune`], but only deleting versions in `allowed` (when given):
+    /// the ones the person reviewed. A version that has since stopped being a
+    /// candidate is kept, and so is one that became a candidate after review.
+    pub fn prune_within(
+        &mut self,
+        context_id: ContextId,
+        policy: &RetentionPolicy,
+        now: DateTime<Utc>,
+        allowed: Option<&[u32]>,
+    ) -> Result<Vec<u32>> {
         let versions = with_immediate_tx(&self.conn, |conn| {
             let versions: Vec<u32> = self
                 .retention_candidates(context_id, policy, now)?
                 .into_iter()
                 .map(|s| s.version)
+                .filter(|v| allowed.is_none_or(|a| a.contains(v)))
                 .collect();
             for v in &versions {
                 conn.execute(
@@ -1121,20 +1225,45 @@ impl Database {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        // Write to a sibling temp file and scrub secrets BEFORE publishing to
-        // `dest`, so plaintext secrets never appear at `dest` (even briefly,
-        // e.g. in a synced folder or on crash).
+        // The copy is made and scrubbed in a private folder on this computer,
+        // never in `dest`'s folder, which may be synced to the cloud: the
+        // plaintext secrets (`env_json`) must never be written where a sync
+        // client can pick them up, even briefly or after a crash. Only the
+        // scrubbed, checked file is then copied next to `dest` and published.
+        let work = private_work_dir()?;
+        let staged = work.join("backup.db");
         let name = dest
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("contextflow.db");
         let tmp = dest.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4()));
-        let tmp_str = path_utf8(&tmp)?;
-        if let Err(e) = self.conn.execute("VACUUM INTO ?1", [tmp_str]) {
-            remove_sqlite_files(&tmp);
-            return Err(e.into());
-        }
-        if let Err(e) = scrub_backup_secrets(&tmp) {
+        let prepared = (|| -> Result<()> {
+            self.conn.execute("VACUUM INTO ?1", [path_utf8(&staged)?])?;
+            scrub_backup_secrets(&staged)?;
+            // Checked read-only, so the file stays the single-file copy it
+            // was written as (opening it normally would switch it to WAL
+            // mode), and a damaged copy is never put at `dest`.
+            let problems = check_file(&staged)?;
+            if !problems.is_empty() {
+                return Err(StorageError::Integrity(format!(
+                    "the backup failed its integrity check: {}",
+                    problems.join("; ")
+                )));
+            }
+            std::fs::copy(&staged, &tmp)?;
+            // And again where it will be published, so a bad copy (full disk,
+            // flaky share) is caught before it counts as a backup.
+            let problems = check_file(&tmp)?;
+            if !problems.is_empty() {
+                return Err(StorageError::Integrity(format!(
+                    "the backup copy failed its integrity check: {}",
+                    problems.join("; ")
+                )));
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&work);
+        if let Err(e) = prepared {
             remove_sqlite_files(&tmp);
             return Err(e);
         }
@@ -1175,6 +1304,30 @@ impl Database {
             payload_parses,
         })
     }
+}
+
+/// A new, empty folder under the system's temporary folder, for work that must
+/// not happen next to a file that may be synced elsewhere.
+fn private_work_dir() -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("contextflow-backup-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir)?;
+    Ok(dir)
+}
+
+/// Run SQLite's integrity check on the database file at `path` without
+/// changing it (opened read-only, so no journal mode switch, no sidecar files).
+/// Empty when healthy.
+pub fn check_file(path: &Path) -> Result<Vec<String>> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let mut stmt = conn.prepare("PRAGMA integrity_check")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().filter(|r| r != "ok").collect())
 }
 
 /// Best-effort cleanup of a SQLite database file and any `-wal`/`-shm` sidecars.

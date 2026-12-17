@@ -26,9 +26,22 @@ const chrome = {
     onRemoved: ev("wr"),
   },
   tabs: {
+    get: async (id) => {
+      const t = tabs.find((x) => x.id === id);
+      if (!t) throw new Error("no such tab");
+      return { ...t };
+    },
     update: async (id, props) => {
       updates.push([id, props.pinned]);
       tabs.find((t) => t.id === id).pinned = true;
+    },
+    // Like the browser: the tab leaves its place and the others close up.
+    move: async (id, { index }) => {
+      const t = tabs.find((x) => x.id === id);
+      const row = tabs.filter((x) => x.windowId === t.windowId).sort((a, b) => a.index - b.index);
+      row.splice(row.indexOf(t), 1);
+      row.splice(index, 0, t);
+      row.forEach((x, i) => (x.index = i));
     },
     remove: async (id) => {
       removed.push(id);
@@ -195,7 +208,8 @@ vm.runInContext(src, ctx);
   assert.deepStrictEqual(grouped, [[[51], null], [[52], 102]], JSON.stringify(grouped));
 
   // The browser started with no window in this profile and put back its own
-  // pinned tab: ContextFlow's copy of that address is closed, not pinned too.
+  // pinned tab: ContextFlow's copy of that address is neither pinned too nor
+  // closed (it can't be told for sure from a tab the person was using).
   // A pinned tab with the address in another window doesn't count.
   tabs.length = 0;
   tabs.push(
@@ -203,18 +217,192 @@ vm.runInContext(src, ctx);
     { id: 62, windowId: 3, url: "https://github.com/me/repo", pinned: false, groupId: -1 },
     { id: 63, windowId: 4, url: "https://elsewhere.example/", pinned: true, groupId: -1 },
     { id: 64, windowId: 3, url: "https://elsewhere.example/", pinned: false, groupId: -1 },
+    // Same address once normalised, but a different page or the tab in front:
+    // never closed (nor pinned twice).
+    { id: 65, windowId: 3, url: "https://app.example/#/b", pinned: false, groupId: -1 },
+    { id: 66, windowId: 3, url: "https://app.example/#/a", pinned: true, groupId: -1 },
+    { id: 67, windowId: 3, url: "https://front.example/", pinned: false, active: true, groupId: -1 },
+    { id: 68, windowId: 3, url: "https://front.example/", pinned: true, groupId: -1 },
+    // Asked for #new, but both tabs show #old: an existing page, left alone.
+    { id: 69, windowId: 3, url: "https://spa.example/#old", pinned: false, groupId: -1 },
+    { id: 70, windowId: 3, url: "https://spa.example/#old", pinned: true, groupId: -1 },
   );
   updates.length = 0;
   portListener({
     type: "pin",
     id: "twin",
     browser: "chrome",
-    urls: ["https://github.com/me/repo", "https://elsewhere.example/"],
+    urls: [
+      "https://github.com/me/repo",
+      "https://elsewhere.example/",
+      "https://app.example/",
+      "https://front.example/",
+      "https://spa.example/#new",
+    ],
   });
   await new Promise((r) => setTimeout(r, 450));
-  assert.deepStrictEqual(removed, [62], JSON.stringify(removed));
+  assert.deepStrictEqual(removed, [], JSON.stringify(removed));
   assert.deepStrictEqual(updates, [[64, true]], JSON.stringify(updates));
-  assert.deepStrictEqual(tabs.filter((t) => t.windowId === 3).map((t) => [t.id, t.pinned]), [[61, true], [64, true]]);
+  assert.deepStrictEqual(
+    tabs.filter((t) => t.windowId === 3).map((t) => [t.id, t.pinned]),
+    [[61, true], [62, false], [64, true], [65, false], [66, true], [67, false], [68, true], [69, false], [70, true]],
+  );
+
+  // An identical pinned/unpinned pair that was already open is the person's:
+  // nothing is closed, even though the address matches exactly.
+  tabs.length = 0;
+  tabs.push(
+    { id: 71, windowId: 6, url: "https://old.example/", pinned: true, groupId: -1 },
+    { id: 72, windowId: 6, url: "https://old.example/", pinned: false, groupId: -1 },
+  );
+  removed.length = 0;
+  portListener({ type: "pin", id: "old-pair", browser: "chrome", urls: ["https://old.example/"] });
+  await new Promise((r) => setTimeout(r, 450));
+  assert.deepStrictEqual(removed, [], JSON.stringify(removed));
+
+  // Two pages of one web app (`#a` and `#b`): each is pinned, none closed.
+  tabs.length = 0;
+  tabs.push(
+    { id: 81, windowId: 5, index: 0, url: "https://spa2.example/#a", pinned: false, groupId: -1 },
+    { id: 82, windowId: 5, index: 1, url: "https://spa2.example/#b", pinned: false, groupId: -1 },
+  );
+  updates.length = 0;
+  removed.length = 0;
+  portListener({ type: "pin", id: "frags", browser: "chrome", urls: ["https://spa2.example/#a", "https://spa2.example/#b"] });
+  await new Promise((r) => setTimeout(r, 450));
+  assert.deepStrictEqual(updates, [[81, true], [82, true]], JSON.stringify(updates));
+  assert.deepStrictEqual(removed, [], JSON.stringify(removed));
+
+  // An address saved without a fragment takes the tab without one, not a
+  // `#a` page of the same app.
+  tabs.length = 0;
+  tabs.push(
+    { id: 111, windowId: 8, index: 0, url: "https://g.example/#a", pinned: false, groupId: -1 },
+    { id: 112, windowId: 8, index: 1, url: "https://g.example/", pinned: false, groupId: -1 },
+  );
+  updates.length = 0;
+  portListener({ type: "pin", id: "plain", browser: "chrome", urls: ["https://g.example/"] });
+  await new Promise((r) => setTimeout(r, 450));
+  assert.deepStrictEqual(updates, [[112, true]], JSON.stringify(updates));
+
+  // Reordering keeps the person's own pinned tabs (X, Y) where they are and
+  // puts the restored ones in the saved order around them.
+  tabs.length = 0;
+  tabs.push(
+    { id: 101, windowId: 7, index: 0, url: "https://a.example/", pinned: false, groupId: -1 },
+    { id: 102, windowId: 7, index: 1, url: "https://x.example/", pinned: true, groupId: -1 },
+    { id: 103, windowId: 7, index: 2, url: "https://b.example/", pinned: false, groupId: -1 },
+    { id: 104, windowId: 7, index: 3, url: "https://y.example/", pinned: true, groupId: -1 },
+    { id: 105, windowId: 7, index: 4, url: "https://c.example/", pinned: false, groupId: -1 },
+  );
+  portListener({
+    type: "pin",
+    id: "order",
+    browser: "chrome",
+    urls: ["https://c.example/", "https://b.example/", "https://a.example/"],
+  });
+  await new Promise((r) => setTimeout(r, 450));
+  assert.deepStrictEqual(
+    [...tabs].sort((a, b) => a.index - b.index).map((t) => t.id),
+    [105, 102, 103, 104, 101],
+  );
+
+  // ----------------------------------------------- fragments, groups, moves
+  const settle = () => new Promise((r) => setTimeout(r, 450));
+  const state = (expr) => JSON.parse(vm.runInContext(`JSON.stringify(${expr})`, ctx));
+
+  // The pinned tab of `/#a` that another entry asks for by name is not the
+  // "twin" of the bare `/`: `/` pins its own tab and `/#a` keeps waiting.
+  tabs.length = 0;
+  tabs.push(
+    { id: 401, windowId: 9, index: 0, url: "https://t.example/#a", pinned: true, groupId: -1 },
+    { id: 402, windowId: 9, index: 1, url: "https://t.example/", pinned: false, groupId: -1 },
+  );
+  updates.length = 0;
+  portListener({ type: "pin", id: "frag-twin", browser: "chrome", urls: ["https://t.example/", "https://t.example/#a"] });
+  await settle();
+  assert.deepStrictEqual(updates, [[402, true]], JSON.stringify(updates));
+  // `/#a` is still waited for: it was not marked as done by the twin.
+  assert.deepStrictEqual(
+    state("pinRequests.filter((r) => r.id === 'frag-twin').map((r) => r.exactUrls)"),
+    [["https://t.example/#a"]],
+  );
+
+  // A tab that is in a group is the person's own: it is not pinned (that would
+  // pull it out of its group); the ungrouped tab that appears later is.
+  tabs.length = 0;
+  tabs.push({ id: 411, windowId: 9, index: 0, url: "https://gg.example/", pinned: false, groupId: 55 });
+  updates.length = 0;
+  portListener({ type: "pin", id: "grouped-pin", browser: "chrome", urls: ["https://gg.example/"] });
+  await settle();
+  assert.deepStrictEqual(updates, [], JSON.stringify(updates));
+  tabs.push({ id: 412, windowId: 9, index: 1, url: "https://gg.example/", pinned: false, groupId: -1 });
+  listeners.tc.forEach((f) => f());
+  await settle();
+  assert.deepStrictEqual(updates, [[412, true]], JSON.stringify(updates));
+
+  // Groups: the bare address does not take the tab of `/#a` that the group
+  // also asks for by name; `/#a` gets its tab and `/` keeps waiting.
+  tabs.length = 0;
+  tabs.push({ id: 701, windowId: 9, index: 0, url: "https://grp.example/#a", pinned: false, groupId: -1 });
+  grouped.length = 0;
+  portListener({
+    type: "pin", id: "frag-group", browser: "chrome", urls: [],
+    groups: [{ title: "G", color: "blue", urls: ["https://grp.example/", "https://grp.example/#a"] }],
+  });
+  await settle();
+  assert.deepStrictEqual(grouped, [[[701], null]], JSON.stringify(grouped));
+  assert.deepStrictEqual(
+    state("pinRequests.filter((r) => r.id === 'frag-group').map((r) => r.groups[0].exactUrls)"),
+    [["https://grp.example/"]],
+  );
+
+  // Tabs that are already in their places are not moved, and a request that is
+  // finished is dropped.
+  const moves = [];
+  let failMoves = 0;
+  const realMove = chrome.tabs.move;
+  chrome.tabs.move = async (id, opts) => {
+    moves.push([id, opts.index]);
+    if (failMoves > 0) {
+      failMoves--;
+      throw new Error("tab busy");
+    }
+    return realMove(id, opts);
+  };
+  tabs.length = 0;
+  tabs.push(
+    { id: 501, windowId: 6, index: 0, url: "https://one.example/", pinned: false, groupId: -1 },
+    { id: 502, windowId: 6, index: 1, url: "https://two.example/", pinned: false, groupId: -1 },
+  );
+  portListener({ type: "pin", id: "in-place", browser: "chrome", urls: ["https://one.example/", "https://two.example/"] });
+  await settle();
+  assert.deepStrictEqual(moves, [], "tabs already in order are not moved");
+  assert.deepStrictEqual(state("pinRequests.filter((r) => r.id === 'in-place').length"), 0, "a finished request is dropped");
+
+  // A failed move stops the arrangement and it is tried again from what is
+  // there, until the tabs are in order.
+  tabs.length = 0;
+  tabs.push(
+    { id: 601, windowId: 5, index: 0, url: "https://second.example/", pinned: false, groupId: -1 },
+    { id: 602, windowId: 5, index: 1, url: "https://first.example/", pinned: false, groupId: -1 },
+  );
+  moves.length = 0;
+  failMoves = 1;
+  portListener({ type: "pin", id: "retry-move", browser: "chrome", urls: ["https://first.example/", "https://second.example/"] });
+  await settle();
+  assert.strictEqual(moves.length, 1, JSON.stringify(moves));
+  assert.deepStrictEqual(
+    state("pinRequests.filter((r) => r.id === 'retry-move').map((r) => r.needsReorder)"),
+    [true],
+    "the arrangement is kept to try again",
+  );
+  assert.strictEqual(tabs.find((t) => t.id === 602).index, 1, "nothing moved yet");
+  await vm.runInContext("applyPins()", ctx);
+  assert.strictEqual(tabs.find((t) => t.id === 602).index, 0, "first URL moved to slot 0");
+  assert.strictEqual(tabs.find((t) => t.id === 601).index, 1);
+  assert.deepStrictEqual(state("pinRequests.filter((r) => r.id === 'retry-move').length"), 0);
+  chrome.tabs.move = realMove;
 
   // MV3 service worker restart: persisted session state is restored on startup,
   // re-sent seen requests don't wipe storage, and deleted groups recover cleanly.
@@ -254,8 +442,13 @@ vm.runInContext(src, ctx);
         },
         move: async (id, { index }) => {
           swMoves.push([id, index]);
+          // Like the browser: the tab leaves its place and the others close up.
           const t = swTabs.find((x) => x.id === id);
-          if (t) t.index = index;
+          if (!t) return;
+          const row = swTabs.filter((x) => x.windowId === t.windowId).sort((a, b) => a.index - b.index);
+          row.splice(row.indexOf(t), 1);
+          row.splice(index, 0, t);
+          row.forEach((x, i) => (x.index = i));
         },
         group: async () => 200,
         onCreated: ev("tc2"), onRemoved: ev("tr2"), onMoved: ev("tm2"), onAttached: ev("ta2"),
@@ -332,4 +525,6 @@ vm.runInContext(src, ctx);
   }
 
   console.log("extension pinning and groups: all checks passed");
+  // Unfinished requests keep a retry timer alive until they expire.
+  process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

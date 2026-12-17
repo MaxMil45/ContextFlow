@@ -2,6 +2,8 @@
 //! that folder, that note?". Looks at the newest snapshot of every workspace
 //! that isn't archived. Everything stays local; nothing is indexed elsewhere.
 
+use std::collections::HashSet;
+
 use cf_core::SnapshotPayload;
 use cf_storage::Database;
 
@@ -73,19 +75,14 @@ pub fn search(db: &Database, query: &str) -> anyhow::Result<Vec<Hit>> {
             .position(|x| *x == k)
     };
     let mut hits = Vec::new();
-    for ctx in db.list_contexts(false)? {
-        let Ok(snap) = db.get_snapshot(ctx.id, None) else {
-            continue;
-        };
+    db.visit_latest_snapshots(|name, snap| {
+        let workspace_id = snap.context_id.to_string();
+        let mut seen: HashSet<(&'static str, String)> = HashSet::new();
         for (kind, text, detail) in items(&snap.payload) {
-            if matches(&words, &text, detail.as_deref())
-                && !hits.iter().any(|h: &Hit| {
-                    h.workspace_id == ctx.id.to_string() && h.kind == kind && h.text == text
-                })
-            {
+            if matches(&words, &text, detail.as_deref()) && seen.insert((kind, text.clone())) {
                 hits.push(Hit {
-                    workspace_id: ctx.id.to_string(),
-                    workspace: ctx.name.clone(),
+                    workspace_id: workspace_id.clone(),
+                    workspace: name.clone(),
                     version: snap.version,
                     kind,
                     text,
@@ -93,7 +90,7 @@ pub fn search(db: &Database, query: &str) -> anyhow::Result<Vec<Hit>> {
                 });
             }
         }
-    }
+    })?;
     hits.sort_by_key(|h| rank(h.kind));
     hits.truncate(MAX_HITS);
     Ok(hits)
@@ -157,5 +154,19 @@ mod tests {
             search(&db, "c").unwrap().is_empty(),
             "one letter is too short"
         );
+    }
+
+    #[test]
+    fn duplicate_items_in_one_workspace_are_deduplicated() {
+        let mut db = Database::open_in_memory().unwrap();
+        let a = db.create_context("Docs", None).unwrap();
+        let payload = SnapshotPayload {
+            notes: vec!["deploy checklist".into(), "deploy checklist".into()],
+            ..Default::default()
+        };
+        db.create_snapshot(a.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        let hits = search(&db, "deploy").unwrap();
+        assert_eq!(hits.len(), 1);
     }
 }

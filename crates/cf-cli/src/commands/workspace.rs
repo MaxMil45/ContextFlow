@@ -1,8 +1,7 @@
 //! `contextflow workspace ...`
 
 use anyhow::{bail, Result};
-use cf_cli::session::Paths;
-use cf_cli::{icons, shortcut};
+use cf_app::session::Paths;
 use cf_storage::Database;
 
 use super::util::{fmt_versions, require_yes};
@@ -16,23 +15,24 @@ pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> 
             println!("Created workspace '{}' ({})", ctx.name, ctx.id);
         }
         WorkspaceCmd::List { all } => {
-            let contexts = db.list_contexts(all)?;
-            if contexts.is_empty() {
+            let overview = db.list_overview(all)?;
+            if overview.is_empty() {
                 println!("No workspaces yet. Create one with: contextflow workspace create <name>");
             }
-            for c in contexts {
+            for o in overview {
+                let c = &o.context;
                 let snaps = db.list_snapshots(c.id)?;
                 println!(
                     "{:<32} {:<6} {:>3} snapshot(s)  {}{}{}",
                     c.name,
-                    snaps
-                        .first()
+                    o.latest
+                        .as_ref()
                         .map(|s| format!("v{}", s.version))
                         .unwrap_or_else(|| "-".into()),
                     snaps.len(),
                     c.updated_at.format("%Y-%m-%d %H:%M"),
                     if c.is_archived { "  [archived]" } else { "" },
-                    if db.is_trusted(c.id)? {
+                    if o.is_trusted {
                         ""
                     } else {
                         "  [needs approval]"
@@ -50,12 +50,14 @@ pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> 
             dry_run,
         } => remove(db, &name, apps, &tabs, &folders, repos, version, dry_run)?,
         WorkspaceCmd::Rename { name, new_name } => {
-            let ctx = db.find_context(&name)?;
-            let renamed = db.rename_context(ctx.id, &new_name)?;
-            println!("Renamed '{}' to '{}'", ctx.name, renamed.name);
+            let out = cf_app::workspace::rename_workspace(db, &name, &new_name, None)?;
             println!(
-                "An existing desktop icon keeps working; re-create it to give it the new name."
+                "Renamed '{}' to '{}'",
+                out.previous_name, out.workspace.name
             );
+            if let Some(err) = out.icon_error {
+                eprintln!("warning: renamed, but its desktop icon kept its old name: {err}");
+            }
         }
         WorkspaceCmd::Archive { name } => {
             let ctx = db.find_context(&name)?;
@@ -78,28 +80,17 @@ pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> 
                 yes,
                 &format!("workspace '{}' and its {n} snapshot(s)", ctx.name),
             )?;
-            let id = ctx.id.to_string();
-            // Look before deleting; a failed lookup must not block the delete.
-            let shortcuts = if keep_shortcuts {
-                Vec::new()
+            let out = cf_app::workspace::delete_workspace(db, &paths.db, &name, !keep_shortcuts)?;
+            println!(
+                "Deleted workspace '{}' and {} snapshot(s)",
+                out.workspace_name, out.snapshot_count
+            );
+            if let Some(err) = out.shortcut_error {
+                eprintln!("warning: the workspace is deleted, but its icon was not removed: {err}");
             } else {
-                shortcut::find_for_workspace(&id, None).unwrap_or_else(|e| {
-                    eprintln!("warning: could not look for desktop icons: {e:#}");
-                    Vec::new()
-                })
-            };
-            db.delete_context(ctx.id)?;
-            icons::clear_custom_icon(&icons::icon_dir(&paths.db), &id);
-            println!("Deleted workspace '{}' and {n} snapshot(s)", ctx.name);
-            match shortcut::recycle(&shortcuts) {
-                Ok(()) => {
-                    for s in &shortcuts {
-                        println!("Moved the desktop icon to the Recycle Bin: {}", s.display());
-                    }
+                for s in &out.shortcuts_removed {
+                    println!("Moved the desktop icon to the Recycle Bin: {}", s.display());
                 }
-                Err(e) => eprintln!(
-                    "warning: the workspace is deleted, but its icon was not removed: {e:#}"
-                ),
             }
         }
         WorkspaceCmd::Trust {
@@ -152,6 +143,9 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
         println!("  {:<20} {}", p.application_id, p.executable_path);
         if let Some(aumid) = &p.aumid {
             println!("  {:<20} store package (AUMID): {aumid}", "");
+        }
+        if let Some(instead) = &p.starts_instead {
+            println!("  {:<20} started through: {instead}", "");
         }
         if !p.arguments.is_empty() {
             println!("  {:<20} arguments: {}", "", p.arguments);

@@ -1,7 +1,7 @@
 //! `contextflow`: command-line front end to the ContextFlow engine.
 //!
-//! The CLI is a thin layer: all behaviour lives in the library crates so the
-//! Tauri desktop app (Phase 5) can reuse it unchanged. This file only defines
+//! The CLI is a thin layer: all behaviour lives in `cf-app` and the library
+//! crates so the Tauri desktop app reuses it unchanged. This file only defines
 //! the command-line arguments and dispatches to `commands::*`.
 
 mod commands;
@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 
-use cf_cli::logging;
-use cf_cli::session::{self, Paths};
+use cf_app::logging;
+use cf_app::session::{self, Paths};
 use cf_config::Config;
 use cf_core::redact;
 use cf_storage::Database;

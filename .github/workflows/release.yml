@@ -6,19 +6,30 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only by default; only the job that publishes the release can write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Everything CI checks (format, lints, tests, bindings, the extension, the
+  # minimum Rust, dependency advisories). Nothing is built for release, let
+  # alone published, if any of it fails.
+  check:
+    name: CI checks
+    uses: ./.github/workflows/ci.yml
+
   installer:
     name: installer (Windows, per-user NSIS)
+    needs: check
     runs-on: windows-latest
+    permissions:
+      contents: write
     # The tag reaches scripts only through this variable, never pasted into
     # their text, so a tag name can't inject a command.
     env:
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # A tag must look like a version and match the version in all three
       # places it is written, or the installer would be named and labelled with
@@ -34,7 +45,14 @@ jobs:
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $npm = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
           $tauri = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          "tag $tag, Cargo.toml $cargo, app/package.json $npm, tauri.conf.json $tauri"
+          # The extension has its own version number; it only has to be a plain
+          # dotted version, since the browser refuses to load anything else.
+          $ext = (Get-Content extensions/browser/manifest.json -Raw | ConvertFrom-Json).version
+          "tag $tag, Cargo.toml $cargo, app/package.json $npm, tauri.conf.json $tauri, extension $ext"
+          if ($ext -notmatch '^\d+(\.\d+){0,3}$') {
+            Write-Error "extensions/browser/manifest.json has the version '$ext', which a browser will not accept."
+            exit 1
+          }
           if ($tag -ne $cargo -or $tag -ne $npm -or $tag -ne $tauri) {
             Write-Error "The tag and the versions in the code differ: set all three to $tag, or tag v$cargo."
             exit 1
@@ -47,9 +65,9 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -80,7 +98,7 @@ jobs:
           } | Set-Content -Encoding ascii dist-release/SHA256SUMS.txt
           Get-Content dist-release/SHA256SUMS.txt
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: dist-release/*
           generate_release_notes: true

@@ -121,14 +121,18 @@ impl Database {
                     payload_json,
                 });
             }
-            Ok(ExportedWorkspace {
+            let ws = ExportedWorkspace {
                 name,
                 description,
                 created_at: parse_ts(&created_at)?,
                 is_archived: archived != 0,
                 last_version,
                 snapshots,
-            })
+            };
+            // An export is often the safety copy made before deleting: one that
+            // could not be imported again must not be written at all.
+            Self::validate_import(&ws, None)?;
+            Ok(ws)
         })
     }
 

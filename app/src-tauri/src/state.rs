@@ -45,6 +45,11 @@ impl AppState {
         let db_override = std::env::var_os("CONTEXTFLOW_DB").map(PathBuf::from);
         let paths = session::resolve_paths(db_override, config_path, &config)?;
         let log_guard = cf_app::logging::init(&config.logging, &paths.logs);
+        // Ensure the database exists, WAL mode is active, and schema migrations
+        // run once at startup instead of lazily on the first UI command.
+        if let Err(e) = cf_storage::Database::open(&paths.db) {
+            tracing::warn!("database initialization at startup failed: {e}");
+        }
         Ok(Self {
             paths,
             config: RwLock::new(config),
@@ -102,7 +107,10 @@ impl AppState {
     /// A copy of the current settings. Settings can change while the app runs
     /// (the Settings screen), so commands read them per call.
     pub fn config(&self) -> Config {
-        self.config.read().expect("config lock poisoned").clone()
+        self.config
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Write `config` to `config.toml` and use it from now on. The file is
@@ -111,7 +119,7 @@ impl AppState {
     /// config.
     pub fn save_config(&self, config: Config) -> Result<()> {
         config.validate()?;
-        let mut guard = self.config.write().expect("config lock poisoned");
+        let mut guard = self.config.write().unwrap_or_else(|p| p.into_inner());
         let path = &self.paths.config;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
@@ -129,4 +137,11 @@ impl AppState {
         *guard = config;
         Ok(())
     }
+}
+
+/// Centralized database opener for all Tauri commands and background workers.
+/// Startup initializes and migrates the database once in [`AppState::load`],
+/// so subsequent per-command opens use [`cf_storage::Database::open_existing`].
+pub(crate) fn open_db(path: &std::path::Path) -> cf_storage::Result<cf_storage::Database> {
+    cf_storage::Database::open_existing(path)
 }

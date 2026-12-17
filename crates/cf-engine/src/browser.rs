@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use cf_browser::{is_restorable_url, normalize_url, BrowserAppState};
+use cf_browser::{is_restorable_url, page_key, BrowserAppState};
 use cf_core::RestoreStatus;
 use cf_core::{ApplicationState, MonitorInfo, WindowState};
 
@@ -114,13 +114,31 @@ pub(crate) fn tab_state(app: &ApplicationState) -> Option<BrowserAppState> {
     BrowserAppState::from_value(&app.adapter_state).filter(|s| s.tab_count() > 0)
 }
 
-/// The addresses about to be opened whose saved tab was pinned, in order.
-fn pinned_among(window: &cf_browser::SavedWindow, opening: &[String]) -> Vec<String> {
-    let opening: HashSet<String> = opening.iter().map(|u| normalize_url(u)).collect();
+/// The saved tabs that will actually be opened: those whose page is in
+/// `opening`, once per page (the first one saved, the same one `plan_tabs`
+/// opens). A page saved twice must not ask for a second pin or group slot that
+/// nothing will fill.
+fn tabs_opening<'a>(
+    window: &'a cf_browser::SavedWindow,
+    opening: &[String],
+) -> Vec<&'a cf_browser::SavedTab> {
+    let opening: HashSet<String> = opening.iter().map(|u| page_key(u)).collect();
+    let mut seen = HashSet::new();
     window
         .tabs
         .iter()
-        .filter(|t| t.pinned && opening.contains(&normalize_url(&t.url)))
+        .filter(|t| {
+            let key = page_key(&t.url);
+            opening.contains(&key) && seen.insert(key)
+        })
+        .collect()
+}
+
+/// The addresses about to be opened whose saved tab was pinned, in order.
+fn pinned_among(window: &cf_browser::SavedWindow, opening: &[String]) -> Vec<String> {
+    tabs_opening(window, opening)
+        .into_iter()
+        .filter(|t| t.pinned)
         .map(|t| t.url.clone())
         .collect()
 }
@@ -133,12 +151,10 @@ fn groups_among(
     window: &cf_browser::SavedWindow,
     opening: &[String],
 ) -> Vec<cf_browser::request::GroupRequest> {
-    let opening: HashSet<String> = opening.iter().map(|u| normalize_url(u)).collect();
     let mut groups: Vec<cf_browser::request::GroupRequest> = Vec::new();
-    for tab in window
-        .tabs
-        .iter()
-        .filter(|t| !t.pinned && opening.contains(&normalize_url(&t.url)))
+    for tab in tabs_opening(window, opening)
+        .into_iter()
+        .filter(|t| !t.pinned)
     {
         let Some(group) = &tab.group else { continue };
         match groups
@@ -201,13 +217,15 @@ pub(crate) fn plan_tabs<'a>(
     let mut used_saved = vec![false; saved.len()];
 
     for (n, window) in state.windows.iter().enumerate() {
+        // A tab saved twice is opened once; `#a` and `#b` of one web app are
+        // different pages, so the fragment counts.
         let mut seen = HashSet::new();
         let mut urls: Vec<String> = window
             .tabs
             .iter()
             .map(|t| t.url.clone())
             .filter(|u| is_restorable_url(u))
-            .filter(|u| seen.insert(normalize_url(u)))
+            .filter(|u| seen.insert(page_key(u)))
             .collect();
         if let Some(open) = &open_now {
             // Open in this window's profile. When either side's profile isn't
@@ -221,7 +239,21 @@ pub(crate) fn plan_tabs<'a>(
                 })
                 .map(|(_, u)| u.as_str())
                 .collect();
-            urls.retain(|u| !open_here.contains(normalize_url(u).as_str()));
+            // The pages of the open tabs without their fragments, for a saved
+            // address that has none: a web app often adds its own (`#inbox`)
+            // as it loads, and that is still the page that was saved.
+            let open_bases: HashSet<&str> = open_here
+                .iter()
+                .map(|k| k.split('#').next().unwrap_or(k))
+                .collect();
+            urls.retain(|u| {
+                let key = page_key(u);
+                if key.contains('#') {
+                    !open_here.contains(key.as_str())
+                } else {
+                    !open_bases.contains(key.as_str())
+                }
+            });
         }
         if urls.len() > opts.max_tabs_per_window {
             out.notes.push(format!(

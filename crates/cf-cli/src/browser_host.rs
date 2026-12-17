@@ -53,27 +53,43 @@ fn main() {
     // another profile id. A lookup that fails (the browser hasn't written its
     // profile files yet) is retried, at most every few seconds: it reads them.
     let mut last: Option<(String, std::time::Instant)> = None;
-    cf_browser::host::run_reporting(&mut input, &dir, &mut log, &mut |browser, profile_id| {
-        let known = own_profile.lock().map(|p| p.is_some()).unwrap_or(false);
-        let same_id = last.as_ref().is_some_and(|(id, _)| id == profile_id);
-        let recently = last
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
-        if same_id && (known || recently) {
-            return;
-        }
-        last = Some((profile_id.to_string(), std::time::Instant::now()));
-        let folder = cf_browser::profiles::user_data_dir(browser).and_then(|data| {
-            cf_browser::profiles::profile_folder(
-                &data,
-                cf_browser::install::EXTENSION_ID,
-                profile_id,
-            )
-        });
-        if let Ok(mut own) = own_profile.lock() {
-            *own = folder;
-        }
-    });
+    cf_browser::host::run_reporting(
+        &mut input,
+        &dir,
+        &mut log,
+        &mut |browser, profile_id| {
+            let known = own_profile.lock().map(|p| p.is_some()).unwrap_or(false);
+            let same_id = last.as_ref().is_some_and(|(id, _)| id == profile_id);
+            let recently = last
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
+            if same_id && (known || recently) {
+                return;
+            }
+            last = Some((profile_id.to_string(), std::time::Instant::now()));
+            let folder = cf_browser::profiles::user_data_dir(browser).and_then(|data| {
+                cf_browser::profiles::profile_folder(
+                    &data,
+                    cf_browser::install::EXTENSION_ID,
+                    profile_id,
+                )
+            });
+            if let Ok(mut own) = own_profile.lock() {
+                *own = folder;
+            }
+        },
+        &mut |state| {
+            let config = cf_app::session::default_config_path()
+                .ok()
+                .and_then(|path| cf_config::Config::load(&path).ok());
+            if let Some(cfg) = config {
+                cf_app::capture::filter_live_tabs(state, &cfg.browser, &cfg.capture);
+            } else {
+                // Never fall back to saving all tabs when privacy settings cannot be read.
+                state.windows.clear();
+            }
+        },
+    );
 }
 
 fn append_log(path: &Path, message: &str) {

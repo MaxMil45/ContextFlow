@@ -64,6 +64,9 @@ pub struct CommandResult {
     pub command: String,
     pub ok: bool,
     pub message: String,
+    /// It was started (whether or not it then succeeded, finished or was
+    /// left running at Cancel).
+    pub started: bool,
 }
 
 /// The command line as shown to the user.
@@ -154,6 +157,7 @@ pub fn run_limited(
         command: display(spec),
         ok,
         message,
+        started: false,
     };
     if limit.cancelled() {
         return result(false, "not run: the switch was cancelled".into());
@@ -215,21 +219,25 @@ pub fn run_limited(
         ),
         Err(e) => return result(false, format!("couldn't start it: {e}")),
     };
+    let ran = |ok: bool, message: String| CommandResult {
+        started: true,
+        ..result(ok, message)
+    };
     if !spec.wait {
         tracing::info!(workspace, phase, "command started");
-        return result(true, "started in its own window".into());
+        return ran(true, "started in its own window".into());
     }
     let began = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return result(
+                return ran(
                     true,
                     format!("finished in {:.1} s", began.elapsed().as_secs_f32()),
                 )
             }
             Ok(Some(status)) => {
-                return result(
+                return ran(
                     false,
                     format!(
                         "ended with exit code {}",
@@ -238,13 +246,13 @@ pub fn run_limited(
                 )
             }
             Ok(None) if limit.cancelled() => {
-                return result(
+                return ran(
                     false,
                     "still running when the switch was cancelled; left running".into(),
                 )
             }
             Ok(None) if limit.expired() => {
-                return result(
+                return ran(
                     false,
                     format!(
                         "still running after {:.0} s; left running so the switch could go on",
@@ -253,7 +261,7 @@ pub fn run_limited(
                 )
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(e) => return result(false, format!("couldn't wait for it: {e}")),
+            Err(e) => return ran(false, format!("couldn't wait for it: {e}")),
         }
     }
 }
@@ -467,5 +475,83 @@ mod tests {
             display(&spec("npm", &["run", "dev server"], false)),
             "npm run \"dev server\""
         );
+    }
+
+    #[test]
+    fn started_tracks_whether_the_process_was_actually_spawned() {
+        let empty = WorkspaceEnv::default();
+
+        // Pre-spawn exits must report started == false.
+        let cancelled = run_limited(
+            &spec("cmd", &["/d", "/c", "exit", "0"], true),
+            &empty,
+            "W",
+            "stop",
+            &Limit::new(PHASE_LIMIT, Some(Arc::new(AtomicBool::new(true)))),
+        );
+        assert!(!cancelled.ok && !cancelled.started, "{cancelled:?}");
+
+        let expired = run_limited(
+            &spec("cmd", &["/d", "/c", "exit", "0"], true),
+            &empty,
+            "W",
+            "stop",
+            &Limit::new(Duration::ZERO, None),
+        );
+        assert!(!expired.ok && !expired.started, "{expired:?}");
+
+        let missing = run(
+            &spec("surely-not-a-real-program-xyz", &[], true),
+            &empty,
+            "W",
+            "stop",
+        );
+        assert!(!missing.ok && !missing.started, "{missing:?}");
+
+        let mut bad_dir = spec("cmd", &["/d", "/c", "exit", "0"], true);
+        bad_dir.folder = Some(r"C:\definitely-nonexistent-cf-dir-xyz".into());
+        let missing_dir = run(&bad_dir, &empty, "W", "stop");
+        assert!(!missing_dir.ok && !missing_dir.started, "{missing_dir:?}");
+
+        // Post-spawn outcomes must report started == true (success or non-zero).
+        let ok = run(
+            &spec("cmd", &["/d", "/c", "exit", "0"], true),
+            &empty,
+            "W",
+            "stop",
+        );
+        assert!(ok.ok && ok.started, "{ok:?}");
+
+        let fail = run(
+            &spec("cmd", &["/d", "/c", "exit", "7"], true),
+            &empty,
+            "W",
+            "stop",
+        );
+        assert!(!fail.ok && fail.started, "{fail:?}");
+    }
+
+    #[test]
+    fn mid_flight_cancellation_reports_started_true() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = cancel.clone();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            trigger.store(true, Ordering::Relaxed);
+        });
+        let r = run_limited(
+            &spec("ping", &["-n", "6", "127.0.0.1"], true),
+            &WorkspaceEnv::default(),
+            "W",
+            "stop",
+            &Limit::new(PHASE_LIMIT, Some(cancel)),
+        );
+        setter.join().unwrap();
+        assert!(!r.ok, "{r:?}");
+        assert!(
+            r.started,
+            "process was spawned before Cancel arrived: {r:?}"
+        );
+        assert!(r.message.contains("cancelled"), "{r:?}");
     }
 }

@@ -23,14 +23,23 @@ pub const MAIN: &str = "main";
 /// Tells an open window that an action is waiting.
 const PENDING_EVENT: &str = "ui://pending";
 
+/// Which action the tray, switcher, or restart recovery asked the window to perform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum UiActionKind {
+    Capture,
+    Restore,
+    Report,
+    Recover,
+}
+
 /// Something the tray or the switcher asked the window to do.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct UiAction {
-    /// `capture` (open the capture review), `restore` (switch to it) or
-    /// `report` (show a finished switch's report).
-    pub kind: String,
+    pub kind: UiActionKind,
     pub workspace_id: String,
     pub report: Option<RestoreReport>,
 }

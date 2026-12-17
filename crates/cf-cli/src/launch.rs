@@ -14,9 +14,9 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Result};
 
+use cf_app::logging;
 use cf_app::service::Via;
-use cf_cli::logging;
-use cf_cli::session::{self, RestoreBusy};
+use cf_app::session::{self, RestoreBusy};
 use cf_config::Config;
 use cf_ipc::{RequestBody, ResponseBody, RestoreRequest, RestoreSummary};
 use cf_storage::Database;

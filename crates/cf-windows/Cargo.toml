@@ -1,12 +1,13 @@
 [package]
 name = "cf-windows"
-description = "ContextFlow Windows integration: window and monitor discovery (restoration in Phase 2)"
+description = "ContextFlow Windows integration: window, monitor, process, and shell control"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+quick-xml = "0.42"
 cf-core.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -29,8 +30,7 @@ features = [
 
 # Virtual desktop queries (IVirtualDesktopManager) use Windows Shell COM.
 [target.'cfg(windows)'.dependencies.windows]
-version = "0.62"
-default-features = false
+workspace = true
 features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"]
 
 [dev-dependencies]

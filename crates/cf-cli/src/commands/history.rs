@@ -1,10 +1,7 @@
 //! `snapshots`, `show` and `diff`: reading a workspace's history.
 
-use std::path::PathBuf;
+use anyhow::Result;
 
-use anyhow::{bail, Result};
-
-use cf_cli::capture;
 use cf_config::Config;
 use cf_storage::Database;
 
@@ -160,47 +157,31 @@ pub(crate) fn diff(
     live: bool,
     json: bool,
 ) -> Result<()> {
-    let ctx = db.find_context(workspace)?;
-    let base = db.get_snapshot(ctx.id, Some(from))?;
-    let (label, target) = if live {
-        let repos: Vec<PathBuf> = if db.is_trusted(ctx.id)? {
-            base.payload
-                .git
-                .iter()
-                .map(|g| PathBuf::from(&g.repository_path))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let notes = latest(db, &ctx)?
-            .map(|s| s.payload.notes)
-            .unwrap_or_default();
-        let r = capture::capture(capture::CaptureOptions::from_config(cfg, &repos, notes));
-        ("live environment".to_string(), r.payload)
+    let target = if live {
+        cf_app::workspace::CompareTarget::Live
     } else {
-        let s = db.get_snapshot(ctx.id, to)?;
-        if s.version == from {
-            bail!("--from and --to refer to the same snapshot (v{from})");
-        }
-        (format!("v{}", s.version), s.payload)
+        cf_app::workspace::CompareTarget::Snapshot(to)
     };
+    let out = cf_app::workspace::compare_snapshots(db, cfg, workspace, from, target)?;
+    let label = out
+        .to_version
+        .map_or_else(|| "live environment".to_string(), |v| format!("v{v}"));
 
-    let report = cf_diff::diff(&base.payload, &target);
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", serde_json::to_string_pretty(&out.report)?);
         return Ok(());
     }
-    println!("{}: v{} -> {}", ctx.name, from, label);
-    if report.is_empty() {
+    println!("{}: v{} -> {}", out.workspace.name, out.from_version, label);
+    if out.report.is_empty() {
         println!("No differences.");
         return Ok(());
     }
-    for line in report.summary_lines() {
+    for line in out.report.summary_lines() {
         println!("  {line}");
     }
-    if !report.notices.is_empty() {
+    if !out.report.notices.is_empty() {
         println!("\nBefore restoring:");
-        for n in &report.notices {
+        for n in &out.report.notices {
             println!("  • {n}");
         }
     }

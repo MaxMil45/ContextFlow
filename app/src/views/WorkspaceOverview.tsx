@@ -175,6 +175,7 @@ export function CaptureCard({
   workspace,
   label,
   disabled,
+  captureHotkey,
   openKey,
   onOpenKeyHandled,
   onCaptured,
@@ -182,6 +183,7 @@ export function CaptureCard({
   workspace: string;
   label: string;
   disabled: boolean;
+  captureHotkey?: string;
   /** Changes to open the review (the tray's "Capture current…"). */
   openKey?: number;
   onOpenKeyHandled: () => void;
@@ -189,7 +191,7 @@ export function CaptureCard({
 }) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<CaptureReport>();
-  const hotkey = useCommand(() => api.getSettings(), []).data?.app.captureHotkey;
+  const hotkey = captureHotkey;
 
   useEffect(() => {
     if (openKey !== undefined) {
@@ -270,9 +272,9 @@ export function BrowserNotice({ snapshot }: { snapshot: SnapshotDetail }) {
 const TIP_KEY = "contextflow.tip.switcher";
 
 /** A one-time pointer to the switcher, the fastest way to use ContextFlow. */
-export function SwitcherTip() {
+export function SwitcherTip({ switcherHotkey }: { switcherHotkey?: string }) {
   const [hidden, setHidden] = useState(() => localStorage.getItem(TIP_KEY) === "1");
-  const hotkey = useCommand(() => api.getSettings(), []).data?.app.switcherHotkey;
+  const hotkey = switcherHotkey;
   if (hidden || !hotkey) return null;
   return (
     <Notice

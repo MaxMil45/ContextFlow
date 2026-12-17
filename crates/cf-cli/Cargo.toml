@@ -6,10 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lib]
-name = "cf_cli"
-path = "src/lib.rs"
-
 [[bin]]
 name = "contextflow"
 path = "src/main.rs"
@@ -30,7 +26,6 @@ cf-browser.workspace = true
 cf-cleanup.workspace = true
 cf-config.workspace = true
 cf-core.workspace = true
-cf-diff.workspace = true
 cf-ipc.workspace = true
 cf-storage.workspace = true
 cf-detect.workspace = true

@@ -24,6 +24,7 @@ cf-app = { path = "crates/cf-app" }
 cf-ipc = { path = "crates/cf-ipc" }
 
 anyhow = "1"
+base64 = "0.22"
 toml = "0.8"
 tracing-appender = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
@@ -31,7 +32,7 @@ clap = { version = "4", features = ["derive", "env"] }
 directories = "5"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -40,6 +41,7 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+windows = { version = "0.62", default-features = false }
 windows-sys = "0.59"
 
 [profile.release]

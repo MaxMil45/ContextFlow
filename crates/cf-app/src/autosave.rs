@@ -12,7 +12,7 @@
 //!   and repositories, and which retention counts separately from the
 //!   snapshots you saved on purpose.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use cf_config::Config;
@@ -122,35 +122,42 @@ pub fn leave_out_foreign(
     if foreign.is_empty() || ids.len() != captured.windows.len() {
         return;
     }
-    // (application, title) of each window taken out.
-    let mut dropped: Vec<(String, String)> = Vec::new();
+    // For each (application, title), whether each of its windows is taken
+    // out, in capture order: adapters save one entry per window they matched,
+    // in that same order, under the window's title.
+    let mut by_title: HashMap<(String, String), Vec<bool>> = HashMap::new();
+    let mut dropped_apps: HashSet<String> = HashSet::new();
     let mut i = 0;
     captured.windows.retain(|w| {
         let (hwnd, pid) = ids[i];
         i += 1;
-        if foreign.contains(&(hwnd, pid, w.application_id.clone())) {
-            dropped.push((w.application_id.clone(), w.title.clone()));
-            false
-        } else {
-            true
+        let out = foreign.contains(&(hwnd, pid, w.application_id.clone()));
+        by_title
+            .entry((w.application_id.clone(), w.title.clone()))
+            .or_default()
+            .push(out);
+        if out {
+            dropped_apps.insert(w.application_id.clone());
         }
+        !out
     });
-    if dropped.is_empty() {
+    if dropped_apps.is_empty() {
         return;
     }
-    let left: HashSet<(String, String)> = captured
+    let left_apps: HashSet<&str> = captured
         .windows
         .iter()
-        .map(|w| (w.application_id.clone(), w.title.clone()))
+        .map(|w| w.application_id.as_str())
         .collect();
-    let left_apps: HashSet<&str> = left.iter().map(|(a, _)| a.as_str()).collect();
-    let dropped_apps: HashSet<&str> = dropped.iter().map(|(a, _)| a.as_str()).collect();
     captured.applications.retain(|a| {
         let id = a.application_id.as_str();
         !dropped_apps.contains(id) || left_apps.contains(id)
     });
-    // What the dropped windows had open, matched by title, as capture matched
-    // it. A title a kept window also has can't be told apart, so it stays.
+    // What the dropped windows had open, matched by title as capture matched
+    // it. When a title is shared and the adapter saved an entry for each of
+    // those windows, the order tells them apart. When it saved fewer, which
+    // entry is whose can't be told: they stay unless every window with that
+    // title goes.
     for app in &mut captured.applications {
         let Some(saved) = app
             .adapter_state
@@ -159,17 +166,29 @@ pub fn leave_out_foreign(
         else {
             continue;
         };
-        for (_, title) in dropped
-            .iter()
-            .filter(|(a, t)| *a == app.application_id && !left.contains(&(a.clone(), t.clone())))
-        {
-            if let Some(at) = saved
-                .iter()
-                .position(|w| w["window_title"].as_str() == Some(title.as_str()))
-            {
-                saved.remove(at);
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let counts = {
+            let mut c: HashMap<String, usize> = HashMap::new();
+            for w in saved.iter() {
+                *c.entry(w["window_title"].as_str().unwrap_or("").to_string())
+                    .or_default() += 1;
             }
-        }
+            c
+        };
+        saved.retain(|w| {
+            let title = w["window_title"].as_str().unwrap_or("").to_string();
+            let Some(flags) = by_title.get(&(app.application_id.clone(), title.clone())) else {
+                return true;
+            };
+            let k = seen.entry(title.clone()).or_default();
+            let nth = *k;
+            *k += 1;
+            if counts.get(&title) == Some(&flags.len()) {
+                !flags[nth]
+            } else {
+                !flags.iter().all(|out| *out)
+            }
+        });
     }
 }
 
@@ -349,11 +368,20 @@ pub fn save_active(
         SaveMode::Auto => {}
     }
     let previous = db.get_snapshot(prev.id, None).ok();
-    let repos: Vec<PathBuf> = previous
-        .iter()
-        .flat_map(|s| s.payload.git.iter())
-        .map(|g| PathBuf::from(&g.repository_path))
-        .collect();
+    // Only re-inspect repositories for a workspace the user has approved: git
+    // can run repository-configured programs (clean filters), so an imported,
+    // not-yet-trusted workspace's saved repository paths are left alone and its
+    // earlier git details kept as they are.
+    let trusted = db.is_trusted(prev.id).unwrap_or(false);
+    let repos: Vec<PathBuf> = if trusted {
+        previous
+            .iter()
+            .flat_map(|s| s.payload.git.iter())
+            .map(|g| PathBuf::from(&g.repository_path))
+            .collect()
+    } else {
+        Vec::new()
+    };
     // A note written as you leave wins; otherwise keep the last one, so "where
     // you left off" still says what you were doing.
     let previous_note = previous
@@ -368,6 +396,21 @@ pub fn save_active(
 
     log(&format!("Saving “{}”", prev.name));
     let mut result = capture::capture(capture::CaptureOptions::from_config(cfg, &repos, notes));
+    capture::keep_uninspected_repos(&mut result, previous.as_ref().map(|s| &s.payload));
+    if !trusted {
+        if let Some(prev_payload) = previous.as_ref().map(|s| &s.payload) {
+            result.payload.git.extend(prev_payload.git.iter().cloned());
+        }
+    }
+    if result.windows_failed {
+        // Without the list of open windows the capture can't tell an empty
+        // desktop from one it couldn't see; treating it as "nothing open"
+        // would let cleanup close programs whose layout was never saved.
+        tracing::warn!("auto-save before leaving: the open windows could not be listed");
+        out.note = Some("Its open windows could not be listed, so it was not saved.".into());
+        out.problem = true;
+        return out;
+    }
     leave_out_foreign(
         &mut result.payload,
         &result.window_ids,
@@ -400,8 +443,13 @@ pub fn save_active(
                     out.saved_version = Some(snap.version);
                     tracing::info!(workspace = %prev.name, version = snap.version, "auto-saved before leaving");
                     // Auto-saves have their own small allowance; the user's own rules
-                    // (if any) apply to the rest.
-                    let policy = crate::maintenance::retention_policy(cfg).unwrap_or_default();
+                    // apply to the rest only when automatic pruning is turned on.
+                    let policy = cfg
+                        .retention
+                        .auto_prune
+                        .then(|| crate::maintenance::retention_policy(cfg))
+                        .flatten()
+                        .unwrap_or_default();
                     if let Err(e) = db.prune(prev.id, &policy, chrono::Utc::now()) {
                         tracing::warn!("pruning after an auto-save failed: {e}");
                     }
@@ -671,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_title_a_kept_window_shares_keeps_its_tabs() {
+    fn windows_sharing_a_title_are_told_apart_by_order() {
         let hidden = crate::capture::HIDDEN_TITLE;
         let mut captured = SnapshotPayload {
             applications: vec![browser(&[hidden, hidden])],
@@ -680,7 +728,17 @@ mod tests {
         };
         leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(1, "chrome")]));
         assert_eq!(captured.windows, vec![window("chrome", 10, hidden)]);
-        assert_eq!(saved_titles(&captured.applications[0]).len(), 2);
+        assert_eq!(saved_titles(&captured.applications[0]).len(), 1);
+
+        // Fewer saved entries than windows with the title: which is whose
+        // can't be told, so the entry stays.
+        let mut captured = SnapshotPayload {
+            applications: vec![browser(&[hidden])],
+            windows: vec![window("chrome", 0, hidden), window("chrome", 10, hidden)],
+            ..Default::default()
+        };
+        leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(1, "chrome")]));
+        assert_eq!(saved_titles(&captured.applications[0]).len(), 1);
     }
 
     #[test]

@@ -171,20 +171,91 @@ fn newer_schema_is_refused() {
 }
 
 #[test]
+fn open_existing_reuses_a_current_database_and_falls_back_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sub").join("cf.db");
+    // Missing: created and migrated, like `open`.
+    {
+        let db = Database::open_existing(&path).unwrap();
+        db.create_context("Kept", None).unwrap();
+    }
+    // Current: opened as is, with the same behaviour as `open`.
+    let db = Database::open_existing(&path).unwrap();
+    assert_eq!(
+        db.schema_version().unwrap(),
+        Database::latest_schema_version()
+    );
+    assert_eq!(db.list_contexts(true).unwrap().len(), 1);
+    let mode: String = db
+        .raw_connection()
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "wal", "stays in WAL mode");
+    let fk: i64 = db
+        .raw_connection()
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk, 1);
+    db.create_context("Second", None).unwrap();
+    drop(db);
+
+    // Older: migrated through the full path.
+    {
+        let db = Database::open(&path).unwrap();
+        db.raw_connection()
+            .execute_batch("ALTER TABLE contexts DROP COLUMN env_json")
+            .unwrap();
+        db.raw_connection()
+            .pragma_update(None, "user_version", 9)
+            .unwrap();
+    }
+    let db = Database::open_existing(&path).unwrap();
+    assert_eq!(
+        db.schema_version().unwrap(),
+        Database::latest_schema_version()
+    );
+    drop(db);
+
+    // Newer: refused.
+    {
+        let db = Database::open(&path).unwrap();
+        db.raw_connection()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+    }
+    assert!(matches!(
+        Database::open_existing(&path),
+        Err(StorageError::UnsupportedSchema { found: 999, .. })
+    ));
+    assert!(matches!(
+        Database::open_readonly(&path),
+        Err(StorageError::UnsupportedSchema { found: 999, .. })
+    ));
+}
+
+#[test]
+fn a_read_only_database_reads_but_cannot_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cf.db");
+    Database::open(&path)
+        .unwrap()
+        .create_context("Kept", None)
+        .unwrap();
+    let ro = Database::open_readonly(&path).unwrap();
+    assert_eq!(ro.list_contexts(true).unwrap().len(), 1);
+    assert!(ro.create_context("Nope", None).is_err());
+}
+
+#[test]
 fn an_older_database_is_copied_before_its_schema_changes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cf.db");
     {
         let db = Database::open(&path).unwrap();
         db.create_context("Kept", None).unwrap();
-        // Make it look like the previous release's database: undo the newest
-        // migration (0010: the env_json column).
-        let latest = Database::latest_schema_version();
+        // Recreate the schema before 0010 introduced env_json.
         db.raw_connection()
-            .execute_batch(&format!(
-                "ALTER TABLE contexts DROP COLUMN env_json; PRAGMA user_version = {};",
-                latest - 1
-            ))
+            .execute_batch("ALTER TABLE contexts DROP COLUMN env_json; PRAGMA user_version = 9;")
             .unwrap();
     }
     let db = Database::open(&path).unwrap();

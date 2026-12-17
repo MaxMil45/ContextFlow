@@ -28,8 +28,35 @@ pub enum GitError {
 /// huge repository with millions of untracked files cannot exhaust memory.
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
+/// The empty tree (SHA-1 object format). Used as the place git reads
+/// attributes from, so a `.gitattributes` inside the project can't name a
+/// `filter=` for git to run while it checks which files changed.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitError> {
+    // `GIT_ATTR_SOURCE` is understood by git 2.40 and newer and ignored by
+    // older ones. A repository that doesn't know that empty tree (SHA-256
+    // object format) makes git refuse it: try again without.
+    match run_git_with(dir, args, timeout, true) {
+        Err(GitError::Command { stderr, .. })
+            if stderr.contains("attr-source") || stderr.contains("GIT_ATTR_SOURCE") =>
+        {
+            run_git_with(dir, args, timeout, false)
+        }
+        other => other,
+    }
+}
+
+fn run_git_with(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+    ignore_worktree_attributes: bool,
+) -> Result<String, GitError> {
     let mut cmd = Command::new("git");
+    if ignore_worktree_attributes {
+        cmd.env("GIT_ATTR_SOURCE", EMPTY_TREE);
+    }
     cmd.env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
@@ -37,8 +64,13 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitEr
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("--no-optional-locks")
-        .arg("-c")
-        .arg("core.fsmonitor=false")
+        // A repository's own config can name programs git would run (a file
+        // system monitor, an external diff, a pager); switch the ones a status
+        // check could reach off, and don't follow into submodules.
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "diff.external="])
+        .args(["-c", "status.submoduleSummary=false"])
+        .args(["-c", "safe.bareRepository=explicit"])
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -88,7 +120,7 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitEr
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            kill_tree(&mut child);
             let _ = child.wait();
             return Err(GitError::Timeout {
                 args: args.join(" "),
@@ -106,6 +138,12 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitEr
         });
     }
     if stdout_truncated {
+        if args.first() == Some(&"config") {
+            return Err(GitError::Command {
+                args: "config".into(),
+                stderr: "too many Git settings to safely inspect filters".into(),
+            });
+        }
         if let Some(last_nl) = stdout.iter().rposition(|&b| b == b'\n') {
             stdout.truncate(last_nl + 1);
         }
@@ -116,6 +154,25 @@ fn run_git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, GitEr
         );
     }
     Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// Stop `child` and anything it started (a clean filter, a helper), not just
+/// `git` itself, so nothing is left holding the output pipes open.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let taskkill = Path::new(&root).join("System32").join("taskkill.exe");
+        let _ = Command::new(taskkill)
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+    }
+    let _ = child.kill();
 }
 
 /// Inspect the repository containing `path` (default timeout per git command).
@@ -164,6 +221,40 @@ pub fn inspect_with_timeout(path: &Path, timeout: Duration) -> Result<GitState, 
                 .trim_end_matches(['\r', '\n']),
         ),
     };
+    // Git also reads .git/info/attributes, even with GIT_ATTR_SOURCE set.
+    // Disable every configured filter driver for this status invocation.
+    // Only request names: config values may contain credentials.
+    let keys = run_git(
+        path,
+        &["config", "--includes", "--null", "--name-only", "--list"],
+        deadline.saturating_duration_since(Instant::now()),
+    )?;
+    let mut overrides = std::collections::BTreeSet::new();
+    for key in keys.split_terminator('\0') {
+        let Some((driver, field)) = key.rsplit_once('.') else {
+            continue;
+        };
+        if driver.starts_with("filter.") && matches!(field, "clean" | "process" | "required") {
+            if driver.contains(['=', '\n', '\r', '\u{fffd}']) {
+                return Err(GitError::Command {
+                    args: "config".into(),
+                    stderr: "invalid Git filter name".into(),
+                });
+            }
+            let value = if field == "required" { "false" } else { "" };
+            overrides.insert(format!("{key}={value}"));
+        }
+    }
+    let mut args: Vec<&str> = overrides
+        .iter()
+        .flat_map(|setting| ["-c", setting.as_str()])
+        .collect();
+    args.extend([
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ignore-submodules=all",
+    ]);
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(GitError::Timeout {
@@ -171,7 +262,7 @@ pub fn inspect_with_timeout(path: &Path, timeout: Duration) -> Result<GitState, 
             timeout,
         });
     }
-    let status = run_git(path, &["status", "--porcelain=v2", "--branch"], remaining)?;
+    let status = run_git(path, &args, remaining)?;
     let mut state = parse_status_v2(&status);
     state.repository_path = toplevel;
     tracing::debug!(
@@ -270,8 +361,18 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs
         Command::new("git").arg("--version").output().is_ok()
     }
 
+    /// `(major, minor)` of the installed git, e.g. `git version 2.45.1.windows.1`.
+    fn git_version() -> Option<(u32, u32)> {
+        let out = Command::new("git").arg("--version").output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let v = text.split_whitespace().nth(2)?;
+        let mut parts = v.split('.');
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    }
+
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
+            .args(["-c", "core.fsmonitor=false"])
             .args([
                 "-c",
                 "user.name=ContextFlow Test",
@@ -292,6 +393,49 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs
             .status
             .success();
         assert!(ok, "git {args:?} failed");
+    }
+
+    /// A project's own `.gitattributes` must not make the status check run a
+    /// program: a clean filter configured in the repository runs on any file
+    /// git has to look at again, which a freshly unpacked folder is full of.
+    #[test]
+    fn a_clean_filter_named_by_the_project_is_not_run() {
+        if !git_available() || git_version() < Some((2, 40)) {
+            eprintln!("skipping: needs git 2.40 or newer");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let marker = dir.path().join("filter-ran.txt");
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "same size").unwrap();
+        std::fs::write(repo.join(".gitattributes"), "* filter=evil\n").unwrap();
+        // The filter writes a marker file and passes the content through.
+        git(
+            &repo,
+            &[
+                "config",
+                "filter.evil.clean",
+                &format!(
+                    "sh -c 'echo ran > \"{}\"; cat'",
+                    marker.display().to_string().replace('\\', "/")
+                ),
+            ],
+        );
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        let _ = std::fs::remove_file(&marker);
+        // Same content, new modification time: git has to look at the file again.
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(repo.join("a.txt"), "same size").unwrap();
+
+        let s = inspect(&repo).unwrap();
+        assert_eq!(s.branch.as_deref(), Some("main"));
+        assert!(!marker.exists(), "the project's filter was run");
+        std::fs::write(repo.join(".git/info/attributes"), "* filter=evil\n").unwrap();
+        inspect(&repo).unwrap();
+        assert!(!marker.exists(), "the repository-local filter was run");
     }
 
     #[test]

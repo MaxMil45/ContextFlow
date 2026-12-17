@@ -160,16 +160,16 @@ pub fn current_identity() -> io::Result<Identity> {
 }
 
 /// The security descriptor every pipe instance gets: owned by the user, a
-/// protected DACL granting only the user access. When the server runs
-/// elevated, a High-Integrity mandatory label (`NWNR`) also prevents medium/low
-/// processes of the same user from creating instances, altering the DACL, or
-/// connecting/squatting on the pipe.
+/// protected DACL granting only the user access, and a mandatory integrity
+/// label (`NWNR`: no write up, no read up) at the server's own level. When the
+/// server runs elevated that is High, which keeps medium/low processes of the
+/// same user from creating instances, altering the DACL, or connecting to or
+/// squatting on the pipe; otherwise it is Medium, which shuts out low-integrity
+/// (sandboxed) processes of the same user, which the DACL alone lets in, from
+/// connecting and holding the pipe's instances.
 pub fn sddl_for(sid: &str, elevated: bool) -> String {
-    if elevated {
-        format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;HI)")
-    } else {
-        format!("O:{sid}D:P(A;;GA;;;{sid})")
-    }
+    let level = if elevated { "HI" } else { "ME" };
+    format!("O:{sid}D:P(A;;GA;;;{sid})S:(ML;;NWNR;;;{level})")
 }
 
 struct SecurityDescriptor(LocalBox);
@@ -678,7 +678,7 @@ mod tests {
     fn sddl_shape() {
         assert_eq!(
             sddl_for("S-1-5-21-1", false),
-            "O:S-1-5-21-1D:P(A;;GA;;;S-1-5-21-1)"
+            "O:S-1-5-21-1D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NWNR;;;ME)"
         );
         assert_eq!(
             sddl_for("S-1-5-21-1", true),

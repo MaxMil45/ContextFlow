@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context as _, Result};
 
-use cf_cli::session::{self, Paths, RestoreArgs, RestoreBusy};
-use cf_cli::{icons, shortcut};
+use cf_app::session::{self, Paths, RestoreArgs, RestoreBusy};
+use cf_app::{icons, shortcut};
 use cf_ipc::{RequestBody, ResponseBody, RestoreRequest, RestoreSummary};
 use cf_storage::Database;
 
@@ -182,20 +182,22 @@ pub(crate) fn shortcut_cmd(
         .as_deref()
         .map(|_| paths.config.as_path())
         .filter(|p| p.exists());
-    let display_name = opts.name.as_deref().unwrap_or(&ctx.name);
-    let created = shortcut::create(&shortcut::ShortcutSpec {
-        workspace_id: &id,
-        display_name,
-        folder: opts.folder.as_deref(),
-        db: db_arg,
-        config: config_arg,
-        overwrite: opts.force,
-        icon: icon.as_deref(),
-    });
+    let created = cf_app::workspace::create_workspace_shortcut(
+        db,
+        &cf_app::workspace::CreateShortcutRequest {
+            workspace: &id,
+            display_name: opts.name.as_deref(),
+            folder: opts.folder.as_deref(),
+            db_path: &paths.db,
+            db_arg,
+            config_arg,
+            overwrite: opts.force,
+        },
+    );
     match created {
-        Ok(path) => {
-            println!("Created {}", path.display());
-            println!("Double-click it to reopen '{}'.", ctx.name);
+        Ok(out) => {
+            println!("Created {}", out.path.display());
+            println!("Double-click it to reopen '{}'.", out.workspace.name);
             Ok(())
         }
         // Only the icon was asked for: change it on the shortcut(s) that are there.

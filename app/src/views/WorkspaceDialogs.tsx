@@ -11,6 +11,7 @@ import { useCommand } from "../hooks";
 import {
   api,
   type CleanupReport,
+  type CleanupTarget,
   type LeaveReport,
   type SnapshotDetail,
   type SnapshotEntry,
@@ -58,7 +59,7 @@ export function WorkspaceDialogs({
   onRefresh: () => void;
   onReloadHistory: () => void;
   onClearSelectedVersion: () => void;
-  onSwitchTo: (workspaceId: string, note?: string) => void;
+  onSwitchTo: (workspaceId: string, note?: string, expectedFrom?: string) => void;
   onLeaveReport: (report: CleanupReport | null) => void;
   onReplaceShortcut: () => Promise<void>;
 }) {
@@ -88,7 +89,7 @@ export function WorkspaceDialogs({
           onLeft={(r) => {
             if (r.savedVersion !== null) toast.show(`Saved “${name}” as v${r.savedVersion} and left it`);
             else if (r.saveProblem) {
-              toast.show(`Left “${name}”, but it couldn't be saved. ${r.saveNote ?? ""}`, { tone: "bad", ms: 8000 });
+              toast.show(`Couldn't save “${name}”, so it wasn't left. ${r.saveNote ?? ""}`, { tone: "bad", ms: 8000 });
             } else toast.show(`Left “${name}”`);
             const failed = r.commands.filter((c) => !c.ok);
             if (failed.length) {
@@ -114,17 +115,19 @@ export function WorkspaceDialogs({
       )}
       {dialog === "park" && (
         <ParkDialog
+          workspace={id}
           name={name}
           others={others}
           onParked={(target, note) => {
             toast.show(`Parked “${name}”. Resume brings you back.`);
             onChanged();
-            if (target) onSwitchTo(target, note);
+            onSwitchTo(target, note, id);
           }}
-          onLeave={async (note) => {
-            const r = await api.leaveWorkspace(note);
+          onLeave={async (note, confirmed) => {
+            const r = await api.leaveWorkspace(note, id, confirmed);
+            if (!r.saveProblem && r.workspace) toast.show(`Parked “${name}”. Resume brings you back.`);
             if (r.saveProblem) {
-              toast.show(`Left “${name}”, but it couldn't be saved. ${r.saveNote ?? ""}`, {
+              toast.show(`Couldn't save “${name}”, so it wasn't left. ${r.saveNote ?? ""}`, {
                 tone: "bad",
                 ms: 8000,
               });
@@ -279,7 +282,17 @@ function LeaveDialog({
         closing.length ? `Leave and close ${closing.length === 1 ? "1 program" : `${closing.length} programs`}` : "Leave"
       }
       danger={closing.some((i) => i.mode === "force")}
-      action={async () => onLeft(await api.leaveWorkspace(note))}
+      // Only what the preview listed is closed, so wait for it.
+      disabled={plan.loading && !plan.data}
+      action={async () =>
+        onLeft(
+          await api.leaveWorkspace(
+            note,
+            workspace,
+            closing.map((i) => ({ process: i.process, mode: i.mode })),
+          ),
+        )
+      }
       onClose={onClose}
     >
       <p>Its layout is saved first (unless nothing has changed), so you can come back to it later.</p>
@@ -317,30 +330,49 @@ function LeaveDialog({
 
 /** Park the workspace you're in: note where you were, then go somewhere else. */
 function ParkDialog({
+  workspace,
   name,
   others,
   onParked,
   onLeave,
   onClose,
 }: {
+  workspace: string;
   name: string;
   others: WorkspaceSummary[];
-  onParked: (target: string | undefined, note: string) => void;
-  onLeave: (note: string) => Promise<void>;
+  onParked: (target: string, note: string) => void;
+  onLeave: (note: string, confirmed: CleanupTarget[]) => Promise<void>;
   onClose: () => void;
 }) {
   const [note, setNote] = useState("");
   const [target, setTarget] = useState<string>("");
+  const leaving = target === "";
+  const plan = useCommand(
+    () => (leaving ? api.previewCleanup(workspace, "leaving") : Promise.resolve(undefined)),
+    [workspace, leaving],
+  );
+  const closing = leaving ? (plan.data?.items.filter((i) => i.action.kind === "close") ?? []) : [];
   return (
     <ConfirmDialog
       title={`Park “${name}”?`}
-      confirmLabel={target ? "Park and switch" : "Park and leave"}
+      confirmLabel={
+        target
+          ? "Park and switch"
+          : closing.length
+            ? `Park, leave and close ${closing.length === 1 ? "1 program" : `${closing.length} programs`}`
+            : "Park and leave"
+      }
+      danger={leaving && closing.some((i) => i.mode === "force")}
+      // When leaving without switching, only what the preview listed may be closed.
+      disabled={leaving && plan.loading && !plan.data}
       action={async () => {
-        await api.parkCurrent(note);
+        await api.parkCurrent(note, workspace);
         if (target) onParked(target, note);
         else {
-          await onLeave(note);
-          onParked(undefined, note);
+          await onLeave(
+            note,
+            closing.map((i) => ({ process: i.process, mode: i.mode })),
+          );
         }
       }}
       onClose={onClose}
@@ -370,6 +402,24 @@ function ParkDialog({
           ))}
         </select>
       </label>
+      {leaving && plan.loading && !plan.data && <SkeletonText lines={2} />}
+      {leaving && closing.length > 0 && plan.data && (
+        <>
+          <p className="muted small">Its “when I leave” rules will close:</p>
+          <ul className="cleanup-confirm">
+            {closing.map((i) => (
+              <li key={i.process}>
+                {friendlyAppName(i.process)} · {i.mode === "force" ? "force close" : "close nicely"} ·{" "}
+                <PlanItemStatus item={i} />
+              </li>
+            ))}
+          </ul>
+          <p className="small">
+            <PlanSummary plan={plan.data} />
+          </p>
+        </>
+      )}
+      {leaving && plan.data && closing.length === 0 && <p className="muted small">Nothing will be closed.</p>}
     </ConfirmDialog>
   );
 }

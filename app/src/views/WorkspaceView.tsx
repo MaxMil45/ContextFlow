@@ -48,9 +48,11 @@ type Props = {
   pending?: Pending;
   onPendingHandled: () => void;
   /** Go to another workspace (a switch), leaving `note` with this one. */
-  onSwitchTo: (workspaceId: string, note?: string) => void;
+  onSwitchTo: (workspaceId: string, note?: string, expectedFrom?: string) => void;
   /** Workspaces you could switch to from here. */
   others: WorkspaceSummary[];
+  captureHotkey?: string;
+  switcherHotkey?: string;
 };
 
 type Tab = "overview" | "rules" | "history";
@@ -65,6 +67,8 @@ type RestoreRun = {
   report?: RestoreReport;
   /** A note for the workspace being left. */
   leaveNote?: string;
+  /** The workspace that must still be active when the switch starts. */
+  expectedFrom?: string;
 };
 
 export function WorkspaceView({
@@ -76,6 +80,8 @@ export function WorkspaceView({
   onPendingHandled,
   onSwitchTo,
   others,
+  captureHotkey,
+  switcherHotkey,
 }: Props) {
   const { id, name } = workspace;
   const toast = useToast();
@@ -154,7 +160,13 @@ export function WorkspaceView({
       });
     } else {
       // From the tray, switcher or Resume: the backend picks the version (see startRestore).
-      setRestore({ dryRun: false, mode, key: pending.key, leaveNote: pending.note });
+      setRestore({
+        dryRun: false,
+        mode,
+        key: pending.key,
+        leaveNote: pending.note,
+        expectedFrom: pending.expectedFrom,
+      });
     }
     onPendingHandled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -325,6 +337,7 @@ export function WorkspaceView({
             mode={restore.mode}
             initialReport={restore.report}
             leaveNote={restore.leaveNote}
+            expectedFrom={restore.expectedFrom}
             only={restore.only}
             onStart={(previewed) => setRestore({ dryRun: false, mode: restore.mode, version: previewed, key: Date.now() })}
             onRetry={(ids, ranVersion) =>
@@ -409,6 +422,7 @@ export function WorkspaceView({
                 workspace={id}
                 label={name}
                 disabled={workspace.isArchived || !workspace.isTrusted}
+                captureHotkey={captureHotkey}
                 openKey={captureKey}
                 onOpenKeyHandled={() => setCaptureKey(undefined)}
                 onCaptured={() => {
@@ -418,7 +432,7 @@ export function WorkspaceView({
               />
               {/* Only meaningful once something is saved. */}
               {snapshot.data && <SaveModeCard workspace={workspace} onChanged={onChanged} />}
-              <SwitcherTip />
+              <SwitcherTip switcherHotkey={switcherHotkey} />
             </>
           )}
 

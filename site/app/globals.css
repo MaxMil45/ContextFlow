@@ -741,8 +741,39 @@ kbd {
   background: #0d0e12;
 }
 
+.stage-media {
+  position: relative;
+}
+
+.stage-media picture,
 .stage-media img {
+  display: block;
   width: 100%;
+}
+
+.stage-pause {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: #f4f2ec;
+  background: rgba(13, 14, 18, 0.78);
+  border: 1px solid rgba(244, 242, 236, 0.3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.stage-pause:hover {
+  background: rgba(13, 14, 18, 0.92);
+}
+
+/* The still frame is already shown to them; nothing to pause. */
+@media (prefers-reduced-motion: reduce) {
+  .stage-pause {
+    display: none;
+  }
 }
 
 .hero-figure figcaption {

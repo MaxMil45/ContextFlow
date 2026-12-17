@@ -12,7 +12,7 @@ function Step($name, [scriptblock]$cmd) {
 
 $triple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
 
-Step 'Build the command-line programs' { cargo build --release -p cf-cli }
+Step 'Build the command-line programs' { cargo build --release -p cf-cli --locked }
 
 # Tauri ships "sidecar" programs named <name>-<target triple>.exe and installs
 # them next to the app without the suffix.
@@ -28,7 +28,7 @@ foreach ($name in 'contextflow', 'contextflow-launch', 'contextflow-browser-host
 $configs = @('--config', 'src-tauri/tauri.bundle.conf.json')
 $signConfig = $null
 if ($env:CONTEXTFLOW_SIGN_THUMBPRINT) {
-    $timestamp = if ($env:CONTEXTFLOW_SIGN_TIMESTAMP_URL) { $env:CONTEXTFLOW_SIGN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+    $timestamp = if ($env:CONTEXTFLOW_SIGN_TIMESTAMP_URL) { $env:CONTEXTFLOW_SIGN_TIMESTAMP_URL } else { 'https://timestamp.digicert.com' }
     $signConfig = Join-Path $env:TEMP 'contextflow-sign.conf.json'
     $signJson = @{ bundle = @{ windows = @{
         certificateThumbprint = $env:CONTEXTFLOW_SIGN_THUMBPRINT
@@ -47,7 +47,7 @@ if ($env:CONTEXTFLOW_SIGN_THUMBPRINT) {
 Push-Location app
 try {
     Step 'Install frontend packages' { npm ci }
-    Step 'Build the installer' { npx tauri build @configs }
+    Step 'Build the installer' { npx tauri build @configs -- --locked }
 } finally {
     Pop-Location
     if ($signConfig) { Remove-Item $signConfig -ErrorAction SilentlyContinue }

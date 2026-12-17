@@ -277,6 +277,11 @@ pub struct RestoreRequest {
     #[serde(default)]
     #[ts(optional)]
     pub leave_note: Option<String>,
+    /// The workspace that must still be active when the switch starts (Park
+    /// and switch); otherwise nothing happens.
+    #[serde(default)]
+    #[ts(optional)]
+    pub expected_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -379,13 +384,21 @@ impl RestoreReport {
     }
 }
 
+/// Whether a workspace command ran when entering (`start`) or leaving (`stop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum CommandPhase {
+    Start,
+    Stop,
+}
+
 /// One start or stop command that ran.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct CommandRun {
-    /// `start` or `stop`.
-    pub phase: String,
+    pub phase: CommandPhase,
     pub workspace: String,
     pub command: String,
     pub ok: bool,
@@ -394,8 +407,12 @@ pub struct CommandRun {
 
 impl From<cf_app::commands::CommandResult> for CommandRun {
     fn from(r: cf_app::commands::CommandResult) -> Self {
+        let phase = match r.phase {
+            "stop" => CommandPhase::Stop,
+            _ => CommandPhase::Start,
+        };
         Self {
-            phase: r.phase.into(),
+            phase,
             workspace: r.workspace,
             command: r.command,
             ok: r.ok,
@@ -461,6 +478,30 @@ impl From<WorkspaceCommandsDto> for cf_core::WorkspaceCommands {
     }
 }
 
+/// What kind of event happened in the workspace timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum TimelineKind {
+    Switch,
+    Restore,
+    Leave,
+    Park,
+    Resume,
+}
+
+impl From<cf_storage::EventKind> for TimelineKind {
+    fn from(k: cf_storage::EventKind) -> Self {
+        match k {
+            cf_storage::EventKind::Switch => Self::Switch,
+            cf_storage::EventKind::Restore => Self::Restore,
+            cf_storage::EventKind::Leave => Self::Leave,
+            cf_storage::EventKind::Park => Self::Park,
+            cf_storage::EventKind::Resume => Self::Resume,
+        }
+    }
+}
+
 /// One timeline entry.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -468,8 +509,7 @@ impl From<WorkspaceCommandsDto> for cf_core::WorkspaceCommands {
 pub struct TimelineEntry {
     /// RFC 3339.
     pub at: String,
-    /// `switch`, `restore`, `leave`, `park` or `resume`.
-    pub kind: String,
+    pub kind: TimelineKind,
     pub workspace_id: Option<String>,
     pub workspace: Option<String>,
     pub from_id: Option<String>,
@@ -540,6 +580,7 @@ pub struct IconUpdate {
 pub struct ProgramEntry {
     pub application_id: String,
     pub executable_path: String,
+    pub starts_instead: Option<String>,
     pub arguments: String,
     pub working_directory: Option<String>,
     /// The Store package id, when the program is a Store app.
@@ -588,6 +629,7 @@ impl From<cf_app::trust::TrustReview> for TrustReview {
                 .map(|p| ProgramEntry {
                     application_id: p.application_id,
                     executable_path: p.executable_path,
+                    starts_instead: p.starts_instead,
                     arguments: p.arguments,
                     working_directory: p.working_directory,
                     aumid: p.aumid,
@@ -690,6 +732,32 @@ impl From<&cf_core::EnvVar> for EnvEntryDto {
     }
 }
 
+/// What kind of saved item a search hit matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum SearchHitKind {
+    Tab,
+    Folder,
+    Note,
+    Repository,
+    Window,
+    App,
+}
+
+impl SearchHitKind {
+    pub fn from_str_kind(s: &str) -> Self {
+        match s {
+            "tab" => Self::Tab,
+            "folder" => Self::Folder,
+            "note" => Self::Note,
+            "repository" => Self::Repository,
+            "window" => Self::Window,
+            _ => Self::App,
+        }
+    }
+}
+
 /// Something found in a workspace's newest snapshot.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -698,8 +766,7 @@ pub struct SearchHit {
     pub workspace_id: String,
     pub workspace: String,
     pub version: u32,
-    /// `tab`, `folder`, `note`, `repository`, `window` or `app`.
-    pub kind: String,
+    pub kind: SearchHitKind,
     pub text: String,
     pub detail: Option<String>,
 }
@@ -741,7 +808,7 @@ mod attention_tests {
         assert_eq!(report.needs_attention(), 0);
         report.auto_save_problem = true;
         report.commands.push(CommandRun {
-            phase: "start".into(),
+            phase: CommandPhase::Start,
             workspace: "Focus".into(),
             command: "npm run dev".into(),
             ok: false,

@@ -165,10 +165,11 @@ pub struct VerifyResult {
     pub failures: Vec<VerifyFailure>,
 }
 
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct PruneItem {
+    pub workspace_id: String,
     pub workspace: String,
     pub versions: Vec<u32>,
 }
@@ -229,12 +230,22 @@ pub struct DiffEntry {
     pub details: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum DiffCategory {
+    Applications,
+    Windows,
+    Monitors,
+    Repositories,
+    Notes,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct DiffGroup {
-    /// `applications`, `windows`, `monitors`, `repositories` or `notes`.
-    pub category: String,
+    pub category: DiffCategory,
     pub label: String,
     pub entries: Vec<DiffEntry>,
 }

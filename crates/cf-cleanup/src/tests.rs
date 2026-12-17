@@ -42,6 +42,8 @@ struct Fake {
     listings: std::cell::Cell<usize>,
     /// Simulate a failing process snapshot when set.
     pids_error: Option<String>,
+    /// Simulate processes that exited between `list()` and `started_at()`.
+    vanish_on_started_at: HashSet<u32>,
     /// Set (as Cancel would be) when the first process is ended.
     cancel_on_terminate: Option<Arc<AtomicBool>>,
 }
@@ -103,6 +105,9 @@ impl Processes for Fake {
         self.prompting.contains(&pid)
     }
     fn started_at(&self, pid: u32) -> Option<u64> {
+        if self.vanish_on_started_at.contains(&pid) {
+            return None;
+        }
         self.procs
             .borrow()
             .iter()
@@ -390,6 +395,7 @@ fn a_dialog_only_holds_back_the_process_that_shows_it() {
     );
     assert_eq!(*d.terminated.borrow(), vec![11]);
     assert_eq!(r[0].outcome, Outcome::StillRunning, "{r:?}");
+    assert!(r[0].closed_some, "one of its processes was ended");
 }
 
 #[test]
@@ -818,4 +824,38 @@ fn cancelling_during_the_wait_ends_it_and_ends_nothing() {
     );
     assert_eq!(r[0].outcome, Outcome::StillRunning);
     assert!(d.terminated.borrow().is_empty(), "nothing was force-ended");
+}
+
+#[test]
+fn processes_that_exit_before_asking_report_not_running_and_not_closed() {
+    let mut d = Fake::with(vec![proc(10, "steam.exe", 100)]);
+    d.vanish_on_started_at.insert(10);
+    let r = run(
+        &d,
+        &[target("steam", CloseMode::Force)],
+        &HashSet::new(),
+        &fast(),
+    );
+    assert_eq!(r[0].outcome, Outcome::NotRunning, "{r:?}");
+    assert!(!r[0].closed_some, "nothing was closed by cleanup");
+    assert!(d.asked.borrow().is_empty());
+    assert!(d.terminated.borrow().is_empty());
+}
+
+#[test]
+fn closed_some_stays_true_when_terminate_succeeds_but_final_pids_fails() {
+    let mut d = Fake::with(vec![proc(10, "steam.exe", 100)]);
+    d.pids_error = Some("snapshot failed".into());
+    let r = run(
+        &d,
+        &[target("steam", CloseMode::Force)],
+        &HashSet::new(),
+        &fast(),
+    );
+    assert_eq!(*d.terminated.borrow(), vec![10]);
+    assert_eq!(r[0].outcome, Outcome::Failed, "{r:?}");
+    assert!(
+        r[0].closed_some,
+        "a process was terminated even though final pids() failed"
+    );
 }

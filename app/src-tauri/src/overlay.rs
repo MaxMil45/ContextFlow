@@ -52,16 +52,22 @@ struct Work {
     generation: u64,
 }
 
-fn worker() -> &'static mpsc::Sender<Work> {
-    static TX: OnceLock<mpsc::Sender<Work>> = OnceLock::new();
+fn worker() -> Option<&'static mpsc::Sender<Work>> {
+    static TX: OnceLock<Option<mpsc::Sender<Work>>> = OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Work>();
-        std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("toast-overlay".into())
             .spawn(move || run_worker(rx))
-            .expect("could not start toast worker");
-        tx
+        {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                tracing::warn!("could not start toast worker: {e}");
+                None
+            }
+        }
     })
+    .as_ref()
 }
 
 fn run_worker(rx: mpsc::Receiver<Work>) {
@@ -75,15 +81,14 @@ fn run_worker(rx: mpsc::Receiver<Work>) {
             match rx.recv_timeout(wait) {
                 Ok(w) => Some(w),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let should_hide = if let Ok(mut s) = STATE.lock() {
+                    let should_hide = {
+                        let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
                         if s.0 == gen {
                             s.1.take();
                             true
                         } else {
                             false
                         }
-                    } else {
-                        false
                     };
                     if should_hide {
                         if let Some(w) = active_window.as_ref() {
@@ -117,7 +122,7 @@ fn run_worker(rx: mpsc::Receiver<Work>) {
         };
         let Some(work) = next else { continue };
         // Skip messages already superseded while queued.
-        let current_gen = STATE.lock().map(|s| s.0).unwrap_or(0);
+        let current_gen = STATE.lock().unwrap_or_else(|p| p.into_inner()).0;
         if current_gen != work.generation {
             continue;
         }
@@ -172,7 +177,7 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 /// The card to show, asked for by `toast.html` when it loads.
 #[tauri::command]
 pub async fn current_toast() -> crate::error::CmdResult<Option<Message>> {
-    Ok(STATE.lock().ok().and_then(|s| s.1.clone()))
+    Ok(STATE.lock().unwrap_or_else(|p| p.into_inner()).1.clone())
 }
 
 /// Put the card in the bottom-right corner of the screen the mouse is on.
@@ -211,11 +216,12 @@ pub fn show(app: &AppHandle, kind: &'static str, title: &str, body: &str) -> boo
         s.1 = Some(message.clone());
         (generation, message)
     };
-    worker()
-        .send(Work {
+    worker().is_some_and(|tx| {
+        tx.send(Work {
             app: app.clone(),
             message,
             generation,
         })
         .is_ok()
+    })
 }

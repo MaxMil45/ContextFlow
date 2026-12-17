@@ -26,7 +26,14 @@ const KIND_LABEL: Record<string, string> = {
 
 /** Something the tray or the palette asked for, handled by the workspace page once it is showing. */
 export type Pending =
-  | { kind: "capture" | "restore"; workspaceId: string; key: number; note?: string }
+  | {
+      kind: "capture" | "restore";
+      workspaceId: string;
+      key: number;
+      note?: string;
+      /** The workspace that must still be active when the switch starts (Park and switch). */
+      expectedFrom?: string;
+    }
   | { kind: "report"; workspaceId: string; key: number; report: RestoreReport };
 
 export function App() {
@@ -42,9 +49,18 @@ function Shell() {
   const [showArchived, setShowArchived] = useState(false);
   const workspaces = useCommand(() => api.listWorkspaces(showArchived), [showArchived]);
   const info = useCommand(() => api.appInfo(), []);
+  const settings = useCommand(() => api.getSettings(), []);
+  const reloadSettings = settings.reload;
   // Workspaces are tracked by id everywhere, so renaming one mid-action can't redirect it.
   const [selectedId, setSelectedId] = useState<string>();
   const [view, setView] = useState<"workspace" | "settings" | "timeline">("workspace");
+  const prevView = useRef(view);
+  useEffect(() => {
+    if (prevView.current === "settings" && view !== "settings") {
+      reloadSettings();
+    }
+    prevView.current = view;
+  }, [view, reloadSettings]);
   const parked = useCommand(() => api.listParked(), []);
   const reloadParked = parked.reload;
   const [pending, setPending] = useState<Pending>();
@@ -74,11 +90,25 @@ function Shell() {
     setView("workspace");
   }, []);
 
-  const ask = useCallback((kind: "capture" | "restore", workspaceId: string, note?: string) => {
-    setView("workspace");
-    setSelectedId(workspaceId);
-    setPending({ kind, workspaceId, key: Date.now(), note });
-  }, []);
+  const searchPalette = useCallback(
+    async (q: string) =>
+      (await api.searchWorkspaces(q)).map((h, i) => ({
+        id: `hit:${h.workspaceId}:${h.kind}:${i}`,
+        label: `${KIND_LABEL[h.kind] ?? h.kind}: ${h.text || h.detail || ""}`,
+        hint: h.workspace,
+        run: () => open(h.workspaceId),
+      })),
+    [open],
+  );
+
+  const ask = useCallback(
+    (kind: "capture" | "restore", workspaceId: string, note?: string, expectedFrom?: string) => {
+      setView("workspace");
+      setSelectedId(workspaceId);
+      setPending({ kind, workspaceId, key: Date.now(), note, expectedFrom });
+    },
+    [],
+  );
 
   const resume = async () => {
     try {
@@ -131,9 +161,16 @@ function Shell() {
     };
   }, [ask, reloadParked]);
 
-  // Keep the tray's "Restore recent" list in step with the workspaces.
+  // Keep the tray's "Restore recent" list in step with the workspaces after
+  // initial mount (startup already populated the tray menu).
+  const traySynced = useRef(false);
   useEffect(() => {
-    if (workspaces.data) void api.refreshTrayMenu().catch(() => {});
+    if (!workspaces.data) return;
+    if (!traySynced.current) {
+      traySynced.current = true;
+      return;
+    }
+    void api.refreshTrayMenu().catch(() => {});
   }, [workspaces.data]);
 
   // App-wide keyboard shortcuts.
@@ -270,7 +307,7 @@ function Shell() {
               workspaces.reload();
               parked.reload();
             }}
-            onSwitchTo={(id, note) => ask("restore", id, note)}
+            onSwitchTo={(id, note, expectedFrom) => ask("restore", id, note, expectedFrom)}
             others={(workspaces.data ?? []).filter((w) => w.id !== current.id && w.latest && w.isTrusted && !w.isArchived)}
             onGone={() => {
               setSelectedId(undefined);
@@ -279,6 +316,8 @@ function Shell() {
             showArchived={showArchived}
             pending={pending?.workspaceId === current.id ? pending : undefined}
             onPendingHandled={() => setPending(undefined)}
+            captureHotkey={settings.data?.app.captureHotkey}
+            switcherHotkey={settings.data?.app.switcherHotkey}
           />
         ) : (
           <main id="main" tabIndex={-1} className="content">
@@ -315,14 +354,7 @@ function Shell() {
         <Palette
           commands={commands}
           onClose={() => setPalette(false)}
-          onSearch={async (q) =>
-            (await api.searchWorkspaces(q)).map((h, i) => ({
-              id: `hit:${h.workspaceId}:${h.kind}:${i}`,
-              label: `${KIND_LABEL[h.kind] ?? h.kind}: ${h.text || h.detail || ""}`,
-              hint: h.workspace,
-              run: () => open(h.workspaceId),
-            }))
-          }
+          onSearch={searchPalette}
         />
       )}
       {help && <ShortcutsDialog onClose={() => setHelp(false)} />}

@@ -66,9 +66,26 @@ pub fn file_safe_name(name: &str) -> String {
     let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
     if cleaned.is_empty() {
         "ContextFlow".into()
+    } else if is_reserved_device_name(&cleaned) {
+        format!("_{cleaned}")
     } else {
         cleaned
     }
+}
+
+/// Windows file names that are really devices (`CON`, `NUL`, `COM1`, ...), also
+/// when followed by an extension: a file called `CON.lnk` cannot be created.
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        upper
+            .strip_prefix(p)
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
+    })
 }
 
 /// Quote one argument for a Windows command line (rejects embedded quotes).
@@ -94,13 +111,15 @@ pub struct ShortcutSpec<'a> {
 pub fn create(spec: &ShortcutSpec<'_>) -> Result<PathBuf> {
     let launcher = launcher_path()?;
     let mut args = vec![quote_arg(spec.workspace_id)?];
+    // The shortcut starts in the launcher's folder, so a relative path would
+    // point somewhere else when it is double-clicked: make it absolute now.
     if let Some(db) = spec.db {
         args.push("--db".into());
-        args.push(quote_arg(&db.display().to_string())?);
+        args.push(quote_arg(&std::path::absolute(db)?.display().to_string())?);
     }
     if let Some(cfg) = spec.config {
         args.push("--config".into());
-        args.push(quote_arg(&cfg.display().to_string())?);
+        args.push(quote_arg(&std::path::absolute(cfg)?.display().to_string())?);
     }
 
     // Values go in through the environment, never spliced into the script text.
@@ -253,6 +272,48 @@ foreach ($p in ($env:CF_PATHS -split "`n")) {
     Ok(())
 }
 
+/// Find and send every shortcut for `workspace_id` in `folder` (default: the
+/// Desktop) to the Recycle Bin in a single PowerShell invocation.
+/// Returns the paths that were recycled.
+pub fn recycle_for_workspace(workspace_id: &str, folder: Option<&Path>) -> Result<Vec<PathBuf>> {
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$dir = if ($env:CF_FOLDER) { $env:CF_FOLDER } else { [Environment]::GetFolderPath('Desktop') }
+if (-not (Test-Path -LiteralPath $dir)) { exit 0 }
+Add-Type -AssemblyName Microsoft.VisualBasic
+$sh = New-Object -ComObject WScript.Shell
+Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
+  $path = $_.FullName
+  $s = $null
+  try { $s = $sh.CreateShortcut($path) } catch { }
+  if ($s -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    [Console]::Out.WriteLine($path)
+  }
+}
+"#;
+    let out = powershell(SCRIPT)
+        .env("CF_ID", workspace_id)
+        .env(
+            "CF_FOLDER",
+            folder.map(|f| f.as_os_str()).unwrap_or_default(),
+        )
+        .output()
+        .context("could not run PowerShell")?;
+    if !out.status.success() {
+        bail!(
+            "could not remove the shortcut: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
 /// Change the icon of every shortcut for `workspace_id` in `folder` (default:
 /// the Desktop). `icon = None` goes back to the launcher's own icon. Returns
 /// the shortcuts that were changed; empty if there are none (nothing is created).
@@ -261,32 +322,30 @@ pub fn update_icon(
     folder: Option<&Path>,
     icon: Option<&Path>,
 ) -> Result<Vec<PathBuf>> {
+    // One PowerShell start for both steps (find, then change): starting it
+    // twice made every icon change wait for a second process.
     const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+$dir = if ($env:CF_FOLDER) { $env:CF_FOLDER } else { [Environment]::GetFolderPath('Desktop') }
+if (-not (Test-Path -LiteralPath $dir)) { exit 0 }
 $sh = New-Object -ComObject WScript.Shell
-foreach ($p in ($env:CF_PATHS -split "`n")) {
-  $p = $p.Trim()
-  if (-not $p) { continue }
-  $s = $sh.CreateShortcut($p)
-  $s.IconLocation = $(if ($env:CF_ICON) { $env:CF_ICON } else { $s.TargetPath }) + ',0'
-  $s.Save()
-  [Console]::Out.WriteLine($p)
+Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
+  $path = $_.FullName
+  $s = $null
+  try { $s = $sh.CreateShortcut($path) } catch { }
+  if ($s -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
+    $s.IconLocation = $(if ($env:CF_ICON) { $env:CF_ICON } else { $s.TargetPath }) + ',0'
+    $s.Save()
+    [Console]::Out.WriteLine($path)
+  }
 }
 "#;
-    let found = find_for_workspace(workspace_id, folder)?;
-    if found.is_empty() {
-        return Ok(found);
-    }
-    let joined = found
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
     let out = powershell(SCRIPT)
-        .env("CF_PATHS", joined)
+        .env("CF_ID", workspace_id)
+        .env(
+            "CF_FOLDER",
+            folder.map(|f| f.as_os_str()).unwrap_or_default(),
+        )
         .env("CF_ICON", icon.map(|p| p.as_os_str()).unwrap_or_default())
         .output()
         .context("could not run PowerShell")?;
@@ -296,11 +355,31 @@ foreach ($p in ($env:CF_PATHS -split "`n")) {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(found)
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// Windows PowerShell by its full path under `%SystemRoot%`, so a `powershell.exe`
+/// planted in the working directory or earlier on `PATH` is never run. Falls
+/// back to `C:\Windows` when `SystemRoot` is not set.
+pub(crate) fn system_powershell() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
 }
 
 fn powershell(script: &str) -> Command {
-    let mut cmd = Command::new("powershell");
+    let mut cmd = Command::new(system_powershell());
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(Stdio::null());
     #[cfg(windows)]
@@ -320,6 +399,24 @@ mod tests {
         assert_eq!(file_safe_name("Uni: Dev/Work?"), "Uni_ Dev_Work_");
         assert_eq!(file_safe_name("  ...  "), "ContextFlow");
         assert_eq!(file_safe_name("Personal Projects"), "Personal Projects");
+    }
+
+    #[test]
+    fn device_names_cannot_be_file_names() {
+        for name in ["CON", "con", "Nul", "COM1", "lpt9", "aux.txt", "PRN . "] {
+            let safe = file_safe_name(name);
+            assert!(safe.starts_with('_'), "{name} -> {safe}");
+        }
+        for name in ["COM0", "COM10", "CONSOLE", "Console Work", "LPT", "My CON"] {
+            assert_eq!(file_safe_name(name), name, "{name}");
+        }
+    }
+
+    #[test]
+    fn powershell_is_resolved_to_an_absolute_system_path() {
+        let p = system_powershell();
+        assert!(p.is_absolute(), "{p:?}");
+        assert!(p.ends_with(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     }
 
     #[test]

@@ -18,6 +18,8 @@ type Props = {
   initialReport?: RestoreReport;
   /** A note for the workspace being left (a park, or the switcher). */
   leaveNote?: string;
+  /** The workspace that must still be active when the switch starts (Park and switch). */
+  expectedFrom?: string;
   /** Restore only these programs (a retry). */
   only?: string[];
   /** From a preview: go ahead and restore for real. */
@@ -34,7 +36,7 @@ type Props = {
  * Runs one restore: live progress lines from `restore://progress`, a Cancel
  * button while it runs, then the per-application report.
  */
-export function RestorePanel({ workspace, label, version, dryRun, mode = "restore", initialReport, leaveNote, only, onStart, onRetry, onClose, onFinished }: Props) {
+export function RestorePanel({ workspace, label, version, dryRun, mode = "restore", initialReport, leaveNote, expectedFrom, only, onStart, onRetry, onClose, onFinished }: Props) {
   const [lines, setLines] = useState<string[]>([]);
   const [report, setReport] = useState<RestoreReport | undefined>(initialReport);
   const [error, setError] = useState<CommandError>();
@@ -70,7 +72,7 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
 
     (async () => {
       try {
-        const request = { workspace, version, dryRun, only, leaveNote };
+        const request = { workspace, version, dryRun, only, leaveNote, expectedFrom };
         setReport(await (mode === "switch" && !dryRun && !only ? api.switchWorkspace(request) : api.restore(request)));
       } catch (e) {
         setError(toCommandError(e));

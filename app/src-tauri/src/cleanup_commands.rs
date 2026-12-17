@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::commands::{blocking, open};
 use crate::dto::*;
-use crate::error::{CmdResult, CommandError, ErrorCode};
+use crate::error::CmdResult;
 use crate::state::AppState;
 
 /// Programs running now with their memory and CPU use, for the program picker.
@@ -35,7 +35,8 @@ pub async fn get_cleanup_config(
     .await
 }
 
-/// Save a workspace's cleanup rules. Critical system programs are refused.
+/// Save a workspace's cleanup rules. Unapproved imports and critical system
+/// programs are refused.
 #[tauri::command]
 pub async fn set_cleanup_config(
     state: State<'_, AppState>,
@@ -45,24 +46,7 @@ pub async fn set_cleanup_config(
     let path = state.paths.db.clone();
     blocking(move || {
         let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        let config: cf_core::CleanupConfig = config.into();
-        for t in config.on_enter.iter().chain(&config.on_exit) {
-            let name = cf_core::cleanup::normalize_process_name(&t.process)
-                .map_err(|e| CommandError::new(ErrorCode::Conflict, e.to_string()))?;
-            if let Some(reason) = cf_cleanup::protected_reason(&format!("{name}.exe"), None) {
-                return Err(CommandError::new(
-                    ErrorCode::Conflict,
-                    format!("'{name}' can't be closed by a workspace: {reason}"),
-                ));
-            }
-        }
-        let saved = db.set_cleanup_config(ctx.id, config).map_err(|e| match e {
-            cf_storage::StorageError::Core(c) => {
-                CommandError::new(ErrorCode::Conflict, c.to_string())
-            }
-            other => other.into(),
-        })?;
+        let saved = cf_app::workspace::save_cleanup_config(&db, &workspace, config.into())?;
         Ok(saved.into())
     })
     .await
@@ -109,16 +93,22 @@ pub async fn run_cleanup_now(
     state: State<'_, AppState>,
     workspace: String,
     phase: CleanupPhase,
+    expected: Option<Vec<CleanupTarget>>,
+    only: Option<Vec<String>>,
 ) -> CmdResult<CleanupReport> {
     let path = state.paths.db.clone();
     let always_on = state.config().capture.normalized_always_on();
     blocking(move || {
         let db = open(&path)?;
+        let expected: Option<Vec<cf_core::CleanupTarget>> =
+            expected.map(|v| v.into_iter().map(Into::into).collect());
         let report = cf_app::session::run_cleanup_now(
             &db,
             &workspace,
             phase.into(),
             &always_on,
+            expected.as_deref(),
+            only.as_deref(),
             &mut |_| {},
         )?;
         Ok(report.into())
@@ -132,15 +122,25 @@ pub async fn leave_workspace(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     note: Option<String>,
+    expected: Option<String>,
+    confirmed: Option<Vec<CleanupTarget>>,
 ) -> CmdResult<LeaveReport> {
     let path = state.paths.db.clone();
     let cfg = state.config();
     blocking(move || {
         let mut db = open(&path)?;
+        let expected = expected
+            .as_deref()
+            .map(crate::error::parse_workspace_id)
+            .transpose()?;
+        let confirmed: Option<Vec<cf_core::CleanupTarget>> =
+            confirmed.map(|v| v.into_iter().map(Into::into).collect());
         let out = cf_app::session::leave_active_workspace(
             &mut db,
             Some(&cfg),
             note.as_deref(),
+            expected,
+            confirmed.as_deref(),
             &mut |_| {},
         )?;
         if let (true, Some(v), Some(from)) =

@@ -37,14 +37,7 @@ pub(crate) fn policy_from(
 
 /// `Code.exe` / `code` / ` CODE ` all mean the application id `code`.
 pub(crate) fn normalize_app_names(names: Vec<String>) -> Vec<String> {
-    names
-        .into_iter()
-        .map(|n| {
-            let n = n.trim().to_lowercase();
-            n.strip_suffix(".exe").map(str::to_string).unwrap_or(n)
-        })
-        .filter(|n| !n.is_empty())
-        .collect()
+    cf_app::workspace::normalize_app_names(names)
 }
 
 pub(crate) fn fmt_versions(vs: &[u32]) -> String {

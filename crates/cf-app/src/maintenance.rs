@@ -8,8 +8,19 @@ use anyhow::{bail, Context as _, Result};
 use chrono::{TimeDelta, Utc};
 
 use cf_config::Config;
-use cf_core::Context;
+use cf_core::{Context, ContextId};
 use cf_storage::{Database, ExportFile, RetentionPolicy};
+
+// Both encrypted and plain exports are decoded in memory. Keep the same
+// limit on both sides so every newly written export can be read back.
+const MAX_EXPORT_BYTES: u64 = 256 * 1024 * 1024;
+
+fn check_export_size(size: u64) -> Result<()> {
+    if size > MAX_EXPORT_BYTES {
+        bail!("ContextFlow exports are limited to 256 MiB. Export fewer workspaces at a time.");
+    }
+    Ok(())
+}
 
 pub struct ExportSummary {
     pub workspaces: usize,
@@ -46,6 +57,7 @@ pub fn export_workspaces(
     if let Some(p) = passphrase {
         bytes = crate::seal::seal(&bytes, p)?;
     }
+    check_export_size(bytes.len() as u64)?;
     // A uniquely named temporary file beside the export: it never clobbers a
     // file of the user's, two exports can't collide, and it is removed if
     // anything fails before the rename.
@@ -88,7 +100,16 @@ pub fn import_file(
     rename: Option<&str>,
     passphrase: Option<&str>,
 ) -> Result<Vec<ImportedWorkspace>> {
-    let mut bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    use std::io::Read;
+    let input = std::fs::File::open(file).with_context(|| format!("opening {}", file.display()))?;
+    check_export_size(input.metadata()?.len())?;
+    // Also bound the read if the file grows after the metadata check.
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_EXPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", file.display()))?;
+    check_export_size(bytes.len() as u64)?;
     if crate::seal::is_sealed(&bytes) {
         let Some(p) = passphrase else {
             return Err(crate::seal::PassphraseRequired.into());
@@ -120,9 +141,12 @@ pub fn import_file(
 
 /// Copy the whole database to `dest` and prove the copy opens and is healthy.
 pub fn backup_verified(db: &Database, dest: &Path) -> Result<()> {
+    // `backup_to` writes and checks the copy out of the destination's folder
+    // and only then publishes it, so a damaged copy never lands at `dest`. It
+    // is checked read-only here: opening it normally would turn the clean
+    // single-file backup into a WAL database with side files.
     db.backup_to(dest)?;
-    let copy = Database::open(dest).context("the backup could not be reopened")?;
-    let problems = copy.integrity_check()?;
+    let problems = cf_storage::check_file(dest).context("the backup could not be reopened")?;
     if !problems.is_empty() {
         bail!(
             "the backup failed its integrity check: {}",
@@ -188,6 +212,8 @@ pub fn retention_policy(cfg: &Config) -> Option<RetentionPolicy> {
 }
 
 pub struct PruneItem {
+    /// The workspace's id: names can change between a preview and applying it.
+    pub workspace_id: ContextId,
     pub workspace: String,
     pub versions: Vec<u32>,
 }
@@ -200,11 +226,28 @@ pub fn prune_all(
     policy: &RetentionPolicy,
     apply: bool,
 ) -> Result<Vec<PruneItem>> {
+    prune_reviewed(db, policy, apply, None)
+}
+
+/// [`prune_all`], deleting only the versions in `reviewed` (as a preview
+/// listed them) when it is given, so nothing the person didn't see goes.
+pub fn prune_reviewed(
+    db: &mut Database,
+    policy: &RetentionPolicy,
+    apply: bool,
+    reviewed: Option<&[PruneItem]>,
+) -> Result<Vec<PruneItem>> {
     let now = Utc::now();
     let mut out = Vec::new();
     for ctx in db.list_contexts(true)? {
         let versions: Vec<u32> = if apply {
-            db.prune(ctx.id, policy, now)?
+            match reviewed {
+                None => db.prune(ctx.id, policy, now)?,
+                Some(items) => match items.iter().find(|i| i.workspace_id == ctx.id) {
+                    Some(item) => db.prune_within(ctx.id, policy, now, Some(&item.versions))?,
+                    None => Vec::new(),
+                },
+            }
         } else {
             db.retention_candidates(ctx.id, policy, now)?
                 .iter()
@@ -213,6 +256,7 @@ pub fn prune_all(
         };
         if !versions.is_empty() {
             out.push(PruneItem {
+                workspace_id: ctx.id,
                 workspace: ctx.name,
                 versions,
             });
@@ -308,6 +352,16 @@ mod tests {
         assert!(import_file(&mut other, &file, None, Some("wrong passphrase")).is_err());
         let imported = import_file(&mut other, &file, None, Some("long passphrase")).unwrap();
         assert_eq!(imported[0].snapshots, 2);
+    }
+
+    #[test]
+    fn oversized_import_is_rejected_before_decoding() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(super::MAX_EXPORT_BYTES + 1).unwrap();
+        let mut db = Database::open_in_memory().unwrap();
+        let err = import_file(&mut db, file.path(), None, None).unwrap_err();
+        assert!(err.to_string().contains("256 MiB"));
+        assert!(db.list_contexts(true).unwrap().is_empty());
     }
 
     #[test]

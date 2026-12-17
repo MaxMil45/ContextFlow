@@ -133,6 +133,9 @@ let pinRequests = [];
 const seenRequests = new Set();
 const MAX_SEEN_REQUESTS = 200;
 let pinTimer = null;
+let pinRetryTimer = null;
+// Between retries of a request that is not done yet.
+const PIN_RETRY_MS = 2000;
 // Promise-chain mutex so overlapping tab events never run applyPins() at the
 // same time and race on group creation or request.urls mutation.
 let pinChain = Promise.resolve();
@@ -205,6 +208,59 @@ function normalizeUrl(url) {
   return `${scheme}://${host}${path}`;
 }
 
+// The part of an address after `#`, or "" when there is none.
+function fragment(url) {
+  const at = (url || "").indexOf("#");
+  return at < 0 ? "" : url.slice(at + 1).trim();
+}
+
+// Whether tab `t` shows the page asked for: the same address once normalised
+// (`want`) and, when the saved address (`exactUrl`) has a fragment, the same
+// one (`#/inbox` and `#/settings` of one web app are different pages).
+// Without one, any fragment does: a web app often adds its own (`#inbox`) as
+// it loads. Requests saved before exact addresses were kept have none.
+function samePage(t, want, exactUrl) {
+  const url = t.pendingUrl || t.url;
+  return (
+    normalizeUrl(url) === want &&
+    (!exactUrl || !fragment(exactUrl) || fragment(url) === fragment(exactUrl))
+  );
+}
+
+// Of the tabs that show the page asked for, the best one: the one with
+// exactly the saved fragment (none, for an address saved without one), else
+// any other, but never one whose fragment another entry asks for by name
+// (`reserved`: "want#fragment" keys), so `/` can't take the tab `/#a` needs.
+function pickTab(candidates, want, exactUrl, reserved) {
+  const wanted = fragment(exactUrl || "");
+  const exact = candidates.find((t) => fragment(t.pendingUrl || t.url) === wanted);
+  if (exact) return exact;
+  return candidates.find((t) => !reserved.has(`${want}#${fragment(t.pendingUrl || t.url)}`));
+}
+
+// "want#fragment" for every entry still waiting that names a fragment.
+function reservedPages(requests) {
+  const out = new Set();
+  const add = (urls, exact) =>
+    (urls || []).forEach((want, k) => {
+      const f = fragment((exact || [])[k] || "");
+      if (f) out.add(`${want}#${f}`);
+    });
+  for (const r of requests) {
+    add(r.urls, r.exactUrls);
+    for (const g of r.groups || []) add(g.urls, g.exactUrls);
+  }
+  return out;
+}
+
+// The http(s) addresses of `list`, as sent (trimmed), at most `max`.
+function webExact(list, max) {
+  return (Array.isArray(list) ? list : [])
+    .filter((u) => typeof u === "string" && /^https?:\/\//i.test(u))
+    .slice(0, max)
+    .map((u) => u.trim());
+}
+
 async function acceptPinRequestAsync(msg) {
   await loadPinSession();
   if (seenRequests.has(msg.id)) return;
@@ -215,6 +271,9 @@ async function acceptPinRequestAsync(msg) {
       .slice(0, MAX_PINS)
       .map(normalizeUrl);
   const urls = web(msg.urls);
+  // Each address exactly as ContextFlow saved it (fragment included), entry
+  // for entry with `urls`: `#a` and `#b` of one web app are different pages.
+  const exactUrls = webExact(msg.urls, MAX_PINS);
   const groups = (Array.isArray(msg.groups) ? msg.groups : [])
     .filter((g) => g && typeof g.title === "string" && GROUP_COLORS.includes(g.color))
     .slice(0, MAX_GROUPS)
@@ -222,6 +281,8 @@ async function acceptPinRequestAsync(msg) {
       title: g.title.slice(0, 100),
       color: g.color,
       urls: web(g.urls),
+      // Same length as `urls`: each address exactly as saved.
+      exactUrls: webExact(g.urls, MAX_PINS),
       windowId: null,
       groupId: null,
       needsMeta: false,
@@ -231,7 +292,12 @@ async function acceptPinRequestAsync(msg) {
     pinRequests.push({
       id: msg.id,
       urls,
+      // Same length as `urls`: its exact address and its place in the saved order.
+      exactUrls,
+      order: urls.map((_, i) => i),
       allPinUrls: [...urls],
+      // The tab pinned for each place in the saved order, once there is one.
+      pinnedIds: [],
       groups,
       until: Date.now() + PIN_FOR_MS,
     });
@@ -254,7 +320,7 @@ function acceptPinRequest(msg) {
 // and not in a group yet are used, and only addresses ContextFlow has just
 // opened are asked for. All tabs of a group must be in one window (the one of
 // the first tab found); later tabs join the group that was made.
-async function applyGroup(group, tabs, taken) {
+async function applyGroup(group, tabs, taken, reserved) {
   if (group.groupId !== null && group.needsMeta) {
     try {
       await chrome.tabGroups.update(group.groupId, { title: group.title, color: group.color });
@@ -264,17 +330,30 @@ async function applyGroup(group, tabs, taken) {
     }
   }
   const left = [];
-  for (const want of group.urls) {
-    const tab = tabs.find(
-      (t) =>
-        !t.pinned &&
-        !taken.has(t.id) &&
-        (t.groupId ?? NO_GROUP) === NO_GROUP &&
-        (group.windowId === null || t.windowId === group.windowId) &&
-        normalizeUrl(t.pendingUrl || t.url) === want,
+  const leftExact = [];
+  const exactUrls = Array.isArray(group.exactUrls) ? group.exactUrls : [];
+  for (let k = 0; k < group.urls.length; k++) {
+    const want = group.urls[k];
+    const exactUrl = exactUrls[k];
+    const keep = () => {
+      left.push(want);
+      leftExact.push(exactUrl);
+    };
+    const tab = pickTab(
+      tabs.filter(
+        (t) =>
+          !t.pinned &&
+          !taken.has(t.id) &&
+          (t.groupId ?? NO_GROUP) === NO_GROUP &&
+          (group.windowId === null || t.windowId === group.windowId) &&
+          samePage(t, want, exactUrl),
+      ),
+      want,
+      exactUrl,
+      reserved,
     );
     if (!tab) {
-      left.push(want);
+      keep();
       continue;
     }
     taken.add(tab.id);
@@ -283,7 +362,7 @@ async function applyGroup(group, tabs, taken) {
         group.groupId = await chrome.tabs.group({ tabIds: [tab.id] });
         group.windowId = tab.windowId;
       } catch (e) {
-        left.push(want); // closed or busy: try again on the next change
+        keep(); // closed or busy: try again on the next change
         continue;
       }
       try {
@@ -310,55 +389,72 @@ async function applyGroup(group, tabs, taken) {
           group.windowId = null;
           group.needsMeta = false;
         }
-        left.push(want);
+        keep();
       }
     }
   }
   group.urls = left;
+  if (Array.isArray(group.exactUrls)) group.exactUrls = leftExact;
 }
 
 // Reorder pinned tabs belonging to `request` within each window so they match
 // the saved `allPinUrls` order even when tabs finished loading out of order.
+// False if a move failed: the arrangement is then half done, so the caller
+// tries the whole thing again later (each pass starts from what is there).
 async function reorderPinnedTabs(request) {
-  if (!chrome.tabs || typeof chrome.tabs.move !== "function") return;
+  if (!chrome.tabs || typeof chrome.tabs.move !== "function") return true;
   const order = Array.isArray(request.allPinUrls) ? request.allPinUrls : [];
-  if (order.length < 2) return;
+  if (order.length < 2) return true;
   let windows;
   try {
     windows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
   } catch (e) {
-    return;
+    return false;
   }
+  // The tabs this request pinned, in the saved order (requests from before
+  // these were recorded match by address instead).
+  const ids = Array.isArray(request.pinnedIds) ? request.pinnedIds : null;
   for (const w of windows) {
     if (w.incognito) continue;
     const pinned = (w.tabs || []).filter((t) => t.pinned);
     if (pinned.length < 2) continue;
     const used = new Set();
     const matched = [];
-    for (const want of order) {
-      const tab = pinned.find(
-        (t) => !used.has(t.id) && normalizeUrl(t.pendingUrl || t.url) === want,
-      );
-      if (tab) {
+    for (let i = 0; i < order.length; i++) {
+      const tab = ids
+        ? pinned.find((t) => t.id === ids[i])
+        : pinned.find((t) => !used.has(t.id) && normalizeUrl(t.pendingUrl || t.url) === order[i]);
+      if (tab && !used.has(tab.id)) {
         used.add(tab.id);
         matched.push(tab);
       }
     }
     if (matched.length < 2) continue;
-    // Place matched tabs into the sorted slots they already occupy so existing
-    // user-pinned tabs keep their positions. Every tab is moved, even one whose
-    // index above already looks right: each move shifts the tabs between, so
-    // the indices read before the first move no longer tell where a tab is
-    // (moving a tab to where it is does nothing).
-    const slots = matched.map((t) => t.index).sort((a, b) => a - b);
-    for (let i = 0; i < matched.length; i++) {
+    // The pinned tabs as they should end up: the ones this request pinned take
+    // the places they already hold, in the saved order, and every other
+    // pinned tab stays where it is. Then each tab is moved to its place from
+    // left to right: a move only shifts the tabs not yet placed.
+    const mine = new Set(matched.map((t) => t.id));
+    const current = [...pinned].sort((a, b) => a.index - b.index);
+    let next = 0;
+    const target = current.map((t) => (mine.has(t.id) ? matched[next++] : t));
+    const base = current[0].index;
+    // Where each tab is as the moves are made (a move shifts the tabs between
+    // the two places), so a tab already in its place is never moved: that would
+    // only make the browser report a move for nothing, and fail on a busy tab.
+    const now = current.map((t) => t.id);
+    for (let i = 0; i < target.length; i++) {
+      if (now[i] === target[i].id) continue;
       try {
-        await chrome.tabs.move(matched[i].id, { index: slots[i] });
+        await chrome.tabs.move(target[i].id, { index: base + i });
       } catch (e) {
-        // Tab closed or busy.
+        return false; // closed or busy: the later moves would go wrong
       }
+      now.splice(now.indexOf(target[i].id), 1);
+      now.splice(i, 0, target[i].id);
     }
   }
+  return true;
 }
 
 // Pin, for each request, one unpinned tab per address, in the saved order.
@@ -366,12 +462,22 @@ async function reorderPinnedTabs(request) {
 // only the tabs that were not open), so an unpinned tab with that address is
 // the one it opened.
 async function applyPinsOnce() {
+  try {
+    await applyPinsPass();
+  } finally {
+    // A pin or group that failed (tab busy, or the browser couldn't list its
+    // windows) or whose tab hasn't appeared is retried by the next tab event;
+    // if none comes, try again shortly anyway, until the request expires.
+    if (pinRequests.some(pending)) {
+      clearTimeout(pinRetryTimer);
+      pinRetryTimer = setTimeout(applyPins, PIN_RETRY_MS);
+    }
+  }
+}
+
+async function applyPinsPass() {
   await loadPinSession();
-  pinRequests = pinRequests.filter(
-    (r) =>
-      (r.urls.length || r.groups.some((g) => g.urls.length || g.needsMeta)) &&
-      r.until > Date.now(),
-  );
+  pinRequests = pinRequests.filter(pending);
   if (!pinRequests.length) {
     await savePinSession();
     return;
@@ -384,55 +490,95 @@ async function applyPinsOnce() {
   }
   const tabs = windows.filter((w) => !w.incognito).flatMap((w) => w.tabs || []);
   const taken = new Set();
+  const reserved = reservedPages(pinRequests);
   for (const request of pinRequests) {
-    const left = [];
+    const left = { urls: [], exactUrls: [], order: [] };
+    const exactUrls = Array.isArray(request.exactUrls) ? request.exactUrls : [];
+    const places = Array.isArray(request.order) ? request.order : [];
     let pinnedAny = false;
-    for (const want of request.urls) {
-      const tab = tabs.find(
-        (t) => !t.pinned && !taken.has(t.id) && normalizeUrl(t.pendingUrl || t.url) === want,
+    for (let k = 0; k < request.urls.length; k++) {
+      const want = request.urls[k];
+      const exactUrl = exactUrls[k];
+      const place = places[k];
+      const keep = () => {
+        left.urls.push(want);
+        left.exactUrls.push(exactUrl);
+        left.order.push(place);
+      };
+      // A place in the saved order now has its pinned tab: put the tabs in order.
+      const pinnedAs = (id) => {
+        if (Array.isArray(request.pinnedIds) && place !== undefined) request.pinnedIds[place] = id;
+        pinnedAny = true;
+      };
+      // Only a tab that is in no group: ContextFlow groups what it opened after
+      // pinning, so a grouped one is the person's, and pinning it would pull it
+      // out of its group.
+      const tab = pickTab(
+        tabs.filter(
+          (t) =>
+            !t.pinned &&
+            !taken.has(t.id) &&
+            (t.groupId ?? NO_GROUP) === NO_GROUP &&
+            samePage(t, want, exactUrl),
+        ),
+        want,
+        exactUrl,
+        reserved,
       );
       if (!tab) {
-        left.push(want);
+        keep();
         continue;
       }
       taken.add(tab.id);
       // A browser that starts with no window open in this profile puts back its
-      // own pinned tabs first, so the window can already have this address
-      // pinned. Pinning ContextFlow's copy as well would add another one on
-      // every restore: close the copy instead.
-      const twin = tabs.find(
-        (t) =>
-          t.pinned &&
-          t.windowId === tab.windowId &&
-          !taken.has(t.id) &&
-          normalizeUrl(t.pendingUrl || t.url) === want,
+      // own pinned tabs first, so the window can already have this page
+      // pinned. Then the unpinned copy is neither pinned too (that would add
+      // another pinned tab on every restore) nor closed: which tab is whose
+      // can't be told for sure, and closing one the person was using would
+      // lose it. The extra tab is saved once and reopened once.
+      // Chosen like the tab itself, so the bare address can't take the pinned
+      // tab of `/#a` that another entry asks for by name.
+      const twin = pickTab(
+        tabs.filter(
+          (t) => t.pinned && t.windowId === tab.windowId && !taken.has(t.id) && samePage(t, want, exactUrl),
+        ),
+        want,
+        exactUrl,
+        reserved,
       );
       if (twin) {
         taken.add(twin.id);
-        try {
-          await chrome.tabs.remove(tab.id);
-        } catch (e) {
-          // Already gone: nothing to clean up.
-        }
+        pinnedAs(twin.id);
         continue;
       }
       try {
         await chrome.tabs.update(tab.id, { pinned: true });
-        pinnedAny = true;
+        pinnedAs(tab.id);
       } catch (e) {
-        left.push(want); // closed or busy: try again on the next change
+        keep(); // closed or busy: try again on the next change
       }
     }
-    request.urls = left;
-    if (pinnedAny) {
-      await reorderPinnedTabs(request);
+    request.urls = left.urls;
+    if (Array.isArray(request.exactUrls)) request.exactUrls = left.exactUrls;
+    if (Array.isArray(request.order)) request.order = left.order;
+    if (pinnedAny || request.needsReorder) {
+      request.needsReorder = !(await reorderPinnedTabs(request));
     }
     // Groups after pins, so a tab pinned by this request is never grouped.
     for (const group of request.groups) {
-      if (group.urls.length || group.needsMeta) await applyGroup(group, tabs, taken);
+      if (group.urls.length || group.needsMeta) await applyGroup(group, tabs, taken, reserved);
     }
   }
+  // Requests that are done are not kept (or saved) any longer.
+  pinRequests = pinRequests.filter(pending);
   await savePinSession();
+}
+
+function pending(r) {
+  return (
+    (r.urls.length || r.needsReorder || r.groups.some((g) => g.urls.length || g.needsMeta)) &&
+    r.until > Date.now()
+  );
 }
 
 function applyPins() {

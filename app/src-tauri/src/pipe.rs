@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use cf_app::session::Paths;
 use cf_ipc::{RequestBody, ResponseBody, RestoreSummary};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::AppState;
 
@@ -56,7 +56,7 @@ pub fn serve(app: &AppHandle, paths: &Paths) {
             if let Ok(mut slot) = app.state::<AppState>().pipe_stop.lock() {
                 *slot = Some(server.stop_handle());
             }
-            let db = cf_storage::Database::open(&db_path)?;
+            let db = crate::state::open_db(&db_path)?;
             tracing::info!("serving the desktop icon and the CLI over the pipe");
             // Only a switch shows the card; a `leave` or `hello` never clears
             // an active restore's card.
@@ -77,6 +77,20 @@ pub fn serve(app: &AppHandle, paths: &Paths) {
                 let reply = service.handle(request);
                 if restore {
                     show_result(&app, &reply, began.elapsed());
+                }
+                match &reply {
+                    ResponseBody::Restored(s) => {
+                        let _ = app.emit(crate::hotkey::EVENT_CAPTURE_SAVED, s.workspace.clone());
+                        crate::shell::refresh_tray(&app);
+                    }
+                    ResponseBody::Left(s) => {
+                        let _ = app.emit(
+                            crate::hotkey::EVENT_CAPTURE_SAVED,
+                            s.workspace.clone().unwrap_or_default(),
+                        );
+                        crate::shell::refresh_tray(&app);
+                    }
+                    _ => {}
                 }
                 reply
             })?;

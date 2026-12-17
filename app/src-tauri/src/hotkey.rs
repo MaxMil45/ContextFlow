@@ -12,8 +12,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use cf_core::Context;
 use cf_storage::Database;
 
-use crate::commands::do_capture;
-use crate::dto::CaptureRequest;
+use crate::commands::capture_report_from;
 use crate::error::{CmdResult, CommandError, ErrorCode};
 use crate::state::AppState;
 
@@ -195,21 +194,32 @@ pub fn quick_capture(app: AppHandle) {
 }
 
 fn run(app: &AppHandle) -> CmdResult<(String, crate::dto::CaptureReport)> {
+    // Like the checkpoint: never read a desktop half way through a switch, and
+    // make a switch that starts now wait until this save is done.
+    let capturing = cf_app::session::background_capture().ok_or_else(|| {
+        crate::error::CommandError::new(
+            crate::error::ErrorCode::RestoreBusy,
+            "a switch or another save is running; try again in a moment",
+        )
+    })?;
     let state = app.state::<AppState>();
-    let db = Database::open(&state.paths.db)?;
+    let mut db = crate::state::open_db(&state.paths.db)?;
     let ctx = target_workspace(&db)?;
-    drop(db);
-    let report = do_capture(
-        &state.paths.db,
+    let out = cf_app::workspace::capture_and_save_locked(
+        &mut db,
         &state.config(),
-        CaptureRequest {
-            workspace: ctx.name.clone(),
-            note: None,
-            unminimize: None,
+        cf_app::workspace::CaptureSaveRequest {
+            workspace: ctx.id.to_string(),
             only: None,
             repos: None,
+            note: None,
+            unminimize: false,
+            dry_run: false,
+            allow_empty: false,
         },
+        &capturing,
     )?;
+    let report = capture_report_from(out)?;
     Ok((ctx.name, report))
 }
 

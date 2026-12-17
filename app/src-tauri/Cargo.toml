@@ -31,7 +31,7 @@ cf-storage.workspace = true
 cf-detect.workspace = true
 cf-windows.workspace = true
 anyhow.workspace = true
-base64 = "0.22"
+base64.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -43,7 +43,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
-ts-rs = { version = "12", features = ["no-serde-warnings"] }
+ts-rs = "12"
 
 [dev-dependencies]
 tempfile.workspace = true

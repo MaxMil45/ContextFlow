@@ -12,4 +12,9 @@ only?: Array<string>,
 /**
  * A note for the workspace being left, saved with it.
  */
-leaveNote?: string, };
+leaveNote?: string, 
+/**
+ * The workspace that must still be active when the switch starts (Park
+ * and switch); otherwise nothing happens.
+ */
+expectedFrom?: string, };

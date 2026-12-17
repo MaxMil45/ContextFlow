@@ -9,12 +9,12 @@ use std::sync::Arc;
 use chrono::Utc;
 use tauri::{AppHandle, Emitter, State};
 
-use cf_app::capture;
 use cf_app::session::RestoreArgs;
-use cf_core::{Context, Snapshot, SnapshotSummary};
+use cf_core::{Context, Snapshot};
 use cf_storage::{Database, RetentionPolicy, StorageError};
 
 use crate::dto::*;
+pub(crate) use crate::dto_map::{detail, entry_from_summary, summarize, summary_from_overview};
 use crate::error::{CmdResult, CommandError, ErrorCode};
 use crate::state::AppState;
 
@@ -32,8 +32,11 @@ where
         .map_err(|e| CommandError::new(ErrorCode::Internal, format!("worker failed: {e}")))?
 }
 
+/// A short-lived connection for one command. The app has already opened (and
+/// migrated) the database at startup, so this skips the setup only a first
+/// open needs.
 pub(crate) fn open(path: &Path) -> CmdResult<Database> {
-    Database::open(path).map_err(Into::into)
+    crate::state::open_db(path).map_err(Into::into)
 }
 
 pub(crate) fn latest(db: &Database, ctx: &Context) -> CmdResult<Option<Snapshot>> {
@@ -41,112 +44,6 @@ pub(crate) fn latest(db: &Database, ctx: &Context) -> CmdResult<Option<Snapshot>
         Ok(s) => Ok(Some(s)),
         Err(StorageError::NotFound(_)) => Ok(None),
         Err(e) => Err(e.into()),
-    }
-}
-
-fn short_hash(hash: &str) -> String {
-    hash.chars().take(12).collect()
-}
-
-fn entry_from_summary(s: &SnapshotSummary) -> SnapshotEntry {
-    SnapshotEntry {
-        auto: false,
-        version: s.version,
-        created_at: s.created_at.to_rfc3339(),
-        short_hash: short_hash(&s.hash),
-        capture_status: s.capture_status.into(),
-    }
-}
-
-fn detail(s: &Snapshot) -> SnapshotDetail {
-    let p = &s.payload;
-    let applications = p
-        .applications
-        .iter()
-        .map(|a| {
-            let browser = cf_browser::BrowserAppState::from_value(&a.adapter_state);
-            let tabs = browser
-                .iter()
-                .flat_map(|b| b.windows.iter().enumerate())
-                .flat_map(|(w, win)| {
-                    win.tabs.iter().enumerate().map(move |(t, tab)| TabEntry {
-                        window: w as u32,
-                        tab: t as u32,
-                        title: tab.title.clone(),
-                        url: tab.url.clone(),
-                    })
-                })
-                .collect();
-            let folders = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
-                .into_iter()
-                .flat_map(|(_, s)| s.windows.into_iter().enumerate())
-                .filter(|(_, w)| w.path.is_some() || !w.tabs.is_empty())
-                .map(|(i, w)| FolderEntry {
-                    window: i as u32,
-                    name: w.name.or_else(|| w.path.clone()).unwrap_or_default(),
-                    path: w.path,
-                })
-                .collect();
-            ApplicationEntry {
-                application_id: a.application_id.clone(),
-                window_count: p
-                    .windows
-                    .iter()
-                    .filter(|w| w.application_id == a.application_id)
-                    .count() as u32,
-                tab_count: cf_browser::BrowserAppState::from_value(&a.adapter_state)
-                    .map_or(0, |b| b.tab_count() as u32),
-                folder_count: cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
-                    .map_or(0, |(_, s)| s.path_count() as u32),
-                tabs,
-                folders,
-            }
-        })
-        .collect();
-    SnapshotDetail {
-        entry: SnapshotEntry {
-            auto: false,
-            version: s.version,
-            created_at: s.created_at.to_rfc3339(),
-            short_hash: short_hash(&s.hash),
-            capture_status: s.capture_status.into(),
-        },
-        notes: p.notes.clone(),
-        applications,
-        monitor_count: p.monitors.len() as u32,
-        repositories: p.git.iter().map(RepositoryEntry::from).collect(),
-    }
-}
-
-fn summarize(db: &Database, ctx: &Context) -> CmdResult<WorkspaceSummary> {
-    // `list_snapshots` is newest first.
-    let latest = db.list_snapshots(ctx.id)?.first().map(entry_from_summary);
-    Ok(WorkspaceSummary {
-        id: ctx.id.to_string(),
-        name: ctx.name.clone(),
-        description: ctx.description.clone(),
-        updated_at: ctx.updated_at.to_rfc3339(),
-        is_archived: ctx.is_archived,
-        is_trusted: db.is_trusted(ctx.id)?,
-        pinned_version: db.pinned_version(ctx.id)?,
-        latest,
-        is_active: db.active_context()? == Some(ctx.id),
-        save_mode: db.save_mode(ctx.id)?.into(),
-    })
-}
-
-pub(crate) fn summary_from_overview(o: &cf_storage::ContextOverview) -> WorkspaceSummary {
-    WorkspaceSummary {
-        id: o.context.id.to_string(),
-        name: o.context.name.clone(),
-        description: o.context.description.clone(),
-        updated_at: o.context.updated_at.to_rfc3339(),
-        is_archived: o.context.is_archived,
-        is_trusted: o.is_trusted,
-        pinned_version: o.pinned_version,
-        latest: o.latest.as_ref().map(entry_from_summary),
-        is_active: o.is_active,
-        save_mode: o.save_mode.into(),
     }
 }
 
@@ -249,103 +146,53 @@ pub async fn capture_workspace(
     blocking(move || do_capture(&path, &cfg, request)).await
 }
 
+/// Convert a `cf_app::workspace::CaptureSaveOutcome` into the Tauri DTO.
+pub(crate) fn capture_report_from(
+    out: cf_app::workspace::CaptureSaveOutcome,
+) -> CmdResult<CaptureReport> {
+    let snap = out.snapshot.ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::Internal,
+            "capture did not produce a saved snapshot",
+        )
+    })?;
+    tracing::info!(workspace = %out.context.name, version = snap.version, "snapshot saved from the app");
+    Ok(CaptureReport {
+        snapshot: detail(&snap),
+        identical_to_previous: out.identical_to_previous,
+        warnings: out.warnings,
+        excluded_windows: out.excluded_windows as u32,
+        minimized_windows: out.minimized_windows as u32,
+        pinned_version: out.pinned_version,
+        auto_pruned: out.auto_pruned,
+    })
+}
+
 /// Save a new snapshot of `request.workspace`: reuse the previous snapshot's
-/// repositories (unless some are chosen), capture, save, then apply auto-prune
-/// if configured. Used by the Capture button and by the quick-capture hotkey.
+/// repositories (unless some are chosen), capture under `CAPTURE_LOCK`, save,
+/// then apply auto-prune if configured.
 pub(crate) fn do_capture(
     path: &Path,
     cfg: &cf_config::Config,
     request: CaptureRequest,
 ) -> CmdResult<CaptureReport> {
     let mut db = open(path)?;
-    let ctx = db.find_context(&request.workspace)?;
-    let trusted = db.is_trusted(ctx.id)?;
-    let previous = latest(&db, &ctx)?;
-    // Repositories: the ones chosen in the review, else those of the last snapshot
-    // (never inspect imported repository paths before the workspace is trusted).
-    let repos: Vec<PathBuf> = match &request.repos {
-        Some(chosen) => chosen.iter().map(PathBuf::from).collect(),
-        None if trusted => previous
-            .iter()
-            .flat_map(|p| p.payload.git.iter())
-            .map(|g| PathBuf::from(&g.repository_path))
-            .collect(),
-        None => Vec::new(),
-    };
-    let only: Vec<String> = request.only.clone().unwrap_or_default();
-    if request.only.is_some() && only.is_empty() && repos.is_empty() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "choose at least one program or repository to save",
-        ));
-    }
-    let notes = request
-        .note
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .into_iter()
-        .collect();
-
-    // `only` empty means "every program" to the capture engine, but an explicit
-    // empty choice from the review means "no programs": save repositories only.
-    let no_programs_chosen = request.only.is_some() && only.is_empty();
-    let defaults = capture::CaptureOptions::from_config(cfg, &repos, notes);
-    let include_windows = defaults.include_windows;
-    let mut result = capture::capture(capture::CaptureOptions {
-        only: &only,
-        unminimize: request.unminimize.unwrap_or(false),
-        include_windows: include_windows && !no_programs_chosen,
-        ..defaults
-    });
-    // Still note the screens: "match the display setup" would otherwise pass
-    // over this version for an older one, with programs, saved on them.
-    if no_programs_chosen && include_windows {
-        result.payload.monitors = cf_windows::enumerate_monitors().unwrap_or_default();
-    }
-    // An empty capture would become the version the next switch restores:
-    // nothing would come back, after the workspace left had been closed.
-    if result.payload.applications.is_empty() && result.payload.git.is_empty() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            if only.is_empty() {
-                "Nothing is open to save, so nothing was saved."
-            } else {
-                "None of the programs you picked are open any more, so nothing was saved."
-            },
-        ));
-    }
-
-    let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
-    let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);
-    // Saving what is open while you are in no workspace puts you in this one,
-    // so the next switch saves it before leaving (the first-run case).
-    if db.active_context()?.is_none() {
-        db.set_active_context(Some(ctx.id))?;
-    }
-    tracing::info!(workspace = %ctx.name, version = snap.version, "snapshot saved from the app");
-
-    let auto_pruned = if cfg.retention.auto_prune {
-        let policy = RetentionPolicy {
-            keep_last: cfg.retention.keep_last,
-            max_age: cfg
-                .retention
-                .max_age_days
-                .map(|d| chrono::TimeDelta::days(d as i64)),
-        };
-        db.prune(ctx.id, &policy, Utc::now())?
-    } else {
-        Vec::new()
-    };
-
-    Ok(CaptureReport {
-        snapshot: detail(&snap),
-        identical_to_previous: identical,
-        warnings: result.warnings,
-        excluded_windows: result.excluded_windows as u32,
-        minimized_windows: result.minimized_windows as u32,
-        pinned_version: db.pinned_version(ctx.id)?.filter(|v| *v != snap.version),
-        auto_pruned,
-    })
+    let out = cf_app::workspace::capture_and_save(
+        &mut db,
+        cfg,
+        cf_app::workspace::CaptureSaveRequest {
+            workspace: request.workspace,
+            only: request.only,
+            repos: request
+                .repos
+                .map(|r| r.into_iter().map(PathBuf::from).collect()),
+            note: request.note,
+            unminimize: request.unminimize.unwrap_or(false),
+            dry_run: false,
+            allow_empty: false,
+        },
+    )?;
+    capture_report_from(out)
 }
 
 /// Clears the in-app cancel slot when the restore ends, however it ends.
@@ -439,12 +286,18 @@ pub(crate) async fn run_restore(
                 },
             );
         };
+        let expected_from = request
+            .expected_from
+            .as_deref()
+            .map(crate::error::parse_workspace_id)
+            .transpose()?;
         let args = RestoreArgs {
             version: request.version,
             only: request.only.clone().unwrap_or_default(),
             dry_run,
             cancel: Some(cancel.clone()),
             leave_note: request.leave_note.clone(),
+            expected_from,
             ..RestoreArgs::new(&cfg, None)
         };
         let outcome =
@@ -481,7 +334,7 @@ pub(crate) async fn run_restore(
             cleanups: outcome.cleanups.into_iter().map(Into::into).collect(),
             duration_ms: started.elapsed().as_millis() as u64,
             saved_at: snap.created_at.to_rfc3339(),
-            repositories: detail(&snap).repositories,
+            repositories: snap.payload.git.iter().map(RepositoryEntry::from).collect(),
             switched_from: left.from,
             auto_saved_version: left.saved_version,
             auto_save_note: left.note,
@@ -514,50 +367,6 @@ pub async fn cancel_restore(state: State<'_, AppState>) -> CmdResult<bool> {
     })
 }
 
-/// Put an icon on the desktop that restores `workspace` with a double-click
-/// (same as `contextflow shortcut`). With `overwrite` off, an existing icon of
-/// the same name is reported as `already_exists` so the UI can ask first.
-#[tauri::command]
-pub async fn create_shortcut(
-    state: State<'_, AppState>,
-    workspace: String,
-    overwrite: Option<bool>,
-) -> CmdResult<ShortcutCreated> {
-    let path = state.paths.db.clone();
-    blocking(move || {
-        let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        if latest(&db, &ctx)?.is_none() {
-            return Err(CommandError::new(
-                ErrorCode::Conflict,
-                format!("'{}' has no snapshot yet; capture it first", ctx.name),
-            ));
-        }
-        // A non-default database or config is remembered in the icon, so it
-        // opens the same data the app is showing.
-        let db_arg = std::env::var_os("CONTEXTFLOW_DB").map(|_| path.clone());
-        let config_arg = std::env::var_os("CONTEXTFLOW_CONFIG")
-            .map(PathBuf::from)
-            .filter(|p| p.exists());
-        let id = ctx.id.to_string();
-        let icon = cf_app::icons::custom_icon(&cf_app::icons::icon_dir(&path), &id);
-        let created = cf_app::shortcut::create(&cf_app::shortcut::ShortcutSpec {
-            workspace_id: &id,
-            display_name: &ctx.name,
-            folder: None,
-            db: db_arg.as_deref(),
-            config: config_arg.as_deref(),
-            overwrite: overwrite.unwrap_or(false),
-            icon: icon.as_deref(),
-        })?;
-        tracing::info!(workspace = %ctx.name, "desktop shortcut created from the app");
-        Ok(ShortcutCreated {
-            path: created.display().to_string(),
-        })
-    })
-    .await
-}
-
 #[tauri::command]
 pub async fn update_workspace(
     state: State<'_, AppState>,
@@ -568,23 +377,16 @@ pub async fn update_workspace(
     let path = state.paths.db.clone();
     blocking(move || {
         let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        let mut icon_error = None;
-        let name = name.trim();
-        if name != ctx.name {
-            db.rename_context(ctx.id, name)?;
-            if let Err(e) =
-                cf_app::shortcut::rename_for_workspace(&ctx.id.to_string(), &ctx.name, name)
-            {
-                tracing::warn!("desktop icon not renamed: {e:#}");
-                icon_error = Some(format!("{e:#}"));
-            }
-        }
-        let updated = db.set_description(ctx.id, description.as_deref())?;
+        let out = cf_app::workspace::rename_workspace(
+            &db,
+            &workspace,
+            &name,
+            Some(description.as_deref()),
+        )?;
         tracing::info!("workspace edited from the app");
         Ok(WorkspaceUpdate {
-            workspace: summarize(&db, &updated)?,
-            icon_error,
+            workspace: summarize(&db, &out.workspace)?,
+            icon_error: out.icon_error,
         })
     })
     .await
@@ -662,26 +464,6 @@ pub async fn set_workspace_archived(
     .await
 }
 
-/// Desktop icons that restore this workspace, for the delete dialog.
-#[tauri::command]
-pub async fn get_workspace_shortcuts(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> CmdResult<Vec<String>> {
-    let path = state.paths.db.clone();
-    blocking(move || {
-        let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        Ok(
-            cf_app::shortcut::find_for_workspace(&ctx.id.to_string(), None)?
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect(),
-        )
-    })
-    .await
-}
-
 /// Permanently delete a workspace and all its snapshots, and (if asked) move
 /// its desktop icons to the Recycle Bin. The UI asks first.
 #[tauri::command]
@@ -693,34 +475,20 @@ pub async fn delete_workspace(
     let path = state.paths.db.clone();
     blocking(move || {
         let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        let id = ctx.id.to_string();
-        // Look first: after the delete the id is gone, but the icons stay.
-        let mut lookup_error = None;
-        let shortcuts = if delete_shortcuts.unwrap_or(false) {
-            cf_app::shortcut::find_for_workspace(&id, None).unwrap_or_else(|e| {
-                lookup_error = Some(format!("{e:#}"));
-                Vec::new()
-            })
-        } else {
-            Vec::new()
-        };
-        db.delete_context(ctx.id)?;
-        // The picture kept for its desktop icon is of no use any more.
-        cf_app::icons::clear_custom_icon(&cf_app::icons::icon_dir(&path), &id);
-        tracing::info!(workspace = %ctx.name, "workspace deleted from the app");
-        // The workspace is gone either way; a problem with the icons is reported, not fatal.
-        let shortcut_error = match cf_app::shortcut::recycle(&shortcuts) {
-            Ok(()) => lookup_error,
-            Err(e) => Some(format!("{e:#}")),
-        };
+        let out = cf_app::workspace::delete_workspace(
+            &db,
+            &path,
+            &workspace,
+            delete_shortcuts.unwrap_or(false),
+        )?;
+        tracing::info!(workspace = %out.workspace_name, "workspace deleted from the app");
         Ok(DeleteOutcome {
-            shortcuts_removed: if shortcut_error.is_some() {
-                Vec::new()
-            } else {
-                shortcuts.iter().map(|p| p.display().to_string()).collect()
-            },
-            shortcut_error,
+            shortcuts_removed: out
+                .shortcuts_removed
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+            shortcut_error: out.shortcut_error,
         })
     })
     .await
@@ -845,133 +613,8 @@ pub async fn approve_workspace(
     .await
 }
 
-fn icon_info(icon: Option<&Path>) -> CmdResult<WorkspaceIcon> {
-    use base64::Engine as _;
-    let Some(icon) = icon else {
-        return Ok(WorkspaceIcon {
-            custom: false,
-            data_url: None,
-        });
-    };
-    let bytes = std::fs::read(icon)
-        .map_err(|e| CommandError::new(ErrorCode::Internal, format!("reading the icon: {e}")))?;
-    Ok(WorkspaceIcon {
-        custom: true,
-        data_url: Some(format!(
-            "data:image/x-icon;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        )),
-    })
-}
-
-/// Set (`picture = Some`) or reset (`None`) a workspace's icon, and change it
-/// on its desktop shortcut if there is one.
-fn apply_icon(db_path: &Path, workspace: &str, picture: Option<&[u8]>) -> CmdResult<IconUpdate> {
-    let db = open(db_path)?;
-    let ctx = db.find_context(workspace)?;
-    let id = ctx.id.to_string();
-    let dir = cf_app::icons::icon_dir(db_path);
-    let icon = match picture {
-        Some(bytes) => Some(
-            cf_app::icons::set_custom_icon(&dir, &id, bytes)
-                .map_err(|e| CommandError::new(ErrorCode::Conflict, format!("{e:#}")))?,
-        ),
-        None => {
-            cf_app::icons::clear_custom_icon(&dir, &id);
-            None
-        }
-    };
-    let shortcuts = cf_app::shortcut::update_icon(&id, None, icon.as_deref())?;
-    Ok(IconUpdate {
-        icon: icon_info(icon.as_deref())?,
-        shortcut_path: shortcuts.first().map(|p| p.display().to_string()),
-    })
-}
-
-#[tauri::command]
-pub async fn get_workspace_icon(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> CmdResult<WorkspaceIcon> {
-    let path = state.paths.db.clone();
-    blocking(move || {
-        let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        let icon = cf_app::icons::custom_icon(&cf_app::icons::icon_dir(&path), &ctx.id.to_string());
-        icon_info(icon.as_deref())
-    })
-    .await
-}
-
-/// The picture arrives as the raw request body (no JSON number arrays for a
-/// multi-megabyte photo); the workspace name, URI-encoded, in `x-workspace`.
-#[tauri::command]
-pub async fn set_workspace_icon(
-    state: State<'_, AppState>,
-    request: tauri::ipc::Request<'_>,
-) -> CmdResult<IconUpdate> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err(CommandError::new(
-            ErrorCode::Internal,
-            "expected the picture as raw bytes",
-        ));
-    };
-    let workspace = request
-        .headers()
-        .get("x-workspace")
-        .and_then(|v| v.to_str().ok())
-        .map(percent_decode)
-        .ok_or_else(|| CommandError::new(ErrorCode::Internal, "missing x-workspace header"))?;
-    let bytes = bytes.clone();
-    let path = state.paths.db.clone();
-    blocking(move || apply_icon(&path, &workspace, Some(&bytes))).await
-}
-
-#[tauri::command]
-pub async fn reset_workspace_icon(
-    state: State<'_, AppState>,
-    workspace: String,
-) -> CmdResult<IconUpdate> {
-    let path = state.paths.db.clone();
-    blocking(move || apply_icon(&path, &workspace, None)).await
-}
-
-/// Undo `encodeURIComponent` (headers must be ASCII; names may not be).
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn workspace_summary_reports_the_newest_snapshot_as_latest() {
-        let mut db = cf_storage::Database::open_in_memory().unwrap();
-        let ctx = db.create_context("W", None).unwrap();
-        for n in 1..=3 {
-            let mut payload = cf_core::SnapshotPayload::default();
-            payload.notes.push(format!("note {n}"));
-            db.create_snapshot(ctx.id, payload, cf_core::CaptureStatus::Complete)
-                .unwrap();
-        }
-        let summary = super::summarize(&db, &ctx).unwrap();
-        assert_eq!(summary.latest.unwrap().version, 3);
-    }
-
     /// Unticking every program but keeping a repository must save the
     /// repository alone, never "every program" (an empty `only` filter).
     #[test]
@@ -1028,17 +671,5 @@ mod tests {
             "no program was chosen"
         );
         assert_eq!(snap.payload.git.len(), 1);
-    }
-
-    #[test]
-    fn percent_decoding_undoes_encode_uri_component() {
-        use super::percent_decode;
-        assert_eq!(percent_decode("Chess"), "Chess");
-        assert_eq!(
-            percent_decode("Uni%20Dev%3A%20%C3%A9t%C3%A9"),
-            "Uni Dev: été"
-        );
-        assert_eq!(percent_decode("100%"), "100%");
-        assert_eq!(percent_decode("%2"), "%2");
     }
 }

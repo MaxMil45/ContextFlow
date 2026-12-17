@@ -3,7 +3,7 @@
 /**
  * One program a workspace could start, across all of its snapshots.
  */
-export type ProgramEntry = { applicationId: string, executablePath: string, arguments: string, workingDirectory: string | null, 
+export type ProgramEntry = { applicationId: string, executablePath: string, startsInstead: string | null, arguments: string, workingDirectory: string | null, 
 /**
  * The Store package id, when the program is a Store app.
  */

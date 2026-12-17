@@ -61,6 +61,11 @@ pub struct CaptureResult {
     /// `payload.windows`, in the same order. Only good while those windows are
     /// open, so never saved.
     pub window_ids: Vec<(isize, u32)>,
+    /// Listing the open windows failed, so `payload` says nothing about what
+    /// is open (it is not an empty desktop).
+    pub windows_failed: bool,
+    /// Repositories asked for that could not be inspected, as given.
+    pub failed_repos: Vec<PathBuf>,
 }
 
 impl<'a> CaptureOptions<'a> {
@@ -97,6 +102,8 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     };
     let mut warnings = Vec::new();
     let mut component_failed = false;
+    let mut windows_failed = false;
+    let mut failed_repos = Vec::new();
     // The system's handle of each window of `payload.windows`, same order.
     // Handles are only good while the windows live, so they are not saved.
     let mut handles: Vec<isize> = Vec::new();
@@ -213,6 +220,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                     }
                     Err(e) => {
                         component_failed = true;
+                        windows_failed = true;
                         warnings.push(format!("windows: {e}"));
                     }
                 }
@@ -223,6 +231,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                     attach_browser_tabs(
                         &mut payload,
                         opts.browser,
+                        opts.rules,
                         dir,
                         &mut warnings,
                         &mut browser_tabs,
@@ -245,6 +254,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
             Ok(state) => payload.git.push(state),
             Err(e) => {
                 component_failed = true;
+                failed_repos.push(repo.clone());
                 warnings.push(format!("git {}: {e}", repo.display()));
             }
         }
@@ -321,6 +331,23 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         excluded_windows,
         minimized_windows,
         window_ids: handles.into_iter().zip(processes).collect(),
+        windows_failed,
+        failed_repos,
+    }
+}
+
+/// Repositories that could not be inspected this time (`result.failed_repos`:
+/// offline drive, Git timed out) keep their state from `previous`, so they stay
+/// tracked: later saves take their repository list from the newest snapshot,
+/// and one failed inspection would otherwise drop a repository for good. The
+/// capture is already marked partial, with a warning for each.
+pub fn keep_uninspected_repos(result: &mut CaptureResult, previous: Option<&SnapshotPayload>) {
+    let Some(previous) = previous else { return };
+    for repo in &result.failed_repos {
+        let path = repo.to_string_lossy();
+        if let Some(old) = previous.git.iter().find(|g| g.repository_path == path) {
+            result.payload.git.push(old.clone());
+        }
     }
 }
 
@@ -405,11 +432,43 @@ fn desktop_windows(
         .collect()
 }
 
+/// Apply privacy settings before host persistence and again at capture time,
+/// including when the CLI uses a separate configuration.
+pub fn filter_live_tabs(
+    state: &mut cf_browser::LiveState,
+    cfg: &BrowserConfig,
+    rules: &CaptureConfig,
+) {
+    if !cfg.capture_tabs {
+        state.windows.clear();
+        return;
+    }
+    let excluded: Vec<_> = cfg
+        .excluded_url_patterns
+        .iter()
+        .map(|s| s.to_lowercase())
+        .collect();
+    let private = |title: &str| rules.title_is_hidden(title) || rules.title_is_excluded(title);
+    for window in &mut state.windows {
+        let mut hide_active = window.active_title.as_deref().is_some_and(private);
+        window.tabs.retain(|tab| {
+            let url = tab.url.to_lowercase();
+            let hide = private(&tab.title) || excluded.iter().any(|s| url.contains(s));
+            hide_active |= tab.active && hide;
+            !hide
+        });
+        if hide_active {
+            window.active_title = None;
+        }
+    }
+}
+
 /// Attach the tabs open in each captured browser to its windows. Uses the live
 /// state kept by the browser extension; without it only the windows are saved.
 fn attach_browser_tabs(
     payload: &mut SnapshotPayload,
     cfg: &BrowserConfig,
+    rules: &CaptureConfig,
     dir: &std::path::Path,
     warnings: &mut Vec<String>,
     summary: &mut Vec<(String, usize, usize)>,
@@ -424,7 +483,10 @@ fn attach_browser_tabs(
             .find(|(b, _)| *b == id)
             .map_or(id.as_str(), |(_, n)| *n)
             .to_string();
-        let live = cf_browser::read_live_states(dir, &id);
+        let mut live = cf_browser::read_live_states(dir, &id);
+        for state in &mut live {
+            filter_live_tabs(state, cfg, rules);
+        }
         if live.is_empty() {
             warnings.push(format!(
                 "{name}: tabs were not saved because the ContextFlow extension isn't connected (check Settings in the app, or run `contextflow browser status`)"
@@ -442,13 +504,7 @@ fn attach_browser_tabs(
                 profile_id,
             )
         };
-        let result = cf_browser::saved::match_windows(
-            &id,
-            &desktop,
-            &live,
-            &cfg.excluded_url_patterns,
-            &profile_of,
-        );
+        let result = cf_browser::saved::match_windows(&id, &desktop, &live, &[], &profile_of);
         let unknown = result
             .state
             .windows
@@ -479,6 +535,28 @@ fn attach_browser_tabs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_tabs_and_active_titles_are_removed_before_persistence() {
+        let mut state: cf_browser::LiveState = serde_json::from_value(serde_json::json!({
+            "browser":"chrome", "profile_id":"p", "updated_at":"2026-01-01T00:00:00Z",
+            "windows":[{"focused":true, "state":"normal", "active_title":"Bank", "tabs":[
+                {"title":"Bank","url":"https://private.example","active":true,"pinned":false},
+                {"title":"Page","url":"https://example.org/?TOKEN=abc","active":false,"pinned":false},
+                {"title":"Keep","url":"https://example.org/","active":false,"pinned":false}
+            ]}]
+        })).unwrap();
+        let mut cfg = cf_config::Config::default();
+        cfg.capture.hidden_title_patterns.push("bank".into());
+        cfg.browser.excluded_url_patterns.push("token=".into());
+        filter_live_tabs(&mut state, &cfg.browser, &cfg.capture);
+        assert_eq!(state.windows[0].active_title, None);
+        assert_eq!(state.windows[0].tabs.len(), 1);
+        assert_eq!(state.windows[0].tabs[0].title, "Keep");
+        cfg.browser.capture_tabs = false;
+        filter_live_tabs(&mut state, &cfg.browser, &cfg.capture);
+        assert!(state.windows.is_empty());
+    }
 
     #[test]
     fn application_ids_are_lowercase_stems() {

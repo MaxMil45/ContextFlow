@@ -12,12 +12,28 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use crate::protocol::{is_valid_profile_id, LiveState};
-use crate::saved::normalize_url;
+use crate::saved::page_key;
 
 /// The extension re-sends its state every ~20 s; anything older is stale.
 pub const FRESH_FOR: Duration = Duration::from_secs(120);
 /// Maximum tolerance for slightly future timestamps (e.g. minor NTP clock skew).
 const CLOCK_SKEW: Duration = Duration::from_secs(5);
+/// A live state file larger than this is not read: the host only ever writes a
+/// state it received in a message of at most `MAX_MESSAGE_BYTES`, so a bigger
+/// file was not written by it.
+const MAX_STATE_FILE_BYTES: u64 = 4 * crate::protocol::MAX_MESSAGE_BYTES as u64;
+/// A file this long without a refresh is the remains of a browser that crashed
+/// or was killed, not a browser that is slow to report: it is deleted when the
+/// folder is read, so old tab addresses do not stay on disk.
+const REMOVE_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// The file's bytes, unless it is larger than [`MAX_STATE_FILE_BYTES`].
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    let len = std::fs::metadata(path).ok()?.len();
+    (len <= MAX_STATE_FILE_BYTES)
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+}
 
 /// Fixed per-user location, independent of `--db`, because the browser starts
 /// the host and it cannot see the CLI's flags.
@@ -98,7 +114,7 @@ pub(crate) fn remove_state_if_host(dir: &Path, browser: &str, profile_id: &str, 
         return;
     }
     let path = state_file(dir, browser, profile_id);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Some(bytes) = read_capped(&path) else {
         return;
     };
     let Ok(state) = serde_json::from_slice::<LiveState>(&bytes) else {
@@ -125,8 +141,21 @@ pub fn read_live_states_at(dir: &Path, browser: &str, now: DateTime<Utc>) -> Vec
             let name = e.file_name().to_string_lossy().to_string();
             name.starts_with(&prefix) && name.ends_with(".json")
         })
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .filter_map(|bytes| serde_json::from_slice::<LiveState>(&bytes).ok())
+        .filter_map(|e| {
+            let path = e.path();
+            let state = serde_json::from_slice::<LiveState>(&read_capped(&path)?).ok()?;
+            // Long dead: tidy it away (best effort; the live host rewrites its
+            // file on every report, so a running browser never loses its file).
+            if now
+                .signed_duration_since(state.updated_at)
+                .to_std()
+                .is_ok_and(|age| age > REMOVE_AFTER)
+            {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+            Some(state)
+        })
         .filter(|s| s.browser == browser)
         .filter(|s| {
             let delta = now.signed_duration_since(s.updated_at);
@@ -143,7 +172,8 @@ pub fn read_live_states_at(dir: &Path, browser: &str, now: DateTime<Utc>) -> Vec
     out
 }
 
-/// Normalised addresses of every tab currently open in `browser`, each with
+/// Page keys ([`page_key`]: the normalised address, plus the fragment when the
+/// tab has one) of every tab currently open in `browser`, each with
 /// the profile folder (`Default`, `Profile 2`) it is open in, as `profile_of` works it out from the extension's profile id
 /// (`None` when it can't). So a tab open in one profile doesn't stop it being
 /// reopened in another. `None` if no extension is connected (so the caller
@@ -161,7 +191,7 @@ pub fn live_urls_by_profile(
     for s in &states {
         let profile = profile_of(&s.profile_id);
         for t in s.windows.iter().flat_map(|w| &w.tabs) {
-            set.insert((profile.clone(), normalize_url(&t.url)));
+            set.insert((profile.clone(), page_key(&t.url)));
         }
     }
     Some(set.into_iter().collect())
@@ -210,6 +240,37 @@ mod tests {
     }
 
     #[test]
+    fn oversized_files_are_not_read_and_long_dead_ones_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        write_state(dir.path(), &state("chrome", "ok", now, &["https://a.com"])).unwrap();
+        // Far bigger than the host could ever have written.
+        let huge = dir.path().join("chrome-huge.json");
+        std::fs::write(&huge, vec![b' '; (MAX_STATE_FILE_BYTES + 1) as usize]).unwrap();
+        // Dead for a day: reported as stale, then removed.
+        let dead = now - chrono::TimeDelta::hours(24);
+        write_state(
+            dir.path(),
+            &state("chrome", "dead", dead, &["https://secret.example/?t=1"]),
+        )
+        .unwrap();
+        // Dead for ten minutes: ignored, but left alone.
+        let recent = now - chrono::TimeDelta::minutes(10);
+        write_state(
+            dir.path(),
+            &state("chrome", "recent", recent, &["https://b.com"]),
+        )
+        .unwrap();
+
+        let states = read_live_states_at(dir.path(), "chrome", now);
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].profile_id, "ok");
+        assert!(huge.exists(), "a file that is not ours is not touched");
+        assert!(!state_file(dir.path(), "chrome", "dead").exists());
+        assert!(state_file(dir.path(), "chrome", "recent").exists());
+    }
+
+    #[test]
     fn stale_and_corrupt_files_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let old = Utc::now() - TimeDelta::seconds(600);
@@ -229,7 +290,12 @@ mod tests {
         let now = Utc::now();
         write_state(
             dir.path(),
-            &state("chrome", "a", now, &["https://A.com/x/#top"]),
+            &state(
+                "chrome",
+                "a",
+                now,
+                &["https://A.com/x/#top", "https://A.com/x/#/settings"],
+            ),
         )
         .unwrap();
         write_state(dir.path(), &state("chrome", "b", now, &["https://b.com"])).unwrap();
@@ -240,7 +306,16 @@ mod tests {
             urls,
             [
                 (None, "https://b.com".to_string()),
-                (Some("Profile 2".to_string()), "https://a.com/x".to_string()),
+                // The fragment is part of the page: `#top` and `#/settings` of
+                // one web app are different tabs.
+                (
+                    Some("Profile 2".to_string()),
+                    "https://a.com/x#/settings".to_string()
+                ),
+                (
+                    Some("Profile 2".to_string()),
+                    "https://a.com/x#top".to_string()
+                ),
             ]
         );
         assert!(live_urls_by_profile(dir.path(), "msedge", &folder).is_none());

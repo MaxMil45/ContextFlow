@@ -1,0 +1,39 @@
+import { NumberField, Toggle } from "../../components/settingsControls";
+import type { Settings } from "../../ipc/client";
+
+export function RestoreTab({
+  draft,
+  set,
+}: {
+  draft: Settings;
+  set: (patch: (s: Settings) => Settings) => void;
+}) {
+  return (
+    <section className="card">
+      <h3>Restore</h3>
+      <Toggle
+        checked={draft.app.matchDisplaySetup}
+        onChange={(v) => set((s) => ({ ...s, app: { ...s.app, matchDisplaySetup: v } }))}
+        hint="Capture a workspace once docked and once on the laptop screen: each restore uses the layout made for the screens connected now. A pinned version always wins."
+      >
+        Use the layout saved for the screens I have now
+      </Toggle>
+      <NumberField
+        label="Longest a whole restore may take"
+        value={draft.timeouts.restoreOverallSecs}
+        min={10}
+        max={1800}
+        suffix="seconds"
+        onChange={(v) => set((s) => ({ ...s, timeouts: { ...s.timeouts, restoreOverallSecs: v ?? 120 } }))}
+      />
+      <NumberField
+        label="Longest a Git command may take"
+        value={draft.timeouts.gitMs}
+        min={100}
+        max={600000}
+        suffix="milliseconds"
+        onChange={(v) => set((s) => ({ ...s, timeouts: { ...s.timeouts, gitMs: v ?? 10000 } }))}
+      />
+    </section>
+  );
+}

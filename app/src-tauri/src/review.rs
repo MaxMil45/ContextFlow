@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use tauri::State;
 
 use cf_app::capture;
-use cf_core::{Rect, Snapshot, SnapshotPayload};
+use cf_core::Rect;
+#[cfg(test)]
+use cf_core::SnapshotPayload;
 use cf_diff::{FieldChange, ItemStatus};
 
 use crate::commands::{blocking, latest, open};
@@ -35,16 +37,29 @@ pub async fn discover_capture(
     blocking(move || {
         let db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
-        let repos: Vec<PathBuf> = if db.is_trusted(ctx.id)? {
+        let previous = if db.is_trusted(ctx.id)? {
             latest(&db, &ctx)?
-                .iter()
-                .flat_map(|s| s.payload.git.iter())
-                .map(|g| PathBuf::from(&g.repository_path))
-                .collect()
         } else {
-            Vec::new()
+            None
         };
-        let r = capture_now(&cfg, &repos, Vec::new());
+        let repos: Vec<PathBuf> = previous
+            .iter()
+            .flat_map(|s| s.payload.git.iter())
+            .map(|g| PathBuf::from(&g.repository_path))
+            .collect();
+        let mut r = capture_now(&cfg, &repos, Vec::new());
+        // Nothing to review: with no programs found, saving from the review
+        // would skip the windows and keep only repositories.
+        if r.windows_failed {
+            return Err(CommandError::new(
+                ErrorCode::Conflict,
+                "The open windows could not be listed. Try again in a moment.",
+            ));
+        }
+        // A repository that can't be inspected now (its warning says why) is
+        // still listed, ticked, with its last known state, so saving from the
+        // review doesn't stop tracking it.
+        capture::keep_uninspected_repos(&mut r, previous.as_ref().map(|s| &s.payload));
         let p = &r.payload;
         let apps = p
             .applications
@@ -101,9 +116,9 @@ fn rect(r: &Rect) -> String {
     format!("{}×{} at {}, {}", r.width, r.height, r.x, r.y)
 }
 
-fn group(category: &str, label: &str, entries: Vec<DiffEntry>) -> Option<DiffGroup> {
+fn group(category: DiffCategory, label: &str, entries: Vec<DiffEntry>) -> Option<DiffGroup> {
     (!entries.is_empty()).then(|| DiffGroup {
-        category: category.into(),
+        category,
         label: label.into(),
         entries,
     })
@@ -135,7 +150,14 @@ pub(crate) fn to_groups(report: &cf_diff::DiffReport) -> Vec<DiffGroup> {
             details: vec![arrow("program", &c.change)],
         });
     }
-    groups.extend(group("applications", "Applications", apps));
+    for c in &report.applications.settings_changed {
+        apps.push(DiffEntry {
+            status: DiffStatus::Changed,
+            title: c.application_id.clone(),
+            details: c.what.iter().map(|w| format!("{w} changed")).collect(),
+        });
+    }
+    groups.extend(group(DiffCategory::Applications, "Applications", apps));
 
     let windows = report
         .windows
@@ -165,7 +187,7 @@ pub(crate) fn to_groups(report: &cf_diff::DiffReport) -> Vec<DiffGroup> {
             }
         })
         .collect();
-    groups.extend(group("windows", "Windows", windows));
+    groups.extend(group(DiffCategory::Windows, "Windows", windows));
 
     let mut monitors = Vec::new();
     for m in &report.monitors.added {
@@ -182,7 +204,7 @@ pub(crate) fn to_groups(report: &cf_diff::DiffReport) -> Vec<DiffGroup> {
             details: vec![],
         });
     }
-    groups.extend(group("monitors", "Monitors", monitors));
+    groups.extend(group(DiffCategory::Monitors, "Monitors", monitors));
 
     let repos = report
         .git
@@ -219,12 +241,12 @@ pub(crate) fn to_groups(report: &cf_diff::DiffReport) -> Vec<DiffGroup> {
             }
         })
         .collect();
-    groups.extend(group("repositories", "Git repositories", repos));
+    groups.extend(group(DiffCategory::Repositories, "Git repositories", repos));
 
     if let Some(n) = &report.notes {
         let last = |v: &Vec<String>| v.last().cloned().unwrap_or_else(|| "(none)".into());
         groups.extend(group(
-            "notes",
+            DiffCategory::Notes,
             "Progress note",
             vec![DiffEntry {
                 status: DiffStatus::Changed,
@@ -236,6 +258,7 @@ pub(crate) fn to_groups(report: &cf_diff::DiffReport) -> Vec<DiffGroup> {
     groups
 }
 
+#[cfg(test)]
 fn compare_payloads(
     workspace: &str,
     from_label: String,
@@ -267,48 +290,21 @@ pub async fn compare_snapshots(
     let cfg = state.config();
     blocking(move || {
         let db = open(&path)?;
-        let ctx = db.find_context(&workspace)?;
-        let base: Snapshot = db.get_snapshot(ctx.id, Some(from))?;
-        match to {
-            Some(v) => {
-                if v == from {
-                    return Err(CommandError::new(
-                        ErrorCode::Conflict,
-                        "choose two different versions to compare",
-                    ));
-                }
-                let other = db.get_snapshot(ctx.id, Some(v))?;
-                Ok(compare_payloads(
-                    &ctx.name,
-                    format!("v{from}"),
-                    format!("v{v}"),
-                    &base.payload,
-                    &other.payload,
-                ))
-            }
-            None => {
-                let repos: Vec<PathBuf> = if db.is_trusted(ctx.id)? {
-                    base.payload
-                        .git
-                        .iter()
-                        .map(|g| PathBuf::from(&g.repository_path))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let notes = latest(&db, &ctx)?
-                    .map(|s| s.payload.notes)
-                    .unwrap_or_default();
-                let live = capture_now(&cfg, &repos, notes);
-                Ok(compare_payloads(
-                    &ctx.name,
-                    format!("v{from}"),
-                    "your screen right now".into(),
-                    &base.payload,
-                    &live.payload,
-                ))
-            }
-        }
+        let target = match to {
+            Some(v) => cf_app::workspace::CompareTarget::Snapshot(Some(v)),
+            None => cf_app::workspace::CompareTarget::Live,
+        };
+        let out = cf_app::workspace::compare_snapshots(&db, &cfg, &workspace, from, target)?;
+        Ok(CompareResult {
+            workspace: out.workspace.name,
+            from: format!("v{}", out.from_version),
+            to: out
+                .to_version
+                .map_or_else(|| "your screen right now".into(), |v| format!("v{v}")),
+            is_empty: out.report.is_empty(),
+            recommendations: out.report.notices.clone(),
+            groups: to_groups(&out.report),
+        })
     })
     .await
 }
@@ -346,10 +342,10 @@ mod tests {
 
         let r = compare_payloads("W", "v1".into(), "v2".into(), &a, &b);
         assert!(!r.is_empty);
-        let cats: Vec<_> = r.groups.iter().map(|g| g.category.as_str()).collect();
+        let cats: Vec<_> = r.groups.iter().map(|g| g.category).collect();
         assert_eq!(
             cats,
-            vec!["windows", "notes"],
+            vec![DiffCategory::Windows, DiffCategory::Notes],
             "fixed order, empty groups left out"
         );
         let windows = &r.groups[0].entries;

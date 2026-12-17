@@ -3,13 +3,12 @@
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
-use chrono::Utc;
 
-use cf_cli::capture;
+use cf_app::workspace::{capture_and_save, CaptureSaveRequest, EmptyCapture};
 use cf_config::Config;
 use cf_storage::Database;
 
-use super::util::{fmt_versions, latest, normalize_app_names, policy_from, short_hash};
+use super::util::{fmt_versions, short_hash};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_cmd(
@@ -17,35 +16,54 @@ pub(crate) fn capture_cmd(
     cfg: &Config,
     workspace: &str,
     only: Vec<String>,
-    mut repos: Vec<PathBuf>,
+    repos: Vec<PathBuf>,
     note: Option<String>,
     no_windows: bool,
     unminimize: bool,
     dry_run: bool,
     allow_empty: bool,
 ) -> Result<()> {
-    let only = normalize_app_names(only);
-    let ctx = db.find_context(workspace)?;
-    let previous = latest(db, &ctx)?;
-    if repos.is_empty() && db.is_trusted(ctx.id)? {
-        if let Some(prev) = &previous {
-            repos = prev
-                .payload
-                .git
-                .iter()
-                .map(|g| PathBuf::from(&g.repository_path))
-                .collect();
+    let only = if no_windows {
+        Some(Vec::new())
+    } else if only.is_empty() {
+        None
+    } else {
+        Some(only)
+    };
+    let repos = if repos.is_empty() { None } else { Some(repos) };
+
+    let out = match capture_and_save(
+        db,
+        cfg,
+        CaptureSaveRequest {
+            workspace: workspace.to_string(),
+            only,
+            repos,
+            note,
+            unminimize,
+            dry_run,
+            allow_empty,
+        },
+    ) {
+        Ok(out) => out,
+        Err(e) => {
+            if let Some(empty) = e.downcast_ref::<EmptyCapture>() {
+                if !empty.missing_only.is_empty() {
+                    eprintln!(
+                        "  warning: not open: {} (`contextflow windows` lists the names of what is open)",
+                        empty.missing_only.join(", ")
+                    );
+                }
+                bail!(
+                    "nothing to save: {}. Nothing was saved. To save an empty workspace on purpose, add --allow-empty.",
+                    empty.cli_reason
+                );
+            }
+            return Err(e);
         }
-    }
+    };
 
-    let result = capture::capture(capture::CaptureOptions {
-        only: &only,
-        include_windows: cfg.capture.include_windows && !no_windows,
-        unminimize,
-        ..capture::CaptureOptions::from_config(cfg, &repos, note.into_iter().collect())
-    });
-
-    let p = &result.payload;
+    let p = out.payload();
     println!(
         "Discovered {} application(s), {} window(s), {} monitor(s), {} repositor{}",
         p.applications.len(),
@@ -87,24 +105,25 @@ pub(crate) fn capture_cmd(
             g.untracked
         );
     }
-    if result.excluded_windows > 0 {
+    if out.excluded_windows > 0 {
         println!(
             "  ({} window(s) skipped by your exclusion rules)",
-            result.excluded_windows
+            out.excluded_windows
         );
     }
-    for w in &result.warnings {
+    for w in &out.warnings {
         eprintln!("  warning: {w}");
     }
-    if result.minimized_windows > 0 {
+    if out.minimized_windows > 0 {
         eprintln!(
             "  warning: {} window(s) are minimized and will reopen minimized. Use --unminimize to save them as normal windows.",
-            result.minimized_windows
+            out.minimized_windows
         );
     }
 
     // A name in --only that matched nothing open is most likely a typo.
-    let missing: Vec<&str> = only
+    let missing: Vec<&str> = out
+        .normalized_only
         .iter()
         .filter(|o| !p.applications.iter().any(|a| &a.application_id == *o))
         .map(String::as_str)
@@ -115,30 +134,14 @@ pub(crate) fn capture_cmd(
             missing.join(", ")
         );
     }
-    // An empty capture would become the newest version, and the next switch
-    // would restore nothing (after the workspace left had been closed).
-    if p.applications.is_empty() && p.git.is_empty() && !allow_empty {
-        let why = if !only.is_empty() {
-            "none of the programs given with --only is open"
-        } else if no_windows || !cfg.capture.include_windows {
-            "without windows no programs are saved, and no --repo was given"
-        } else {
-            "no programs are open"
-        };
-        bail!(
-            "nothing to save: {why}. Nothing was saved. To save an empty workspace on purpose, add --allow-empty."
-        );
-    }
 
-    if dry_run {
+    let Some(snap) = &out.snapshot else {
         println!("Dry run: nothing saved.");
         return Ok(());
-    }
+    };
 
-    let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
-    let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);
     tracing::info!(
-        workspace = %ctx.name,
+        workspace = %out.context.name,
         version = snap.version,
         hash = %short_hash(&snap.hash, 12),
         status = snap.capture_status.as_str(),
@@ -146,35 +149,30 @@ pub(crate) fn capture_cmd(
     );
     println!(
         "Saved '{}' v{} ({}, {}){}",
-        ctx.name,
+        out.context.name,
         snap.version,
         snap.capture_status.as_str(),
         short_hash(&snap.hash, 12),
-        if identical {
+        if out.identical_to_previous {
             " (identical to the previous version)"
         } else {
             ""
         }
     );
 
-    if let Some(pinned) = db.pinned_version(ctx.id)? {
-        if pinned != snap.version {
-            println!(
-                "Note: restore and the desktop icon still use v{pinned} (pinned). To switch: contextflow pin \"{}\"",
-                ctx.name
-            );
-        }
+    if let Some(pinned) = out.pinned_version {
+        println!(
+            "Note: restore and the desktop icon still use v{pinned} (pinned). To switch: contextflow pin \"{}\"",
+            out.context.name
+        );
     }
 
-    if cfg.retention.auto_prune {
-        let pruned = db.prune(ctx.id, &policy_from(cfg, None, None), Utc::now())?;
-        if !pruned.is_empty() {
-            println!(
-                "Auto-pruned {} old snapshot(s): {}",
-                pruned.len(),
-                fmt_versions(&pruned)
-            );
-        }
+    if !out.auto_pruned.is_empty() {
+        println!(
+            "Auto-pruned {} old snapshot(s): {}",
+            out.auto_pruned.len(),
+            fmt_versions(&out.auto_pruned)
+        );
     }
     Ok(())
 }

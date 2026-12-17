@@ -20,7 +20,7 @@ use crate::state::{remove_state_if_host, write_state};
 /// messages are logged and skipped; only an oversized or truncated frame (the
 /// stream can no longer be trusted) ends the loop early.
 pub fn run(input: &mut dyn Read, dir: &Path, log: &mut dyn FnMut(&str)) {
-    run_reporting(input, dir, log, &mut |_, _| {});
+    run_reporting(input, dir, log, &mut |_, _| {}, &mut |_| {});
 }
 
 /// [`run`], telling `on_state` the browser and profile id of every state the
@@ -30,6 +30,7 @@ pub fn run_reporting(
     dir: &Path,
     log: &mut dyn FnMut(&str),
     on_state: &mut dyn FnMut(&str, &str),
+    before_write: &mut dyn FnMut(&mut crate::LiveState),
 ) {
     let host_id = uuid::Uuid::new_v4().to_string();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -64,6 +65,7 @@ pub fn run_reporting(
         };
         match sanitize(msg, Utc::now()) {
             Ok(mut state) => {
+                before_write(&mut state);
                 state.host_id = Some(host_id.clone());
                 match write_state(dir, &state) {
                     Ok(()) => {

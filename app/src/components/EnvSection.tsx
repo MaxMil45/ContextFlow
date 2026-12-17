@@ -105,8 +105,8 @@ export function EnvSection({ workspace, trusted }: { workspace: string; trusted:
           <p className="muted small">
             Passed to terminals, editors and start/stop commands ContextFlow starts for this workspace (best effort
             for Windows Terminal). Already-running apps keep their current environment, and later windows of an app
-            ContextFlow started may inherit these values. Kept in this computer's database only — never included in
-            exports, backups, or logs.
+            ContextFlow started may inherit these values. Windows encrypts stored values for your account.
+            Exports and backups omit them. Keep a separate copy if you plan to change computers.
           </p>
         </div>
       </header>

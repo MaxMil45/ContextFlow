@@ -166,3 +166,23 @@ fn vscode_without_saved_folders_behaves_like_any_other_app() {
     assert_eq!(*d.launched.borrow(), vec!["code".to_string()]);
     assert!(d.app_window_opens.borrow().is_empty());
 }
+
+#[test]
+fn an_editor_state_attached_to_another_program_opens_nothing_for_it() {
+    // A workspace that pairs `notepad` with VS Code's saved folders must not
+    // start notepad with `--new-window --folder-uri ...` switches.
+    let mut a = code_app(vec![vs_window(ALPHA_TITLE, "Alpha", Some(ALPHA))]);
+    a.application_id = "notepad".into();
+    a.executable_path = r"C:\Apps\notepad.exe".into();
+    assert!(crate::editors::editor_work(&a).is_none());
+    let real = code_app(vec![vs_window(ALPHA_TITLE, "Alpha", Some(ALPHA))]);
+    assert!(crate::editors::editor_work(&real).is_some());
+    // A network folder address is not a folder to reopen either.
+    let net = code_app(vec![vs_window(
+        ALPHA_TITLE,
+        "Alpha",
+        Some("file://///attacker/share"),
+    )]);
+    let work = crate::editors::editor_work(&net).unwrap();
+    assert!(work.items.is_empty(), "{:?}", work.notes);
+}

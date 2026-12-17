@@ -1,7 +1,6 @@
-//! Windows platform integration.
-//!
-//! Currently: read-only discovery of top-level windows and monitors.
-//! Phase 2 adds launching, window identification and placement.
+//! Windows platform integration: top-level window and monitor discovery,
+//! application launching, window placement, process inspection, and virtual
+//! desktop support.
 //!
 //! Window handles (`hwnd`) are exposed for the current session only and must
 //! never be persisted: Windows reuses them.
@@ -162,6 +161,19 @@ pub fn running_pids() -> Result<std::collections::HashSet<u32>> {
     #[cfg(windows)]
     {
         processes::running_pids().map_err(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        Err(PlatformError::Unsupported)
+    }
+}
+
+/// The executable file names of every running process, without opening any
+/// process handle. Much cheaper than [`list_processes`] for quick membership checks.
+pub fn running_process_names() -> Result<Vec<String>> {
+    #[cfg(windows)]
+    {
+        processes::running_process_names().map_err(Into::into)
     }
     #[cfg(not(windows))]
     {
@@ -405,9 +417,44 @@ pub fn try_lock_instance(name: &str) -> Result<Option<InstanceLock>> {
 /// Application User Model ID (`<Name>_<publisher>!<AppId>`), read from the
 /// package's `AppxManifest.xml`. `None` for anything else.
 pub fn packaged_app_id(exe_path: &str) -> Option<String> {
-    let manifest_for =
-        |root: &str| std::fs::read_to_string(format!("{root}\\AppxManifest.xml")).ok();
+    // A real manifest is a few KiB; refuse to load anything far bigger.
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+    let manifest_for = |root: &str| {
+        let path = format!("{root}\\AppxManifest.xml");
+        use std::io::Read;
+        let mut xml = String::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(MAX_MANIFEST_BYTES + 1)
+            .read_to_string(&mut xml)
+            .ok()?;
+        (xml.len() as u64 <= MAX_MANIFEST_BYTES).then_some(xml)
+    };
     packaged_app_id_with(exe_path, &manifest_for)
+}
+
+/// Recognize Store packages on the system drive and additional app volumes.
+pub fn is_packaged_path(path: &str) -> bool {
+    package_offset(&path.replace('/', "\\")).is_some()
+}
+
+fn package_offset(path: &str) -> Option<usize> {
+    if !path.as_bytes().first()?.is_ascii_alphabetic() || path.as_bytes().get(1) != Some(&b':') {
+        return None;
+    }
+    let tail = path.get(2..)?;
+    for prefix in [r"\Program Files\WindowsApps\", r"\WindowsApps\"] {
+        if tail
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+            && tail[prefix.len()..]
+                .split('\\')
+                .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']) && !part.contains(':'))
+        {
+            return Some(2 + prefix.len());
+        }
+    }
+    None
 }
 
 /// [`packaged_app_id`] with the manifest reader injected, for testing.
@@ -416,24 +463,7 @@ pub fn packaged_app_id_with(
     read_manifest: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let norm = exe_path.replace('/', "\\");
-    // Locate the `WindowsApps` segment by scanning `norm` directly rather than
-    // slicing with byte offsets from `.to_lowercase()` (which can shift byte
-    // lengths for non-ASCII characters like 'İ').
-    let mut start = None;
-    let mut pos = 0;
-    while let Some(sep_rel) = norm[pos..].find('\\') {
-        let seg_start = pos + sep_rel + 1;
-        let Some(next_sep_rel) = norm[seg_start..].find('\\') else {
-            break;
-        };
-        let seg_end = seg_start + next_sep_rel;
-        if norm[seg_start..seg_end].eq_ignore_ascii_case("windowsapps") {
-            start = Some(seg_end + 1);
-            break;
-        }
-        pos = seg_end;
-    }
-    let start = start?;
+    let start = package_offset(&norm)?;
     let rest = &norm[start..];
     let (folder, relative) = rest.split_once('\\')?;
     let root = &norm[..start + folder.len()];
@@ -450,49 +480,43 @@ pub fn packaged_app_id_with(
     Some(format!("{family}!{app_id}"))
 }
 
-/// Choose the `<Application Id=...>` whose `Executable` is `relative`. Some
-/// packages list several entries for one executable (Teams has a "remote
-/// module container" next to the real app), so prefer full-trust entries.
+/// Prefer a full-trust entry when several applications share an executable.
 fn pick_manifest_application(manifest: &str, relative: &str) -> Option<String> {
-    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-        let key = format!("{name}=\"");
-        let mut search_from = 0;
-        while let Some(rel) = tag[search_from..].find(&key) {
-            let start = search_from + rel;
-            let preceded_by_ws = start > 0
-                && tag[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace);
-            if preceded_by_ws {
-                let val_start = start + key.len();
-                return Some(&tag[val_start..val_start + tag[val_start..].find('"')?]);
-            }
-            search_from = start + 1;
-        }
-        None
-    }
+    use quick_xml::{events::Event, Reader};
     let wanted = relative.replace('/', "\\").to_lowercase();
-    let mut candidates: Vec<(bool, String)> = Vec::new();
-    let mut from = 0;
-    while let Some(i) = manifest[from..].find("<Application ") {
-        let begin = from + i;
-        let end = begin + manifest[begin..].find('>')?;
-        let tag = &manifest[begin..end];
-        from = end;
-        let (Some(id), Some(exe)) = (attr(tag, "Id"), attr(tag, "Executable")) else {
-            continue;
-        };
-        if exe.replace('/', "\\").to_lowercase() == wanted {
-            let full_trust = attr(tag, "EntryPoint") == Some("Windows.FullTrustApplication");
-            candidates.push((full_trust, id.to_string()));
+    let mut reader = Reader::from_str(manifest);
+    let mut first = None;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => return first,
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "Application" => {
+                let mut id = None;
+                let mut matches = false;
+                let mut full = false;
+                for attr in tag.attributes() {
+                    let attr = attr.ok()?;
+                    let value = attr
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .ok()?;
+                    match attr.key.as_ref() {
+                        "Id" => id = Some(value.into_owned()),
+                        "Executable" => matches = value.replace('/', "\\").to_lowercase() == wanted,
+                        "EntryPoint" => full = value == "Windows.FullTrustApplication",
+                        _ => {}
+                    }
+                }
+                if matches && id.is_some() {
+                    if full {
+                        return id;
+                    }
+                    if first.is_none() {
+                        first = id;
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    candidates
-        .iter()
-        .find(|(full, _)| *full)
-        .or_else(|| candidates.first())
-        .map(|(_, id)| id.clone())
 }
 
 /// Start a Microsoft Store app by its Application User Model ID. If it is
@@ -766,6 +790,18 @@ mod packaged_tests {
     }
 
     #[test]
+    fn manifest_entries_inside_xml_comments_are_ignored() {
+        let manifest = r#"<!-- <Application Id="Fake" Executable="app\x.exe" EntryPoint="Windows.FullTrustApplication"> -->
+                          <Application Id="Real" Executable="app\x.exe">"#;
+        let id = packaged_app_id_with(
+            r"C:\Program Files\WindowsApps\A_1_x64__pub\app\x.exe",
+            &|_| Some(manifest.into()),
+        );
+        assert_eq!(id.as_deref(), Some("A_pub!Real"));
+        assert!(pick_manifest_application("<!-- unfinished", "x.exe").is_none());
+    }
+
+    #[test]
     fn rejects_unsafe_ids() {
         for bad in ["", "NoBang", "A!B C", "A!B&calc", "A!B\"", r"..\x!y"] {
             assert!(launch_packaged(bad).is_err(), "{bad}");
@@ -776,12 +812,11 @@ mod packaged_tests {
     fn packaged_app_id_handles_non_ascii_prefix_without_panicking() {
         let id = packaged_app_id_with(
             r"C:\Users\İsmail\WindowsApps\MSTeams_26304.1201.5310.7985_x64__8wekyb3d8bbwe\ms-teams.exe",
-            &|root| {
-                assert!(root.starts_with(r"C:\Users\İsmail\WindowsApps\"));
-                Some(TEAMS.into())
-            },
+            &|_| panic!("must not read a manifest outside the package root"),
         );
-        assert_eq!(id.as_deref(), Some("MSTeams_8wekyb3d8bbwe!MSTeams"));
+        assert!(id.is_none());
+        assert!(!is_packaged_path(r"C:\WindowsApps\..\fake\app.exe"));
+        assert!(is_packaged_path(r"D:\WindowsApps\A_1_x64__pub\x.exe"));
     }
 
     #[cfg(windows)]
@@ -798,6 +833,22 @@ mod packaged_tests {
             assert_eq!((ws.x, ws.y), (screen.x - offset.0, screen.y - offset.1));
             assert_eq!(control::workspace_to_screen(ws, offset), screen);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_process_names_includes_current_process() {
+        let current = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_lowercase();
+        let names = running_process_names().expect("snapshot running process names");
+        assert!(
+            names.iter().any(|n| n.eq_ignore_ascii_case(&current)),
+            "expected {current} in running process names"
+        );
     }
 
     #[cfg(windows)]

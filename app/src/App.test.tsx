@@ -3,9 +3,11 @@
 
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
+import { mockCalls } from "./dev/mockBackend";
+import { api } from "./ipc/client";
 
 /** Open the app and pick a workspace in the sidebar by name. */
 async function open(name: string) {
@@ -248,5 +250,145 @@ describe("Environment variables", () => {
 
     await user.click(screen.getByRole("button", { name: "Remove API_KEY" }));
     await waitFor(() => expect(screen.queryByText("API_KEY")).not.toBeInTheDocument());
+  });
+});
+
+describe("Focus rules (Cleanup)", () => {
+  it("runs manual cleanup with expected rules derived from preview and only running targets", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: "Focus rules" }));
+
+    const closeBtn = await screen.findAllByRole("button", { name: "Close these now…" });
+    await waitFor(() => expect(closeBtn[0]).toBeEnabled());
+    await user.click(closeBtn[0]!);
+
+    const dialog = await screen.findByRole("dialog", { name: "Close these programs now?" });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await screen.findByText(/Closed when entering “Spider”/);
+    const call = [...mockCalls].reverse().find((c) => c.cmd === "run_cleanup_now");
+    expect(call).toBeDefined();
+    expect(call?.args.expected).toEqual([
+      { process: "discord", mode: "graceful" },
+      { process: "steam", mode: "force" },
+    ]);
+    expect(call?.args.only).toEqual(["discord"]);
+  });
+
+  it("refuses manual cleanup when saved rules changed after preview", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: "Focus rules" }));
+
+    const closeBtn = await screen.findAllByRole("button", { name: "Close these now…" });
+    await waitFor(() => expect(closeBtn[0]).toBeEnabled());
+    await user.click(closeBtn[0]!);
+
+    const dialog = await screen.findByRole("dialog", { name: "Close these programs now?" });
+    // Simulate another client changing the saved rules before the user confirms.
+    await api.setCleanupConfig("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", {
+      onEnter: [{ process: "discord", mode: "force" }],
+      onExit: [],
+    });
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(
+      await within(dialog).findByText(/the rules changed since you looked; nothing was closed/),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("Leave and Park cleanup confirmation", () => {
+  it("keeps the save failure visible when parking cannot leave the workspace", async () => {
+    const user = await open("Spider");
+    const leave = vi.spyOn(api, "leaveWorkspace").mockResolvedValueOnce({
+      workspace: "Spider", savedVersion: null, saveProblem: true, saveNote: "Disk full",
+      cleanup: null, commands: [],
+    });
+    try {
+      await user.click(screen.getByRole("button", { name: /Park/ }));
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByText("Nothing will be closed.");
+      await user.click(within(dialog).getByRole("button", { name: "Park and leave" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(await screen.findByText(/wasn't left.*Disk full/)).toBeInTheDocument();
+      expect(screen.queryByText(/Resume brings you back/)).not.toBeInTheDocument();
+    } finally {
+      leave.mockRestore();
+    }
+  });
+
+  it("previews on-exit force-close rules and passes confirmed targets when parking and leaving", async () => {
+    await api.setCleanupConfig("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", {
+      onEnter: [],
+      onExit: [{ process: "slack", mode: "force" }],
+    });
+
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: /Park/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Park “Spider”/ });
+    expect(await within(dialog).findByText(/Its “when I leave” rules will close:/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/force close/)).toBeInTheDocument();
+
+    const confirm = within(dialog).getByRole("button", { name: "Park, leave and close 1 program" });
+    expect(confirm).toHaveClass("danger-fill");
+    await user.click(confirm);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const leaveCall = [...mockCalls].reverse().find((c) => c.cmd === "leave_workspace");
+    expect(leaveCall).toBeDefined();
+    expect(leaveCall?.args.expected).toBe("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90");
+    expect(leaveCall?.args.confirmed).toEqual([{ process: "slack", mode: "force" }]);
+  });
+
+  it("previews on-exit rules and passes confirmed targets when leaving directly", async () => {
+    await api.setCleanupConfig("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", {
+      onEnter: [],
+      onExit: [{ process: "discord", mode: "graceful" }],
+    });
+
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: /Leave/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Leave “Spider”/ });
+    expect(await within(dialog).findByText(/Its “when I leave” rules will close:/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Leave and close 1 program" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const leaveCall = [...mockCalls].reverse().find((c) => c.cmd === "leave_workspace");
+    expect(leaveCall?.args.confirmed).toEqual([{ process: "discord", mode: "graceful" }]);
+  });
+
+  it("does not refetch settings twice per workspace click", async () => {
+    const user = await open("Spider");
+    const afterSpider = mockCalls.filter((c) => c.cmd === "get_settings").length;
+    await user.click(screen.getByText("Uni", { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: /^Uni/ });
+    const afterUni = mockCalls.filter((c) => c.cmd === "get_settings").length;
+    expect(afterUni).toBe(afterSpider);
+  });
+});
+
+describe("Settings tabs and dirty state", () => {
+  it("loads browser status lazily only when the Capture tab is opened and tracks unsaved edits", async () => {
+    const user = await open("Spider");
+    const beforeSettings = mockCalls.filter((c) => c.cmd === "get_browser_status").length;
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await screen.findByRole("heading", { level: 1, name: "Settings" });
+
+    // Opening Settings on General must not eagerly invoke get_browser_status.
+    expect(mockCalls.filter((c) => c.cmd === "get_browser_status")).toHaveLength(beforeSettings);
+
+    // Editing a General toggle shows the savebar; Discard clears it.
+    const notif = await screen.findByRole("switch", { name: /Notifications/ });
+    await user.click(notif);
+    const savebar = await screen.findByRole("region", { name: "Unsaved changes" });
+    await user.click(within(savebar).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument());
+
+    // Switching to Capture mounts CaptureTab and fetches browser status on demand.
+    await user.click(screen.getByRole("button", { name: "Capture" }));
+    await screen.findByText("Browser extension");
+    expect(mockCalls.filter((c) => c.cmd === "get_browser_status").length).toBe(beforeSettings + 1);
   });
 });

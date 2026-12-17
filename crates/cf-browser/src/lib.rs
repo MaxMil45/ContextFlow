@@ -25,7 +25,7 @@ pub mod saved;
 pub mod state;
 
 pub use protocol::{is_restorable_url, LiveState, LiveTab, LiveWindow};
-pub use saved::{normalize_url, BrowserAppState, SavedTab, SavedWindow, ADAPTER_ID};
+pub use saved::{normalize_url, page_key, BrowserAppState, SavedTab, SavedWindow, ADAPTER_ID};
 pub use state::{default_state_dir, live_urls_by_profile, read_live_states};
 
 /// Browsers ContextFlow understands: the application id (the executable name

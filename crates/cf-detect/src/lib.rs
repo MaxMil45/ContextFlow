@@ -257,7 +257,7 @@ pub static APPS: [App; 10] = [
         is_app: |id| id == "devenv",
         parse_title: |t| (vstudio::name_from_title(t), None),
         is_safe: is_safe_path,
-        exists: |p| Path::new(p).exists(),
+        exists: path_exists,
         // Each `devenv.exe <path>` starts its own Visual Studio window.
         open_args: one_arg,
         launcher: None,
@@ -322,7 +322,7 @@ pub static APPS: [App; 10] = [
         is_app: |id| id == "notepad++",
         parse_title: notepadpp::parse_title,
         is_safe: is_safe_path,
-        exists: |p| Path::new(p).is_file(),
+        exists: is_file,
         open_args: one_arg,
         launcher: None,
         counted: false,
@@ -354,8 +354,48 @@ fn one_arg(path: &str, _more: &[String]) -> Vec<String> {
     vec![path.to_string()]
 }
 
+/// A network path (`\\server\share`, either slash, or an extended
+/// `\\?\UNC\...` / `\\.\...` form that is not a plain drive path).
+///
+/// Detection never touches one: a title or recent-files list is not trusted to
+/// name a host, and asking about a path on a computer that doesn't answer waits
+/// for a long network timeout (while a capture lock is held) and shows this
+/// computer's sign-in details to whoever answers.
+pub fn is_network_path(path: &str) -> bool {
+    let p: String = path
+        .trim()
+        .chars()
+        .map(|c| if c == '/' { '\\' } else { c })
+        .collect();
+    let drive_after = |rest: &str| {
+        let b = rest.as_bytes();
+        b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b.len() == 2 || b[2] == b'\\')
+    };
+    for prefix in [r"\\?\", r"\\.\", r"\??\"] {
+        if let Some(rest) = p.strip_prefix(prefix) {
+            return !drive_after(rest);
+        }
+    }
+    p.starts_with(r"\\")
+}
+
+/// Whether `path` is a folder on this computer. A network path is never
+/// probed (see [`is_network_path`]), so it counts as "not there".
 pub(crate) fn is_dir(path: &str) -> bool {
-    Path::new(path).is_dir()
+    !is_network_path(path) && Path::new(path).is_dir()
+}
+
+/// Whether `path` is a file on this computer; never probes a network path.
+pub(crate) fn is_file(path: &str) -> bool {
+    !is_network_path(path) && Path::new(path).is_file()
+}
+
+/// Whether `path` exists on this computer; never probes a network path.
+pub(crate) fn path_exists(path: &str) -> bool {
+    !is_network_path(path) && Path::new(path).exists()
 }
 
 /// Only plain, absolute local or network paths are ever saved or reopened:
@@ -492,6 +532,25 @@ fn app(adapter_id: &str) -> &'static App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_paths_are_never_probed() {
+        for net in [
+            r"\\server\share\App.sln",
+            r"//server/share/App.sln",
+            r"\/server\share",
+            r"\\?\UNC\server\share",
+            r"\\?\GLOBALROOT\Device\Mup\server\share",
+        ] {
+            assert!(is_network_path(net), "{net}");
+            assert!(!is_dir(net) && !is_file(net) && !path_exists(net), "{net}");
+        }
+        assert!(!is_network_path(r"C:\Users\me"));
+        assert!(!is_network_path(r"\\?\C:\Users\me"));
+        // A local folder is still found.
+        let dir = std::env::temp_dir();
+        assert!(is_dir(&dir.to_string_lossy()));
+    }
 
     #[test]
     fn only_plain_absolute_paths_are_safe() {

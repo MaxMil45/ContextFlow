@@ -46,11 +46,11 @@ struct EvictRequest {
 
 /// Single background thread that closes the hidden switcher after [`IDLE_EVICT`]
 /// of inactivity without spawning a sleeping thread per dismiss.
-fn evict_reaper() -> &'static mpsc::Sender<EvictRequest> {
-    static TX: OnceLock<mpsc::Sender<EvictRequest>> = OnceLock::new();
+fn evict_reaper() -> Option<&'static mpsc::Sender<EvictRequest>> {
+    static TX: OnceLock<Option<mpsc::Sender<EvictRequest>>> = OnceLock::new();
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<EvictRequest>();
-        std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("switcher-evict".into())
             .spawn(move || {
                 let mut pending: Option<(EvictRequest, Instant)> = None;
@@ -92,10 +92,15 @@ fn evict_reaper() -> &'static mpsc::Sender<EvictRequest> {
                         pending = Some((req, Instant::now() + IDLE_EVICT));
                     }
                 }
-            })
-            .expect("could not start switcher idle reaper");
-        tx
+            }) {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                tracing::warn!("could not start switcher idle reaper: {e}");
+                None
+            }
+        }
     })
+    .as_ref()
 }
 
 /// Hide the picker (keeping its WebView2 warm for rapid reuse) and arm idle eviction.
@@ -103,15 +108,17 @@ fn dismiss(app: &AppHandle, w: &WebviewWindow) {
     ARMED.store(false, Ordering::SeqCst);
     let _ = w.hide();
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let _ = evict_reaper().send(EvictRequest {
-        app: app.clone(),
-        generation,
-    });
+    if let Some(tx) = evict_reaper() {
+        let _ = tx.send(EvictRequest {
+            app: app.clone(),
+            generation,
+        });
+    }
 }
 
 fn load_workspaces(app: &AppHandle) -> Vec<WorkspaceSummary> {
     let path = app.state::<AppState>().paths.db.clone();
-    cf_storage::Database::open(&path)
+    crate::state::open_db(&path)
         .and_then(|db| db.list_overview(false))
         .map(|list| list.iter().map(summary_from_overview).collect())
         .unwrap_or_default()
@@ -288,6 +295,7 @@ pub async fn quick_switch(
             only: None,
             dry_run: Some(false),
             leave_note: note,
+            expected_from: None,
         };
         let state = app.state::<AppState>();
         let result = run_restore(app.clone(), &state, request, Feedback::Card).await;
@@ -324,7 +332,7 @@ pub async fn quick_switch(
                     crate::ui::send(
                         &app,
                         crate::ui::UiAction {
-                            kind: "report".into(),
+                            kind: crate::ui::UiActionKind::Report,
                             workspace_id: report.workspace_id.clone(),
                             report: Some(report.clone()),
                         },

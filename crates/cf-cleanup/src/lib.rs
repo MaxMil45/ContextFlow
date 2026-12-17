@@ -312,6 +312,10 @@ pub struct TargetResult {
     pub mode: CloseMode,
     pub outcome: Outcome,
     pub message: String,
+    /// At least one of its processes was closed or ended, whatever the
+    /// outcome says about the rest (one may still be asking to save).
+    #[serde(skip)]
+    pub closed_some: bool,
 }
 
 /// Timing of a cleanup run.
@@ -386,11 +390,14 @@ fn result(t: &CleanupTarget, outcome: Outcome, message: impl Into<String>) -> Ta
         mode: t.mode,
         outcome,
         message: message.into(),
+        closed_some: false,
     }
 }
 
 /// A program that was asked to close, and what became of it so far.
 struct Asked<'a> {
+    /// How many of its processes were running when it was asked.
+    matched: usize,
     target: &'a CleanupTarget,
     /// Windows that were asked to close.
     asked: usize,
@@ -402,6 +409,9 @@ struct Asked<'a> {
     held_back: Vec<u32>,
     /// The switch was cancelled before all of it was asked or ended.
     cancelled: bool,
+    /// At least one process was force-terminated (so even if the final
+    /// `pids()` check fails, we know this target closed something).
+    terminated_any: bool,
 }
 
 impl Asked<'_> {
@@ -505,13 +515,18 @@ pub fn run(
                     live_pids.push((p, started));
                 }
             }
+            if live_pids.is_empty() {
+                return Err(result(t, Outcome::NotRunning, "not running"));
+            }
             Ok(Asked {
                 target: t,
                 asked,
+                matched: live_pids.len(),
                 remaining: live_pids,
                 cancelled: stopped,
                 errors: Vec::new(),
                 held_back: Vec::new(),
+                terminated_any: false,
             })
         })
         .collect();
@@ -562,8 +577,9 @@ pub fn run(
                     continue;
                 }
                 terminated.push((pid, started));
-                if let Err(e) = procs.terminate(pid, Some(started)) {
-                    a.errors.push(e);
+                match procs.terminate(pid, Some(started)) {
+                    Ok(()) => a.terminated_any = true,
+                    Err(e) => a.errors.push(e),
                 }
             }
         }
@@ -580,78 +596,97 @@ pub fn run(
                 Ok(a) => a,
                 Err(done) => return done,
             };
-            let t = a.target;
-            if a.remaining.is_empty() {
-                return result(t, Outcome::Closed, "closed");
-            }
-            let Ok(running) = &running else {
-                let err = running.as_ref().unwrap_err();
-                return result(
-                    t,
-                    Outcome::Failed,
-                    format!("could not verify whether it exited: {err}"),
-                );
+            let still = match &running {
+                Ok(r) => a
+                    .remaining
+                    .iter()
+                    .filter(|&&(p, started)| r.contains(&p) && procs.started_at(p) == Some(started))
+                    .count(),
+                Err(_) => a.remaining.len(),
             };
-            let left: Vec<u32> = a
-                .remaining
-                .iter()
-                .filter(|&&(p, started)| {
-                    running.contains(&p) && procs.started_at(p) == Some(started)
-                })
-                .map(|&(p, _)| p)
-                .collect();
-            if !a.held_back.is_empty() && a.held_back.iter().any(|p| left.contains(p)) {
-                return result(
-                    t,
-                    Outcome::StillRunning,
-                    "not ended: it still has a window open, probably asking whether to save. Answer it, then close the program",
-                );
-            }
-            if a.cancelled && !left.is_empty() {
-                return result(t, Outcome::StillRunning, CANCELLED);
-            }
-            if t.mode == CloseMode::Graceful {
-                if left.is_empty() {
-                    return result(t, Outcome::Closed, "closed");
-                }
-                let why = if a.asked == 0 {
-                    "it has no window to ask"
-                } else {
-                    "it may have hidden to the tray or be asking to save"
-                };
-                return result(
-                    t,
-                    Outcome::StillRunning,
-                    format!("still running ({why}); use force close to end it"),
-                );
-            }
-            if left.is_empty() {
-                return result(
-                    t,
-                    Outcome::Terminated,
-                    "did not close when asked, so it was ended",
-                );
-            }
-            tracing::warn!(process = %t.process, errors = ?a.errors, "cleanup could not end a program");
-            // Windows refuses to let a normal program end an elevated one.
-            let hint = if a.errors.iter().any(|e| e.permission_denied) {
-                " (it may be running as administrator)"
-            } else {
-                ""
-            };
-            result(
-                t,
-                Outcome::Failed,
-                format!(
-                    "could not end it{}{hint}",
-                    a.errors
-                        .first()
-                        .map(|e| format!(": {}", e.message))
-                        .unwrap_or_default()
-                ),
-            )
+            let mut out = outcome_of(procs, &a, &running);
+            out.closed_some = still < a.matched || a.terminated_any;
+            out
         })
         .collect()
+}
+
+/// What became of one asked program, from what is still `running`.
+fn outcome_of(
+    procs: &dyn Processes,
+    a: &Asked<'_>,
+    running: &Result<HashSet<u32>, String>,
+) -> TargetResult {
+    let t = a.target;
+    if a.remaining.is_empty() {
+        return result(t, Outcome::Closed, "closed");
+    }
+    let running = match running {
+        Ok(r) => r,
+        Err(err) => {
+            return result(
+                t,
+                Outcome::Failed,
+                format!("could not verify whether it exited: {err}"),
+            );
+        }
+    };
+    let left: Vec<u32> = a
+        .remaining
+        .iter()
+        .filter(|&&(p, started)| running.contains(&p) && procs.started_at(p) == Some(started))
+        .map(|&(p, _)| p)
+        .collect();
+    if !a.held_back.is_empty() && a.held_back.iter().any(|p| left.contains(p)) {
+        return result(
+            t,
+            Outcome::StillRunning,
+            "not ended: it still has a window open, probably asking whether to save. Answer it, then close the program",
+        );
+    }
+    if a.cancelled && !left.is_empty() {
+        return result(t, Outcome::StillRunning, CANCELLED);
+    }
+    if t.mode == CloseMode::Graceful {
+        if left.is_empty() {
+            return result(t, Outcome::Closed, "closed");
+        }
+        let why = if a.asked == 0 {
+            "it has no window to ask"
+        } else {
+            "it may have hidden to the tray or be asking to save"
+        };
+        return result(
+            t,
+            Outcome::StillRunning,
+            format!("still running ({why}); use force close to end it"),
+        );
+    }
+    if left.is_empty() {
+        return result(
+            t,
+            Outcome::Terminated,
+            "did not close when asked, so it was ended",
+        );
+    }
+    tracing::warn!(process = %t.process, errors = ?a.errors, "cleanup could not end a program");
+    // Windows refuses to let a normal program end an elevated one.
+    let hint = if a.errors.iter().any(|e| e.permission_denied) {
+        " (it may be running as administrator)"
+    } else {
+        ""
+    };
+    result(
+        t,
+        Outcome::Failed,
+        format!(
+            "could not end it{}{hint}",
+            a.errors
+                .first()
+                .map(|e| format!(": {}", e.message))
+                .unwrap_or_default()
+        ),
+    )
 }
 
 #[cfg(test)]

@@ -91,6 +91,35 @@ fn closed_browser_is_started_with_each_window_and_tabs_and_placed() {
 }
 
 #[test]
+fn pages_of_one_web_app_are_each_reopened_but_a_repeated_tab_once() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![open_window(11, "chrome", "New Tab")]),
+        ..Default::default()
+    };
+    let payload = SnapshotPayload {
+        applications: vec![browser_app(vec![saved_tabs_window(
+            "App - Google Chrome",
+            &[
+                "https://app.example/#a",
+                "https://app.example/#b",
+                "https://app.example/#a",
+            ],
+        )])],
+        windows: vec![saved_window("chrome", "App - Google Chrome", r(0, 0, 900, 800), "M1")],
+        ..Default::default()
+    };
+    run(&d, &payload, &fast());
+    assert_eq!(
+        *d.browser_opens.borrow(),
+        vec![vec![
+            "https://app.example/#a".to_string(),
+            "https://app.example/#b".to_string()
+        ]]
+    );
+}
+
+#[test]
 fn running_browser_only_gets_missing_tabs_and_never_duplicates() {
     let d = Fake {
         monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
@@ -692,4 +721,120 @@ fn tabs_open_in_another_profile_still_come_back_in_their_own() {
         "mail is reopened in the work profile; docs, open there already, is not"
     );
     assert_eq!(*d.pin_profiles.borrow(), vec![Some("Profile 2".to_string())]);
+}
+
+// ---------------------------------- fragments in a running browser (C-03/C-16)
+
+fn spa_payload(tabs: &[(&str, bool)]) -> SnapshotPayload {
+    let mut window = saved_tabs_window("App - Google Chrome", &[]);
+    window.tabs = tabs
+        .iter()
+        .map(|(u, pinned)| {
+            let mut t = tab(u);
+            t.pinned = *pinned;
+            t
+        })
+        .collect();
+    SnapshotPayload {
+        applications: vec![browser_app(vec![window])],
+        windows: vec![saved_window("chrome", "App - Google Chrome", r(0, 0, 900, 800), "M1")],
+        ..Default::default()
+    }
+}
+
+fn spa_run(
+    payload: &SnapshotPayload,
+    live: &[&str],
+) -> Fake {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(1, "chrome", "App - Google Chrome")]),
+        live_urls: Some(live.iter().map(|u| u.to_string()).collect()),
+        browser_windows: RefCell::new(vec![open_window(12, "chrome", "y")]),
+        ..Default::default()
+    };
+    run(&d, payload, &fast());
+    d
+}
+
+#[test]
+fn a_running_browser_still_gets_another_page_of_a_web_app_that_is_already_open() {
+    // `#/inbox` is open; `#/settings` of the same app is a different page.
+    let payload = spa_payload(&[
+        ("https://app.example/#/inbox", false),
+        ("https://app.example/#/settings", false),
+    ]);
+    let d = spa_run(&payload, &["https://app.example#/inbox"]);
+    assert_eq!(
+        *d.browser_opens.borrow(),
+        vec![vec!["https://app.example/#/settings".to_string()]]
+    );
+}
+
+#[test]
+fn a_saved_address_without_a_fragment_is_open_whatever_fragment_the_app_added() {
+    let payload = spa_payload(&[("https://app.example/", false)]);
+    let d = spa_run(&payload, &["https://app.example#/inbox"]);
+    assert!(d.browser_opens.borrow().is_empty(), "{:?}", d.browser_opens);
+}
+
+#[test]
+fn a_saved_fragment_is_not_open_when_only_the_bare_address_is() {
+    let payload = spa_payload(&[("https://app.example/#/settings", false)]);
+    let d = spa_run(&payload, &["https://app.example"]);
+    assert_eq!(
+        *d.browser_opens.borrow(),
+        vec![vec!["https://app.example/#/settings".to_string()]]
+    );
+}
+
+#[test]
+fn a_page_saved_twice_asks_for_one_pin_and_one_group_slot() {
+    use cf_browser::protocol::TabGroup;
+    let mut window = saved_tabs_window("App - Google Chrome", &[]);
+    let mut first = tab("https://app.example/#a");
+    first.pinned = true;
+    let mut second = tab("https://APP.example/#a");
+    second.group = Some(TabGroup {
+        title: "Work".into(),
+        color: "blue".into(),
+    });
+    window.tabs = vec![first, second, tab("https://other.example/")];
+    let payload = SnapshotPayload {
+        applications: vec![browser_app(vec![window])],
+        windows: vec![saved_window("chrome", "App - Google Chrome", r(0, 0, 900, 800), "M1")],
+        ..Default::default()
+    };
+    let d = spa_run(&payload, &[]);
+    // Opened once, as a pinned tab; the repeat's group is not asked for.
+    assert_eq!(
+        *d.pin_requests.borrow(),
+        vec![("chrome".to_string(), vec!["https://app.example/#a".to_string()])]
+    );
+    assert!(d.group_requests.borrow().iter().all(Vec::is_empty));
+}
+
+#[test]
+fn a_page_cut_by_the_tab_limit_is_not_asked_to_be_pinned() {
+    // Two pinned pages of one app, but only one tab fits: the one that is cut
+    // must not be asked for, or a later unrelated tab at that address would be
+    // pinned by the extension.
+    let payload = spa_payload(&[
+        ("https://app.example/#a", true),
+        ("https://app.example/#b", true),
+    ]);
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![open_window(11, "chrome", "x")]),
+        ..Default::default()
+    };
+    let opts = RestoreOptions {
+        max_tabs_per_window: 1,
+        ..fast()
+    };
+    run(&d, &payload, &opts);
+    assert_eq!(
+        *d.pin_requests.borrow(),
+        vec![("chrome".to_string(), vec!["https://app.example/#a".to_string()])]
+    );
 }

@@ -8,9 +8,11 @@ mod cleanup_commands;
 mod commands;
 mod diagnostics;
 mod dto;
+mod dto_map;
 mod error;
 mod flow_commands;
 mod hotkey;
+mod icon_commands;
 mod overlay;
 mod pipe;
 mod recovery;
@@ -93,15 +95,15 @@ pub fn run() {
             switcher::quick_switch,
             switcher::hide_switcher,
             commands::cancel_restore,
-            commands::create_shortcut,
-            commands::get_workspace_icon,
-            commands::set_workspace_icon,
-            commands::reset_workspace_icon,
+            icon_commands::create_shortcut,
+            icon_commands::get_workspace_icon,
+            icon_commands::set_workspace_icon,
+            icon_commands::reset_workspace_icon,
             commands::update_workspace,
             commands::list_restore_runs,
             commands::set_save_mode,
             commands::set_workspace_archived,
-            commands::get_workspace_shortcuts,
+            icon_commands::get_workspace_shortcuts,
             commands::delete_workspace,
             commands::set_pinned_version,
             commands::delete_snapshot,

@@ -46,7 +46,7 @@ pub fn run(db_path: &Path, backups: &Path, _cfg: &Config) -> Vec<Check> {
     let mut out = Vec::new();
 
     // Database: opens, passes SQLite's own check, every snapshot re-hashes.
-    match Database::open(db_path) {
+    match Database::open_existing(db_path) {
         Err(e) => out.push(check(
             "Database",
             Status::Bad,
@@ -79,9 +79,10 @@ pub fn run(db_path: &Path, backups: &Path, _cfg: &Config) -> Vec<Check> {
                     format!("couldn't be checked: {e}"),
                 )),
             }
-            out.push(recent_restores(&db));
+            let overview = db.list_overview(false).unwrap_or_default();
+            out.push(recent_restores(&db, &overview));
             out.push(last_switch(&db));
-            out.push(untrusted(&db));
+            out.push(untrusted(&overview));
         }
     }
 
@@ -112,9 +113,10 @@ pub fn run(db_path: &Path, backups: &Path, _cfg: &Config) -> Vec<Check> {
     out
 }
 
-fn recent_restores(db: &Database) -> Check {
+fn recent_restores(db: &Database, overview: &[cf_storage::ContextOverview]) -> Check {
     let mut failing: Vec<String> = Vec::new();
-    for ctx in db.list_contexts(false).unwrap_or_default() {
+    for entry in overview {
+        let ctx = &entry.context;
         if let Some(last) = db
             .recent_restore_runs(ctx.id, 1)
             .ok()
@@ -161,13 +163,11 @@ fn last_switch(db: &Database) -> Check {
     check("Last switch", Status::Ok, message)
 }
 
-fn untrusted(db: &Database) -> Check {
-    let names: Vec<String> = db
-        .list_contexts(false)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|c| !db.is_trusted(c.id).unwrap_or(true))
-        .map(|c| c.name)
+fn untrusted(overview: &[cf_storage::ContextOverview]) -> Check {
+    let names: Vec<String> = overview
+        .iter()
+        .filter(|o| !o.is_trusted)
+        .map(|o| o.context.name.clone())
         .collect();
     if names.is_empty() {
         check(

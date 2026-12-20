@@ -6,6 +6,21 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-20
+
+### Changed
+
+- A new app icon: two rows of window panes sliding past each other, in deep
+  teal, off-white and mint, with a simpler version for the tray and other small
+  sizes. The website uses it too.
+
+### Fixed
+
+- The "ready" time of a switch (the card, the restore report and the health
+  check) no longer counts waiting for a cleanup that was still going after the
+  windows were in place, such as a program that hid to the tray. The cleanup
+  time is still listed on its own.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
@@ -153,6 +168,7 @@ The first version: everything in the [README](README.md).
   a health check.
 - Per-user Windows installer.
 
-[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MaxMil45/ContextFlow/releases/tag/v0.1.0

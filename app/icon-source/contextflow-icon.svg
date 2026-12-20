@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="1024" height="1024">
+  <title>ContextFlow</title>
+  <rect width="64" height="64" rx="13" fill="#096D70"/>
+
+  <!-- Concentric arcs keep a four-unit gap as the panes turn. -->
+  <g id="layout">
+    <path fill="#F4F2EC" d="M8 30V16a4 4 0 0 1 4-4h24a18 18 0 0 1-18 18Z"/>
+    <path fill="#7DE5CB" d="M40 12h4a4 4 0 0 1 4 4v14H30.649a22 22 0 0 0 9.351-18Z"/>
+  </g>
+  <use href="#layout" transform="rotate(180 32 32)"/>
+</svg>

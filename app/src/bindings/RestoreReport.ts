@@ -15,7 +15,9 @@ note: string | null, overall: RestoreStatus, steps: Array<RestoreStep>,
  */
 cleanups: Array<CleanupReport>, 
 /**
- * Seconds-level measure of "keystroke to ready": the whole operation, in ms.
+ * Seconds-level measure of "keystroke to ready", in ms: the whole
+ * operation, less any time spent only waiting for the cleanup after the
+ * windows were in place.
  */
 durationMs: number, 
 /**

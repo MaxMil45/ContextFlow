@@ -311,6 +311,10 @@ pub(crate) async fn run_restore(
                 &format!("Version {v}, saved as you switched away."),
             );
         }
+        // Keystroke to ready: waiting for a slow cleanup after the windows
+        // were already in place doesn't count.
+        let ready_ms =
+            (started.elapsed().as_millis() as u64).saturating_sub(outcome.cleanup_wait_ms);
         let (ctx, snap, run) = (outcome.context, outcome.snapshot, outcome.run);
         Ok(RestoreReport {
             workspace_id: ctx.id.to_string(),
@@ -332,7 +336,7 @@ pub(crate) async fn run_restore(
                 })
                 .collect(),
             cleanups: outcome.cleanups.into_iter().map(Into::into).collect(),
-            duration_ms: started.elapsed().as_millis() as u64,
+            duration_ms: ready_ms,
             saved_at: snap.created_at.to_rfc3339(),
             repositories: snap.payload.git.iter().map(RepositoryEntry::from).collect(),
             switched_from: left.from,

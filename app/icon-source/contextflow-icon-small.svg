@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32">
+  <title>ContextFlow</title>
+  <rect width="16" height="16" rx="3" fill="#096D70"/>
+
+  <!-- Keep both rows on whole pixels at tray size. -->
+  <g id="layout">
+    <path fill="#F4F2EC" d="M2 7V4a1 1 0 0 1 1-1h6a4 4 0 0 1-4 4Z"/>
+    <path fill="#7DE5CB" d="M10 3h1a1 1 0 0 1 1 1v3H8a5 5 0 0 0 2-4Z"/>
+  </g>
+  <use href="#layout" transform="rotate(180 8 8)"/>
+</svg>

@@ -36,9 +36,14 @@ fn lap(phases: &mut Vec<(&'static str, u64)>, mark: &mut Instant, name: &'static
     *mark = Instant::now();
 }
 
+/// The phase that only waits for the cleanup after the desk is ready. It is
+/// listed, but not counted in "ready in": the windows were already in place.
+pub const CLEANUP_PHASE: &str = "cleanup";
+
 /// Where the time of a switch went, for the log and the health check:
 /// "ready in 6.2 s, first window after 0.4 s: prepare 12 ms, save 310 ms, ...".
-/// `first_window_ms` counts from the start of the switch.
+/// `first_window_ms` counts from the start of the switch. The cleanup wait
+/// ([`CLEANUP_PHASE`]) is shown but left out of the "ready in" total.
 pub fn describe_phases<S: AsRef<str>>(phases: &[(S, u64)], first_window_ms: Option<u64>) -> String {
     let time = |ms: u64| match ms {
         0..=999 => format!("{ms} ms"),
@@ -53,7 +58,13 @@ pub fn describe_phases<S: AsRef<str>>(phases: &[(S, u64)], first_window_ms: Opti
         .unwrap_or_default();
     format!(
         "ready in {}{first}: {}",
-        time(phases.iter().map(|(_, ms)| ms).sum()),
+        time(
+            phases
+                .iter()
+                .filter(|(name, _)| name.as_ref() != CLEANUP_PHASE)
+                .map(|(_, ms)| ms)
+                .sum()
+        ),
         parts.join(", ")
     )
 }
@@ -196,6 +207,7 @@ pub fn restore_workspace(
             left: Default::default(),
             layout_note,
             commands,
+            cleanup_wait_ms: 0,
         });
     }
 
@@ -271,6 +283,7 @@ pub fn restore_workspace(
             left,
             layout_note,
             commands,
+            cleanup_wait_ms: 0,
         });
     }
 
@@ -348,7 +361,8 @@ pub fn restore_workspace(
     phases.extend(run.phases.iter().copied());
     // Time spent waiting for the cleanup after the desk was ready: zero when
     // it finished first.
-    phases.push(("cleanup", cleanup_wait.as_millis() as u64));
+    let cleanup_wait_ms = cleanup_wait.as_millis() as u64;
+    phases.push((CLEANUP_PHASE, cleanup_wait_ms));
     let timing = describe_phases(&phases, first_window_ms);
 
     tracing::info!(
@@ -486,5 +500,6 @@ pub fn restore_workspace(
         left,
         layout_note,
         commands,
+        cleanup_wait_ms,
     })
 }

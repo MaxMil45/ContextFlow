@@ -68,7 +68,7 @@ In order.
 | 1 | **Try the current build on a real desk** | `powershell -File scripts\build-installer.ps1`, quit ContextFlow from the tray, run the installer. Then go through section O of [TESTING.md](TESTING.md). | Every line of section O behaves as written, or a problem is noted here. **Partly done 10 December 2026:** checks 1, 3, 4, 12, 13, 14, 16 and 17 pass (3 and 4/12 after fixes, see CHANGELOG), and the real-machine `--ignored` tests pass. **Finished 20 December 2026:** 2, 5, 6, 7, 8, 9, 10, 11 and 15 pass too (on a test database, with test windows only; 5 by switching Windows to the laptop screen only, 7, 11 and 15 by driving the app's interface, 8 and 9 in Chrome with Chrome closed and with it open). Not covered: 11 with Obsidian itself (not installed; a quoted program with a quoted argument was used), and 9's "a tab you already had open is not pulled into a group". Found, see the list under this table. Found: Calculator, Photos and other classic Store apps are left out of captures (they run inside a shared Windows host process), which the README now says. |
 | 2 | **Record the switch**: **done** (a real recording, `docs/images/switch-demo.gif`, is in the README under the illustration) | An illustration is in place (`docs/images/switch.gif`, drawn by `docs/demo/switch-demo.html`). A real recording is still better once the real-desk pass is done: 15 to 20 seconds, about 900 px wide, a few MB at most (ScreenToGif exports one); save it over `docs/images/switch.gif`. | The README shows a real switch. |
 | 3 | **Tag the first release**: **done 9 December 2026 as a pre-release; `v0.2.0` tagged 20 December 2026 as the first full release** | `v0.1.0` built and published by the release workflow (installer, standalone programs, checksums). For the first full release, after task 1: raise the version in `Cargo.toml`, `app/package.json` and `app/src-tauri/tauri.conf.json`, move CHANGELOG's Unreleased under it, then `git tag vX.Y.Z` and `git push origin vX.Y.Z`. | The Releases page has a release that is not marked pre-release. |
-| 4 | **Replace the placeholder app icon** | Put the real picture in `app/app-icon.png` and run `npx tauri icon app-icon.png` in `app/`. | The installer and tray show the real icon. |
+| 4 | **Replace the placeholder app icon**: **done 20 December 2026** (source in `app/icon-source/`: two rows of panes sliding past each other; deep teal `#096D70`, paper `#F4F2EC`, mint `#7DE5CB`, with a simpler version for 16–32 px) | Put the real picture in `app/app-icon.png` and run `npx tauri icon app-icon.png` in `app/`. | The installer and tray show the real icon. |
 | 5 | **Install and uninstall once on a clean Windows** (a virtual machine is enough) | Run the installer, do the main flow, uninstall. | Nothing is left behind and nothing needed a developer tool. |
 
 **Found in the real-desk pass of 20 December 2026** (none blocks a release):
@@ -82,7 +82,7 @@ In order.
   workspace was still pinned in Chrome's last session, so it came back. It goes
   away once Chrome's session no longer has it pinned. Worth a line in the
   README if it is seen in real use; not something ContextFlow can stop.
-* **The "ready in" time includes waiting for cleanup.** A cleanup rule for a
+* **Fixed after 0.2.0:** the "ready in" time included waiting for cleanup. A cleanup rule for a
   program that hides to the tray (Discord) made a switch report "ready in
   6.1 s" although the windows were in place after 2 ms (the report waits for
   the cleanup by design, `cf-app/src/session/restore.rs`). If the ready card

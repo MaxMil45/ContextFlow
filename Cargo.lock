@@ -592,7 +592,7 @@ checksum = "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c"
 
 [[package]]
 name = "cf-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "cf-browser"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "cf-config",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "cf-cleanup"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cf-core",
  "cf-windows",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "cf-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "cf-app",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "cf-config"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "directories",
  "serde",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "cf-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "hex",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "cf-detect"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cf-windows",
  "serde",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "cf-diff"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cf-core",
  "serde",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "cf-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cf-browser",
  "cf-core",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "cf-git"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cf-core",
  "tempfile",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "cf-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "cf-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "cf-core",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "cf-windows"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cf-core",
  "quick-xml",
@@ -915,7 +915,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "contextflow-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -307,6 +307,17 @@ fn phases_are_described_with_their_total() {
 }
 
 #[test]
+fn waiting_for_the_cleanup_is_listed_but_not_counted_as_ready() {
+    // A program that hides to the tray kept the cleanup going for 6.1 s after
+    // the windows were already in place: the desk was ready in 12 ms.
+    let phases = [("scan", 2), ("place", 10), ("cleanup", 6100)];
+    assert_eq!(
+        describe_phases(&phases, Some(2)),
+        "ready in 12 ms, first window after 2 ms: scan 2 ms, place 10 ms, cleanup 6.1 s"
+    );
+}
+
+#[test]
 fn drop_repeats_normalizes_exe_suffixes() {
     let mut jobs = vec![
         job(CleanupPhase::Leaving, &["Docker.EXE", "steam"]),

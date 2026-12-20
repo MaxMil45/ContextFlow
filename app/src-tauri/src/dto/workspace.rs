@@ -335,7 +335,9 @@ pub struct RestoreReport {
     pub steps: Vec<RestoreStep>,
     /// Programs closed before the restore (leaving the old workspace, entering this one).
     pub cleanups: Vec<CleanupReport>,
-    /// Seconds-level measure of "keystroke to ready": the whole operation, in ms.
+    /// Seconds-level measure of "keystroke to ready", in ms: the whole
+    /// operation, less any time spent only waiting for the cleanup after the
+    /// windows were in place.
     #[ts(type = "number")]
     pub duration_ms: u64,
     /// When the restored snapshot was saved (RFC 3339), for "where you left off".

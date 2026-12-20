@@ -177,6 +177,9 @@ pub struct RestoreOutcome {
     pub layout_note: Option<String>,
     /// Start and stop commands that ran (stop for the one left, start for this one).
     pub commands: Vec<crate::commands::CommandResult>,
+    /// How long the restore waited for the cleanup after the desk was ready
+    /// (zero when the cleanup finished first). "Ready" times leave it out.
+    pub cleanup_wait_ms: u64,
 }
 
 /// The result of leaving a workspace without entering another.

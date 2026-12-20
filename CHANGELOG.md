@@ -6,6 +6,8 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Added
 
 - The installer puts `contextflow` on your PATH (your user only, through a
@@ -62,6 +64,9 @@ All notable changes to ContextFlow are recorded here. The format follows
   and automatic idle eviction), avoiding WebView2 cold starts on repeat opens.
 
 ### Fixed
+
+- Taking a folder out of a workspace now names the folder's path in the version's
+  note; it used to name File Explorer's front tab ("Home") instead.
 
 Found on a real desk (10 December 2026):
 
@@ -148,5 +153,6 @@ The first version: everything in the [README](README.md).
   a health check.
 - Per-user Windows installer.
 
-[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MaxMil45/ContextFlow/releases/tag/v0.1.0

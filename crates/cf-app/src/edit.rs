@@ -109,10 +109,12 @@ pub fn remove(payload: &SnapshotPayload, what: &[Removal]) -> Result<SnapshotPay
         if w.path.is_none() && w.tabs.is_empty() {
             bail!("window {window} of '{app}' has no saved folder");
         }
+        // The path, as "Choose what to keep…" shows it: a window's name can be
+        // something else entirely (File Explorer's front tab "Home", say).
         let name = w
-            .name
+            .path
             .clone()
-            .or_else(|| w.path.clone())
+            .or_else(|| w.name.clone())
             .unwrap_or_default();
         w.name = None;
         w.path = None;
@@ -405,6 +407,7 @@ mod tests {
         assert_eq!(s.windows[0].path, None);
         assert_eq!(s.windows[0].name, None);
         assert!(out.windows.iter().any(|w| w.application_id == "code"));
+        assert_eq!(out.notes, vec!["Removed the folder 'C:\\proj' from code"]);
     }
 
     #[test]

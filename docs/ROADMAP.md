@@ -87,7 +87,7 @@ In order.
   6.1 s" although the windows were in place after 2 ms (the report waits for
   the cleanup by design, `cf-app/src/session/restore.rs`). If the ready card
   feels slow with cleanup rules, show the time without the cleanup wait.
-* **Fixed after 0.2.1:** removal notes showed as "Your note". A version made by
+* **Fixed in 0.2.2:** removal notes showed as "Your note". A version made by
   taking something out keeps the earlier version's notes and adds its own, and
   a restore printed the last one as "Your note: Removed explorer". It also hid
   the note you had written, and the next automatic save then dropped it. The

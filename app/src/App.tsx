@@ -4,15 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NewWorkspaceDialog } from "./components/dialogs";
 import { Palette, type PaletteCommand } from "./components/Palette";
 import { Empty, ErrorBanner, SkeletonText, ToastProvider, useToast } from "./components/ui";
+import { needsAttention } from "./format";
 import { useCommand } from "./hooks";
 import type { CommandError } from "./bindings/CommandError";
 import { api, toCommandError, type RestoreReport, type WorkspaceSummary } from "./ipc/client";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { ResumeDialog } from "./components/ResumeDialog";
-import { SettingsView } from "./views/SettingsView";
+import { SettingsView, type SettingsEdit } from "./views/SettingsView";
 import { TimelineView } from "./views/TimelineView";
 import { Sidebar } from "./views/Sidebar";
 import { WorkspaceView } from "./views/WorkspaceView";
+import { useRestores, type Restore } from "./restores";
 import { nextTheme, themeLabel, useTheme } from "./theme";
 
 const KIND_LABEL: Record<string, string> = {
@@ -54,6 +56,7 @@ function Shell() {
   // Workspaces are tracked by id everywhere, so renaming one mid-action can't redirect it.
   const [selectedId, setSelectedId] = useState<string>();
   const [view, setView] = useState<"workspace" | "settings" | "timeline">("workspace");
+  const [settingsEdit, setSettingsEdit] = useState<SettingsEdit>({});
   const prevView = useRef(view);
   useEffect(() => {
     if (prevView.current === "settings" && view !== "settings") {
@@ -82,13 +85,59 @@ function Shell() {
     workspaces.reload();
     parked.reload();
   };
-  const latest = useRef({ list: workspaces.data, currentId: current?.id, reload: reloadAll });
-  latest.current = { list: workspaces.data, currentId: current?.id, reload: reloadAll };
+  const showing = view === "workspace" ? current?.id : undefined;
+  const latest = useRef({ list: workspaces.data, showing, reload: reloadAll });
+  latest.current = { list: workspaces.data, showing, reload: reloadAll };
 
   const open = useCallback((id: string) => {
     setSelectedId(id);
     setView("workspace");
   }, []);
+
+  // From the timeline or a search hit the workspace may be an archived one, not
+  // in the list until archived ones are shown.
+  const openAny = useCallback(
+    (id: string) => {
+      if (!latest.current.list?.some((w) => w.id === id)) setShowArchived(true);
+      open(id);
+    },
+    [open],
+  );
+
+  const toast = useToast();
+
+  // Held here so that a running restore, and its report, outlive its page.
+  const restores = useRestores((id, restore) => {
+    latest.current.reload();
+    if (!restore.dryRun && latest.current.showing !== id) void announce(id, restore);
+  });
+  const { dropPreviews } = restores;
+  useEffect(() => {
+    dropPreviews(showing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showing]);
+
+  /** Say how a restore ended when its page isn't showing. */
+  const announce = async (id: string, { label, report, error }: Restore) => {
+    // It may have been deleted meanwhile: then there is nothing to open.
+    const exists = await api.listWorkspaces(true).then(
+      (all) => all.some((w) => w.id === id),
+      () => false,
+    );
+    const problems = report ? needsAttention(report) : 0;
+    const text = !report
+      ? `“${label}” could not be restored: ${error?.message}`
+      : report.cancelled
+        ? `Restore of “${report.workspace}” cancelled`
+        : problems > 0
+          ? `“${report.workspace}” needs attention: ${problems} ${problems === 1 ? "problem" : "problems"}`
+          : `“${report.workspace}” is ready`;
+    toast.show(text, {
+      tone: !report || report.cancelled || problems > 0 ? "bad" : "ok",
+      action: exists ? { label: "Open", run: () => openAny(id) } : undefined,
+      ms: 15000,
+    });
+  };
 
   const searchPalette = useCallback(
     async (q: string) =>
@@ -96,9 +145,9 @@ function Shell() {
         id: `hit:${h.workspaceId}:${h.kind}:${i}`,
         label: `${KIND_LABEL[h.kind] ?? h.kind}: ${h.text || h.detail || ""}`,
         hint: h.workspace,
-        run: () => open(h.workspaceId),
+        run: () => openAny(h.workspaceId),
       })),
-    [open],
+    [openAny],
   );
 
   const ask = useCallback(
@@ -177,6 +226,15 @@ function Shell() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName ?? "");
+      // Behind an open dialog nothing happens: a second dialog would close with
+      // the first on one Escape, and going elsewhere would drop what was ticked
+      // or typed. Ctrl+K still closes the palette it opened.
+      const dialog = document.querySelector('[aria-modal="true"]');
+      if (dialog && !(dialog.classList.contains("palette") && e.key.toLowerCase() === "k")) {
+        // Still not the web view's own Ctrl+K, Ctrl+N and so on.
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && /^[kn,/1-9]$/i.test(e.key)) e.preventDefault();
+        return;
+      }
       if (e.key === "?" && !typing && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         setHelp(true);
@@ -210,14 +268,14 @@ function Shell() {
   }, [open]);
 
   // First run: one click saves the desk as it is into a first workspace.
-  const toast = useToast();
   const [savingDesk, setSavingDesk] = useState(false);
   const [deskError, setDeskError] = useState<CommandError>();
   const saveDesk = async () => {
     setSavingDesk(true);
     setDeskError(undefined);
+    let ws: WorkspaceSummary | undefined;
     try {
-      const ws = await createFirstWorkspace();
+      ws = await createFirstWorkspace();
       const report = await api.capture({ workspace: ws.id });
       workspaces.reload();
       open(ws.id);
@@ -228,8 +286,19 @@ function Shell() {
         { ms: 15000 },
       );
     } catch (e) {
-      setDeskError(toCommandError(e));
+      const error = toCommandError(e);
       workspaces.reload();
+      if (ws) {
+        // The workspace exists now, so this first-run page is about to go and
+        // would take the error with it: open the workspace and say so there.
+        open(ws.id);
+        toast.show(`“${ws.name}” was created, but your desk could not be saved: ${error.message}`, {
+          tone: "bad",
+          ms: 15000,
+        });
+      } else {
+        setDeskError(error);
+      }
     } finally {
       setSavingDesk(false);
     }
@@ -280,7 +349,11 @@ function Shell() {
           selected={view === "workspace" ? current?.id : undefined}
           onSelect={open}
           showArchived={showArchived}
-          onShowArchived={setShowArchived}
+          onShowArchived={(show) => {
+            // Hiding the one being looked at would leave the first-run page.
+            if (!show && current?.isArchived) setSelectedId(undefined);
+            setShowArchived(show);
+          }}
           settingsOpen={view === "settings"}
           onSettings={() => setView("settings")}
           onHelp={() => setHelp(true)}
@@ -292,9 +365,14 @@ function Shell() {
           onPalette={() => setPalette(true)}
         />
         {view === "settings" ? (
-          <SettingsView info={info.data} onWorkspacesChanged={() => workspaces.reload()} />
+          <SettingsView
+            info={info.data}
+            edit={settingsEdit}
+            setEdit={setSettingsEdit}
+            onWorkspacesChanged={() => workspaces.reload()}
+          />
         ) : view === "timeline" ? (
-          <TimelineView onGoTo={(id) => open(id)} />
+          <TimelineView onGoTo={openAny} />
         ) : workspaces.error ? (
           <main id="main" tabIndex={-1} className="content">
             <ErrorBanner error={workspaces.error} />
@@ -316,6 +394,10 @@ function Shell() {
             showArchived={showArchived}
             pending={pending?.workspaceId === current.id ? pending : undefined}
             onPendingHandled={() => setPending(undefined)}
+            restore={restores.runs[current.id]}
+            onRestore={(run) => restores.start(current.id, current.name, run)}
+            onCancelRestore={() => restores.cancel(current.id)}
+            onCloseRestore={() => restores.close(current.id)}
             captureHotkey={settings.data?.app.captureHotkey}
             switcherHotkey={settings.data?.app.switcherHotkey}
           />

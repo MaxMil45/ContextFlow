@@ -192,7 +192,8 @@ export function HotkeyField({
           setRecording(false);
           setHint(undefined);
         }}
-        aria-label={label}
+        // The label alone would hide the current keys from a screen reader.
+        aria-label={`${label}: ${recording ? "Press the keys…" : value || "Off"}`}
       >
         {recording ? "Press the keys…" : value || "Off"}
       </button>

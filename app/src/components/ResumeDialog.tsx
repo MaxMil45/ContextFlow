@@ -1,6 +1,6 @@
 import { Clock, History } from "lucide-react";
 
-import { relativeTime } from "../format";
+import { plural, relativeTime } from "../format";
 import { useCommand } from "../hooks";
 import { api, type WorkspaceSummary } from "../ipc/client";
 import { Modal } from "./dialogs";
@@ -17,7 +17,7 @@ export function ResumeDialog({
   onClose: () => void;
 }) {
   const snapshot = useCommand(() => api.getSnapshot(workspace.id), [workspace.id]);
-  const note = snapshot.data?.notes.at(-1);
+  const note = snapshot.data?.ownNote;
   return (
     <Modal title="Pick up where you left off?" onClose={onClose}>
       <div className="modal-body">
@@ -36,7 +36,7 @@ export function ResumeDialog({
               <span>
                 <Clock size={13} aria-hidden /> Saved {relativeTime(snapshot.data.createdAt)}
               </span>
-              <span>{snapshot.data.applications.length} apps</span>
+              <span>{plural(snapshot.data.applications.length, "app")}</span>
             </div>
           </section>
         )}

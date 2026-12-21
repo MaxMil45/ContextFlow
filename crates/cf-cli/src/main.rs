@@ -475,6 +475,14 @@ fn main() -> Result<()> {
     // or --config (or their environment variables) the work stays in this process.
     let pipe = cf_app::service::pipe_for(cli.db.is_some() || cli.config.is_some());
 
+    // Before the database is opened for good: a database that can't be opened is
+    // one of the things `doctor` is there to report. (Opening it here still
+    // creates a missing one and brings an old one up to date.)
+    if let Command::Doctor = cli.command {
+        let _ = Database::open(&paths.db);
+        return commands::config::doctor(&paths, &cfg);
+    }
+
     let mut db = Database::open(&paths.db)
         .with_context(|| format!("opening database {}", paths.db.display()))?;
 
@@ -615,25 +623,8 @@ fn run(
             commands::maintenance::verify(db, workspace.as_deref(), version)
         }
         Command::Info => commands::maintenance::info(db, paths),
-        Command::Doctor => {
-            let checks = cf_app::health::run(&paths.db, &paths.backups, cfg);
-            for c in &checks {
-                let mark = match c.status {
-                    cf_app::health::Status::Ok => "ok  ",
-                    cf_app::health::Status::Warn => "WARN",
-                    cf_app::health::Status::Bad => "BAD ",
-                };
-                println!("{mark} {:<24} {}", c.name, c.message);
-            }
-            if checks
-                .iter()
-                .any(|c| c.status == cf_app::health::Status::Bad)
-            {
-                anyhow::bail!("ContextFlow found a problem it can't work around (see above)");
-            }
-            Ok(())
-        }
         Command::Config(_)
+        | Command::Doctor
         | Command::Windows { .. }
         | Command::Browser(_)
         | Command::Terminal(_) => {

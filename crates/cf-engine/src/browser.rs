@@ -216,7 +216,7 @@ pub(crate) fn plan_tabs<'a>(
 
     let mut used_saved = vec![false; saved.len()];
 
-    for (n, window) in state.windows.iter().enumerate() {
+    for window in &state.windows {
         // A tab saved twice is opened once; `#a` and `#b` of one web app are
         // different pages, so the fragment counts.
         let mut seen = HashSet::new();
@@ -280,7 +280,8 @@ pub(crate) fn plan_tabs<'a>(
         let groups = groups_among(window, &urls);
         let count = urls.len();
         // The first window may need the whole browser to start; later ones are quick.
-        let wait = if n == 0 {
+        // (The first one opened: a saved window with nothing to reopen is skipped.)
+        let wait = if jobs.is_empty() {
             opts.timeout
         } else {
             opts.timeout.min(Duration::from_secs(10))

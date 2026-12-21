@@ -6,6 +6,79 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Opening the review of an imported workspace no longer looks at programs on a
+  network share. Only looking for such a file is enough to send your Windows
+  sign-in details to that computer, before you have approved anything.
+- `contextflow workspace trust` shows control characters in an imported file as
+  text, so they can't hide or disguise what you are approving.
+- The diagnostics report leaves out your profile folder, which carries your
+  Windows user name, and custom database and backup paths from its health
+  check and log as well.
+
+### Fixed
+
+- "Force close" no longer ends the other processes of a program that is asking
+  whether to save. Browsers and editors run in many processes; the one showing
+  the question was left alone, but the ones holding the unsaved work were not.
+  Another, separate copy of the same program is still closed.
+- `contextflow terminal hook install` and `uninstall` no longer damage accented
+  characters in a PowerShell profile saved in an older (ANSI) encoding.
+- Desktop icons and PowerShell profiles whose path has accented characters are
+  found, so renaming a workspace, changing its icon, removing its desktop icons
+  and installing the terminal hook work for them.
+- Taking something out of a workspace no longer replaces your own note with
+  "Removed …" in "Where you left off" and in the restore report, and the next
+  automatic save keeps your note.
+- If the database can't be read while switching, the workspace you leave is
+  reported as not saved, and its "when I leave" rules don't run, instead of it
+  being treated as if there were nothing to save.
+- The card after a switch from a desktop icon or the command line no longer
+  counts waiting for a slow cleanup, like the app's own switches.
+- A browser whose first saved window has only pages that can't be reopened gets
+  the full time to start with the next one.
+- A start or stop command written as a relative path (`scripts\dev.cmd`) is
+  looked up in the command's own folder, and empty or relative entries in PATH
+  are ignored.
+- A program that the workspace you leave closes politely and the one you enter
+  force-closes is now force-closed.
+- `contextflow leave` says you are still in the workspace, and exits with an
+  error, when it could not be saved. It used to say you had left.
+- `contextflow doctor` reports a database that can't be opened instead of
+  stopping with an error before the check.
+- Opening another workspace, Settings or the Timeline during a restore no
+  longer loses its progress, its Cancel button and its result. A message says
+  how it ended.
+- Unsaved settings are kept while you look at another page, and edits made
+  while settings are being saved are no longer overwritten.
+- "Choose what to keep…" stays on the version it was opened with. A save made
+  meanwhile could move the ticks onto other tabs, and the wrong ones were
+  removed.
+- App shortcuts (Ctrl+1 to 9, Ctrl+N, `?` and so on) do nothing behind an open
+  dialog, where they could discard what you had typed or ticked.
+- Archived workspaces open from the Timeline and from search.
+- Leave and Park say so when they can't work out what would be closed (nothing
+  is closed then).
+- A command or focus rule you are adding stays on screen when saving it fails.
+- Deleting a workspace waits until its desktop icons have been looked for, so
+  they aren't left behind, but never longer than a few seconds.
+- Enter in the command palette no longer also presses the button behind it.
+- If the first "Save what's open now" fails after the workspace was created,
+  the reason stays on screen. A failed "Undo" of archiving says so too.
+- "Run now" cleanup is refused while a switch or restore is running, instead of
+  closing programs in the middle of it.
+- `contextflow leave` no longer says an imported, unapproved workspace has no
+  "when leaving" rules when it has some that were not run.
+- The terminal hook commands leave a damaged PowerShell profile untouched and
+  say so, and still handle the others.
+- In the switcher, the command palette and dialogs, Enter while typing with an
+  input method (Japanese, Chinese, Korean) picks the character instead of
+  switching.
+- Durations no longer read "1 min 60 s" or "60.0 s".
+- `contextflow config init` writes the two capture settings it left out,
+  `always_on` and `hidden_title_patterns`.
+
 ## [0.2.1] - 2026-12-20
 
 ### Changed

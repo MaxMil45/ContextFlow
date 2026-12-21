@@ -33,7 +33,7 @@ export function AdvancedTab({
           <ul className="health-list">
             {health.map((c) => (
               <li key={c.name} className={`health-${c.status}`}>
-                <span className="health-dot" aria-label={c.status} />
+                <span className="health-dot" role="img" aria-label={c.status} />
                 <span>
                   <strong>{c.name}</strong> <span className="muted">{c.message}</span>
                 </span>

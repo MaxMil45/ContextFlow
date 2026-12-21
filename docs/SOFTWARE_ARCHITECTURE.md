@@ -598,7 +598,11 @@ restore_workspace(workspace, args):
 > the work the user would have saved. So before ending anything, the program's
 > windows are checked for a dialog (a visible popup of a window, or a standard
 > Windows dialog box); if one is open, the program is left alone and reported
-> as still running, with the reason. A hung program has no such dialog and is
+> as still running, with the reason. That covers its whole process tree: a
+> browser's or editor's dialog belongs to its main process while child
+> processes hold the unsaved page or file, so every process of the same program
+> under the same top process stays (`System::tree_root`). A separate instance
+> is still ended. A hung program has no such dialog and is
 > still ended, which is what force mode is for. Limit: apps that draw their own
 > prompt inside the window (Electron apps, for instance) can't be recognised
 > this way, so force mode can still end them; the app warns about that.
@@ -606,7 +610,8 @@ restore_workspace(workspace, args):
 > **The two cleanups run together.** The "leaving" and "entering" cleanups are
 > independent, so each runs on its own thread and the results keep their order
 > (leaving first). A program named by both is closed by the first only, so it
-> is never asked twice or ended after it has already gone. With stubborn
+> is never asked twice or ended after it has already gone; if either rule says
+> to force close, that one does. With stubborn
 > programs on both sides the wait is one 6 s, not two.
 >
 > **Why "only if anything came back".** A switch where every app failed
@@ -787,8 +792,11 @@ canonical bytes are what is stored.
   repository out of a workspace never changes a snapshot. `cf-app::edit::remove`
   (a pure function over the payload) returns a copy without them, and
   `remove_from_workspace` saves it as the next version with origin `manual`, a
-  note per removal ("Removed chess") appended to `notes`, and
-  `metadata.edited_by_hand`. Unknown apps, windows, tabs or repositories are an
+  note per removal ("Removed chess") appended to `notes`,
+  `metadata.edited_by_hand`, and `metadata.edit_notes`: how many of the last
+  notes are such lines. `SnapshotPayload::own_note` passes over them, so "where
+  you left off", the restore report and the note an auto-save carries over are
+  always the user's own words. Unknown apps, windows, tabs or repositories are an
   error, removing nothing is an error, and an archived or untrusted workspace is
   refused. Removing an app takes its windows with it; removing a tab keeps the
   active tab pointing at the same tab; removing a folder clears it from the

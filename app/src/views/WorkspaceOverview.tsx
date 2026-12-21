@@ -29,7 +29,7 @@ export function Overview({
   onRemoveApp: (applicationId: string) => void;
 }) {
   const windows = snapshot.applications.reduce((n, a) => n + a.windowCount, 0);
-  const note = snapshot.notes.at(-1);
+  const note = snapshot.ownNote;
   const repo = snapshot.repositories[0];
   const dirty = repo ? repo.staged + repo.modified + repo.untracked : 0;
 

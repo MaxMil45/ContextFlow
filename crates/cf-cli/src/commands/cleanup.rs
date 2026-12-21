@@ -116,6 +116,16 @@ pub(crate) fn leave(
         println!("No workspace is active.");
         return Ok(());
     };
+    if out.still_active {
+        // Nothing was left, so this must not read (or exit) as if it had been.
+        bail!(
+            "you are still in '{name}'. {}",
+            out.saved
+                .not_saved
+                .as_deref()
+                .unwrap_or("It could not be saved.")
+        );
+    }
     match (out.saved.version, &out.saved.not_saved) {
         (Some(v), _) => println!("Saved '{name}' as v{v}."),
         (None, Some(why)) => println!("'{name}' was not saved: {why}"),
@@ -130,9 +140,25 @@ pub(crate) fn leave(
     }
     match &out.cleanup {
         Some(report) => print_cleanup(report),
-        None => println!("Left '{name}'. It has no 'when leaving' rules."),
+        None => println!("Left '{name}'. {}", why_no_cleanup(db, &name)),
     }
     Ok(())
+}
+
+/// Why leaving `workspace` closed nothing: it has no rules, or it was imported
+/// and not approved, so the ones it has were not run.
+fn why_no_cleanup(db: &Database, workspace: &str) -> &'static str {
+    let rules = db.find_context(workspace).and_then(|ctx| {
+        let has_rules = !db.cleanup_config(ctx.id)?.on_exit.is_empty();
+        Ok((has_rules, db.is_trusted(ctx.id)?))
+    });
+    match rules {
+        Ok((false, _)) => "It has no 'when leaving' rules.",
+        Ok((true, false)) => {
+            "Its 'when leaving' rules were not run: approve this imported workspace first."
+        }
+        _ => "No 'when leaving' rules were run.",
+    }
 }
 
 pub(crate) fn cleanup_cmd(db: &Database, cmd: CleanupCmd, always_on: &[String]) -> Result<()> {
@@ -232,4 +258,34 @@ pub(crate) fn cleanup_cmd(db: &Database, cmd: CleanupCmd, always_on: &[String]) 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unapproved_workspace_with_rules_is_not_said_to_have_none() {
+        let db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Imported", None).unwrap();
+        db.set_trusted(ctx.id, false).unwrap();
+        assert_eq!(
+            why_no_cleanup(&db, "Imported"),
+            "It has no 'when leaving' rules."
+        );
+        db.set_cleanup_config(
+            ctx.id,
+            cf_core::CleanupConfig {
+                on_enter: Vec::new(),
+                on_exit: vec![CleanupTarget {
+                    process: "steam".into(),
+                    mode: CloseMode::Graceful,
+                }],
+            },
+        )
+        .unwrap();
+        let said = why_no_cleanup(&db, "Imported");
+        assert!(said.contains("were not run"), "{said}");
+        assert!(said.contains("approve"), "{said}");
+    }
 }

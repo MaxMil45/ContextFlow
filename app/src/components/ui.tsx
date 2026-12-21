@@ -253,7 +253,12 @@ export function Menu({
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  // The item about to go has the focus: hand it to the trigger first, so a
+  // dialog the item opens gives it back there.
+  const close = useCallback(() => {
+    root.current?.querySelector<HTMLElement>("button")?.focus();
+    setOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!open) return;

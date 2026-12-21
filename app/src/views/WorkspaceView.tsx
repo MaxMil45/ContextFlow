@@ -30,9 +30,9 @@ import {
   toCommandError,
   type CleanupReport,
   type CommandError,
-  type RestoreReport,
   type WorkspaceSummary,
 } from "../ipc/client";
+import { isRunning, type Restore, type RestoreRun } from "../restores";
 import { RestorePanel } from "./RestorePanel";
 import { WorkspaceDialogs, type WorkspaceDialog } from "./WorkspaceDialogs";
 import { WorkspaceHistoryTab } from "./WorkspaceHistory";
@@ -53,23 +53,14 @@ type Props = {
   others: WorkspaceSummary[];
   captureHotkey?: string;
   switcherHotkey?: string;
+  /** This workspace's restore or preview, held by the app until closed. */
+  restore?: Restore;
+  onRestore: (run: RestoreRun) => void;
+  onCancelRestore: () => void;
+  onCloseRestore: () => void;
 };
 
 type Tab = "overview" | "rules" | "history";
-
-type RestoreRun = {
-  dryRun: boolean;
-  mode: "restore" | "switch";
-  version?: number;
-  only?: string[];
-  key: number;
-  /** Already finished elsewhere (the switcher): just show it. */
-  report?: RestoreReport;
-  /** A note for the workspace being left. */
-  leaveNote?: string;
-  /** The workspace that must still be active when the switch starts. */
-  expectedFrom?: string;
-};
 
 export function WorkspaceView({
   workspace,
@@ -82,6 +73,10 @@ export function WorkspaceView({
   others,
   captureHotkey,
   switcherHotkey,
+  restore,
+  onRestore,
+  onCancelRestore,
+  onCloseRestore,
 }: Props) {
   const { id, name } = workspace;
   const toast = useToast();
@@ -93,7 +88,6 @@ export function WorkspaceView({
     () => (version === undefined ? Promise.resolve(undefined) : api.getSnapshot(id, version)),
     [id, version],
   );
-  const [restore, setRestore] = useState<RestoreRun>();
   const [dialog, setDialog] = useState<WorkspaceDialog>();
   const [actionError, setActionError] = useState<CommandError>();
   const [leaveReport, setLeaveReport] = useState<CleanupReport | null>();
@@ -106,7 +100,10 @@ export function WorkspaceView({
     onChanged();
   };
 
-  const canRestore = workspace.latest !== null && workspace.isTrusted && !restore && !workspace.isArchived;
+  // A finished report stays until it is closed, maybe from an earlier visit: it
+  // doesn't stand in the way of the next restore.
+  const inTheWay = restore && (restore.dryRun || isRunning(restore));
+  const canRestore = workspace.latest !== null && workspace.isTrusted && !inTheWay && !workspace.isArchived;
   // Coming from another workspace, the main action is a switch (save where you are,
   // then bring this one back). In the workspace you're already in, it's a plain restore.
   const mode: "restore" | "switch" = workspace.isActive ? "restore" : "switch";
@@ -114,7 +111,7 @@ export function WorkspaceView({
   // pinned one, else the newest saved with the screens connected now, else the
   // latest), which the version merely shown here would override.
   const startRestore = (dryRun: boolean) => {
-    if (canRestore) setRestore({ dryRun, mode, version: selectedVersion, key: Date.now() });
+    if (canRestore) onRestore({ dryRun, mode, version: selectedVersion, key: Date.now() });
   };
 
   const latestRestore = useRef(startRestore);
@@ -139,8 +136,12 @@ export function WorkspaceView({
   // The tray or palette asked for a capture or a restore of this workspace.
   useEffect(() => {
     if (!pending) return;
-    if (pending.kind === "report") {
-      setRestore({ dryRun: false, mode: "switch", key: pending.key, report: pending.report });
+    const restoring = restore && !restore.dryRun && isRunning(restore);
+    if (restoring && pending.kind !== "capture") {
+      // Replacing it would lose its progress and its Cancel button.
+      toast.show("A restore is already running here. Wait for it to finish, or cancel it.", { tone: "bad" });
+    } else if (pending.kind === "report") {
+      onRestore({ dryRun: false, mode: "switch", key: pending.key, report: pending.report });
     } else if (pending.kind === "capture") {
       if (workspace.isArchived) {
         setActionError({ code: "conflict", message: "This workspace is archived; unarchive it to capture." });
@@ -160,7 +161,7 @@ export function WorkspaceView({
       });
     } else {
       // From the tray, switcher or Resume: the backend picks the version (see startRestore).
-      setRestore({
+      onRestore({
         dryRun: false,
         mode,
         key: pending.key,
@@ -285,7 +286,11 @@ export function WorkspaceView({
                       toast.show(archiving ? `Archived “${name}”` : `Restored “${name}” from the archive`, {
                         action: {
                           label: "Undo",
-                          run: () => void api.setWorkspaceArchived(id, !archiving).then(onChanged),
+                          run: () =>
+                            void api
+                              .setWorkspaceArchived(id, !archiving)
+                              .then(onChanged)
+                              .catch((e) => toast.show(toCommandError(e).message, { tone: "bad" })),
                         },
                       });
                       // Archived workspaces are hidden unless the list shows them.
@@ -332,19 +337,13 @@ export function WorkspaceView({
             key={restore.key}
             workspace={id}
             label={name}
-            version={restore.version}
-            dryRun={restore.dryRun}
-            mode={restore.mode}
-            initialReport={restore.report}
-            leaveNote={restore.leaveNote}
-            expectedFrom={restore.expectedFrom}
-            only={restore.only}
-            onStart={(previewed) => setRestore({ dryRun: false, mode: restore.mode, version: previewed, key: Date.now() })}
+            restore={restore}
+            onCancel={onCancelRestore}
+            onStart={(previewed) => onRestore({ dryRun: false, mode: restore.mode, version: previewed, key: Date.now() })}
             onRetry={(ids, ranVersion) =>
-              setRestore({ dryRun: false, mode: "restore", version: ranVersion, only: ids, key: Date.now() })
+              onRestore({ dryRun: false, mode: "restore", version: ranVersion, only: ids, key: Date.now() })
             }
-            onClose={() => setRestore(undefined)}
-            onFinished={onChanged}
+            onClose={onCloseRestore}
           />
         )}
 

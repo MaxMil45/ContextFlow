@@ -49,6 +49,8 @@ export function Modal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Escape while an input method is composing cancels that, not the dialog.
+      if (e.isComposing) return;
       if (e.key === "Escape" && !latest.current.busy) {
         e.stopPropagation();
         latest.current.onClose();
@@ -58,7 +60,11 @@ export function Modal({
         if (!items.length) return;
         const first = items[0]!;
         const last = items[items.length - 1]!;
-        if (e.shiftKey && document.activeElement === first) {
+        // A button that was disabled while working drops the focus to the page.
+        if (!box.current.contains(document.activeElement)) {
+          (e.shiftKey ? last : first).focus();
+          e.preventDefault();
+        } else if (e.shiftKey && document.activeElement === first) {
           last.focus();
           e.preventDefault();
         } else if (!e.shiftKey && document.activeElement === last) {
@@ -350,13 +356,22 @@ export function DeleteWorkspaceDialog({
   const [shortcuts, setShortcuts] = useState<string[]>();
   const [alsoShortcuts, setAlsoShortcuts] = useState(true);
   const [exportFirst, setExportFirst] = useState(false);
+  /** The lookup failed or is taking too long: delete without it. */
+  const [unknown, setUnknown] = useState(false);
   const { busy, error, run } = useAction(onClose);
 
   useEffect(() => {
+    // Not being able to look is not a reason to block the dialog.
+    const timer = window.setTimeout(() => setUnknown(true), 5000);
     api
       .getWorkspaceShortcuts(workspace)
-      .then(setShortcuts)
-      .catch(() => setShortcuts([])); // not being able to look is not a reason to block the dialog
+      .then((found) => {
+        setShortcuts(found);
+        setUnknown(false);
+      })
+      .catch(() => setUnknown(true))
+      .finally(() => window.clearTimeout(timer));
+    return () => window.clearTimeout(timer);
   }, [workspace]);
 
   const fileName = (p: string) => p.split("\\").pop() ?? p;
@@ -388,6 +403,11 @@ export function DeleteWorkspaceDialog({
             To keep the workspace but hide it, archive it instead.
           </p>
         )}
+        {unknown && (
+          <p className="muted small">
+            Couldn't check for desktop icons. Any it has will stay on the desktop and stop working.
+          </p>
+        )}
         {snapshotCount > 0 && (
           <label className="check">
             <input
@@ -410,7 +430,8 @@ export function DeleteWorkspaceDialog({
         </button>
         <button
           className="danger-fill"
-          disabled={busy}
+          // Not before the icons are known, or they would be left behind unasked.
+          disabled={busy || (!shortcuts && !unknown)}
           onClick={() =>
             run(async () => {
               if (exportFirst) {

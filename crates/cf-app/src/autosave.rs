@@ -16,8 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use cf_config::Config;
-use cf_core::{ContextId, SnapshotPayload};
-use cf_storage::{Database, SaveMode, SnapshotOrigin};
+use cf_core::{ContextId, Snapshot, SnapshotPayload};
+use cf_storage::{Database, SaveMode, SnapshotOrigin, StorageError};
 use serde_json::Value;
 
 use crate::capture;
@@ -327,6 +327,22 @@ pub fn decide(previous: Option<&SnapshotPayload>, captured: &SnapshotPayload) ->
     Decision::Save
 }
 
+/// The newest snapshot to compare with, or `None` when there is none to go by:
+/// nothing was saved yet, or it is damaged (a new save is then worth more than
+/// refusing). Any other error means the database can't be read right now, and
+/// passing that off as "nothing saved" would skip the checks in [`decide`].
+fn last_save(read: Result<Snapshot, StorageError>) -> Result<Option<Snapshot>, StorageError> {
+    match read {
+        Ok(s) => Ok(Some(s)),
+        Err(StorageError::NotFound(_)) => Ok(None),
+        Err(e @ StorageError::Integrity(_)) => {
+            tracing::warn!("auto-save before leaving: the last save is damaged: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Save the active workspace before leaving it for `target` (or just leaving
 /// it, with `None`). Never fails: problems are reported in [`AutoSave::note`].
 /// `leave_note` is a line the user wrote as they left ("finish the migration
@@ -340,14 +356,28 @@ pub fn save_active(
     log: &mut dyn FnMut(&str),
 ) -> AutoSave {
     let mut out = AutoSave::default();
-    let Ok(Some(active)) = db.active_context() else {
-        return out;
+    // Not being able to read what is active is not the same as nothing being
+    // active: the workspace may be about to lose its layout.
+    let unreadable = |out: AutoSave, e: StorageError| {
+        tracing::warn!("auto-save before leaving: the workspace could not be read: {e}");
+        AutoSave {
+            note: Some(format!("It could not be read, so it was not saved: {e}.")),
+            problem: true,
+            ..out
+        }
+    };
+    let active = match db.active_context() {
+        Ok(Some(active)) => active,
+        Ok(None) => return out,
+        Err(e) => return unreadable(out, e),
     };
     if target == Some(active) {
         return out;
     }
-    let Ok(prev) = db.find_context(&active.to_string()) else {
-        return out;
+    let prev = match db.find_context(&active.to_string()) {
+        Ok(prev) => prev,
+        Err(StorageError::NotFound(_)) => return out,
+        Err(e) => return unreadable(out, e),
     };
     out.from = Some(prev.name.clone());
     if !cfg.app.auto_save_on_switch {
@@ -367,7 +397,10 @@ pub fn save_active(
         SaveMode::Notify => out.notify = true,
         SaveMode::Auto => {}
     }
-    let previous = db.get_snapshot(prev.id, None).ok();
+    let previous = match last_save(db.get_snapshot(prev.id, None)) {
+        Ok(previous) => previous,
+        Err(e) => return unreadable(out, e),
+    };
     // Only re-inspect repositories for a workspace the user has approved: git
     // can run repository-configured programs (clean filters), so an imported,
     // not-yet-trusted workspace's saved repository paths are left alone and its
@@ -386,7 +419,7 @@ pub fn save_active(
     // you left off" still says what you were doing.
     let previous_note = previous
         .as_ref()
-        .and_then(|s| s.payload.notes.last().cloned());
+        .and_then(|s| s.payload.own_note().map(str::to_owned));
     let new_note = leave_note
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -574,6 +607,37 @@ mod tests {
             ..Default::default()
         };
         assert!(!quiet.problem);
+    }
+
+    #[test]
+    fn an_unreadable_last_save_is_not_taken_for_no_save() {
+        let none = last_save(Err(StorageError::NotFound("no snapshot".into())));
+        assert!(matches!(none, Ok(None)));
+        let damaged = last_save(Err(StorageError::Integrity("hash".into())));
+        assert!(matches!(damaged, Ok(None)));
+        let locked = last_save(Err(StorageError::Conflict("busy".into())));
+        assert!(locked.is_err());
+    }
+
+    /// Both reads fail before anything on the desktop is looked at.
+    #[test]
+    fn a_database_that_cannot_be_read_is_reported_as_a_problem() {
+        // What is active, then the last save of what is active.
+        for table in ["app_state", "context_snapshots"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cf.db");
+            let mut db = Database::open(&path).unwrap();
+            let a = db.create_context("A", None).unwrap();
+            db.set_active_context(Some(a.id)).unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(&format!("ALTER TABLE {table} RENAME TO gone"))
+                .unwrap();
+            let out = save_active(&mut db, &Config::default(), None, None, &mut |_| {});
+            assert!(out.problem, "{table}: {out:?}");
+            assert_eq!(out.saved_version, None);
+            assert!(out.note.unwrap().contains("could not be read"), "{table}");
+        }
     }
 
     #[test]

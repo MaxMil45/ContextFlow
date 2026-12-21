@@ -237,6 +237,22 @@ fn a_program_in_both_jobs_is_closed_by_the_first_only() {
 }
 
 #[test]
+fn a_repeat_that_force_closes_is_not_weakened_to_asking() {
+    use cf_core::CloseMode::{Force, Graceful};
+    let mut jobs = vec![
+        job(CleanupPhase::Leaving, &["docker", "steam", "discord"]),
+        job(CleanupPhase::Entering, &["Docker.exe", "steam"]),
+    ];
+    jobs[0].targets[2].mode = Force;
+    jobs[1].targets[0].mode = Force;
+    drop_repeats(&mut jobs);
+    let modes: Vec<_> = jobs[0].targets.iter().map(|t| t.mode).collect();
+    // Docker takes the entering rule's Force; nothing else changes.
+    assert_eq!(modes, [Force, Graceful, Force]);
+    assert!(jobs[1].targets.is_empty());
+}
+
+#[test]
 fn jobs_run_at_the_same_time_and_results_keep_their_order() {
     // Each job waits until the other has started: only possible if they
     // run together.
@@ -393,6 +409,27 @@ fn run_cleanup_now_rejects_mismatched_expected_and_untrusted_workspaces() {
         ),
         "{err:#}"
     );
+}
+
+/// "Run now" must not close programs while a switch is running.
+#[cfg(windows)]
+#[test]
+fn run_cleanup_now_is_refused_while_a_restore_runs() {
+    let db = cf_storage::Database::open_in_memory().unwrap();
+    db.create_context("Focus", None).unwrap();
+    // Held here, or by another test or a real restore: busy either way.
+    let _held = cf_windows::try_lock_instance(RESTORE_LOCK).unwrap();
+    let err = run_cleanup_now(
+        &db,
+        "Focus",
+        CleanupPhase::Entering,
+        &[],
+        None,
+        None,
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(err.downcast_ref::<RestoreBusy>().is_some(), "{err:#}");
 }
 
 #[test]

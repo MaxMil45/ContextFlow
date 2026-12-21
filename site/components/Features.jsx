@@ -57,7 +57,7 @@ export default function Features() {
   return (
     <section className="section" id="features">
       <p className="section-label">
-        <span className="section-idx">03</span> In practice
+        <span className="section-idx">04</span> In practice
       </p>
       <div className="features">
         <h2>What it looks like day to day.</h2>

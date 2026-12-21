@@ -119,40 +119,58 @@ enum Encoding {
     Utf8Bom,
     Utf16LeBom,
     Utf16BeBom,
+    /// No byte order mark and not UTF-8: some ANSI code page, which is what
+    /// Windows PowerShell takes such a file for. Which one doesn't matter: each
+    /// byte is carried as one character and written back as the same byte (the
+    /// block itself is plain ASCII).
+    Ansi,
 }
 
-fn decode_profile(bytes: &[u8]) -> (String, Encoding) {
+/// A file whose byte order mark promises text it doesn't hold is an error:
+/// writing back a best guess would damage it.
+fn decode_profile(bytes: &[u8]) -> std::io::Result<(String, Encoding)> {
+    let damaged = |kind: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the file is marked as {kind} but isn't valid {kind}, so it was left as it is"),
+        )
+    };
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let (pairs, odd) = rest.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|&c| unit(c)).collect();
+        match String::from_utf16(&units) {
+            Ok(text) if odd.is_empty() => Ok(text),
+            _ => Err(damaged("UTF-16")),
+        }
+    };
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        return (String::from_utf16_lossy(&units), Encoding::Utf16LeBom);
+        return Ok((utf16(rest, u16::from_le_bytes)?, Encoding::Utf16LeBom));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_be_bytes(c))
-            .collect();
-        return (String::from_utf16_lossy(&units), Encoding::Utf16BeBom);
+        return Ok((utf16(rest, u16::from_be_bytes)?, Encoding::Utf16BeBom));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return (
-            String::from_utf8_lossy(rest).into_owned(),
-            Encoding::Utf8Bom,
-        );
+        let text = std::str::from_utf8(rest).map_err(|_| damaged("UTF-8"))?;
+        return Ok((text.to_string(), Encoding::Utf8Bom));
     }
-    (String::from_utf8_lossy(bytes).into_owned(), Encoding::Utf8)
+    Ok(match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_string(), Encoding::Utf8),
+        Err(_) => (
+            bytes.iter().map(|&b| char::from(b)).collect(),
+            Encoding::Ansi,
+        ),
+    })
 }
 
 fn encode_profile(text: &str, enc: Encoding) -> Vec<u8> {
     let text = strip_bom(text);
     match enc {
         Encoding::Utf8 => text.as_bytes().to_vec(),
+        // Only ever holds characters that came from one byte, or ASCII.
+        Encoding::Ansi => text
+            .chars()
+            .map(|c| u8::try_from(c).unwrap_or(b'?'))
+            .collect(),
         Encoding::Utf8Bom => {
             let mut out = Vec::with_capacity(3 + text.len());
             out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
@@ -180,7 +198,7 @@ fn encode_profile(text: &str, enc: Encoding) -> Vec<u8> {
 
 fn read(path: &Path) -> std::io::Result<(String, Encoding)> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(decode_profile(&bytes)),
+        Ok(bytes) => decode_profile(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), Encoding::Utf8)),
         Err(e) => Err(e),
     }
@@ -221,9 +239,10 @@ pub fn uninstall_from(path: &Path) -> std::io::Result<Outcome> {
     Ok(Outcome::Removed)
 }
 
-/// Whether the profile file at `path` has the hook.
-pub fn is_installed(path: &Path) -> bool {
-    read(path).is_ok_and(|(t, _)| has_block(&t))
+/// Whether the profile file at `path` has the hook. An error when the file
+/// can't be read, so it isn't reported as simply not installed.
+pub fn is_installed(path: &Path) -> std::io::Result<bool> {
+    read(path).map(|(t, _)| has_block(&t))
 }
 
 /// The all-hosts profile files of the PowerShells installed here (Windows
@@ -241,22 +260,10 @@ pub fn profile_paths() -> Vec<PathBuf> {
     });
     let shells = [Some(crate::shortcut::system_powershell()), pwsh];
     for shell in shells.into_iter().flatten().filter(|s| s.is_file()) {
-        let mut cmd = std::process::Command::new(shell);
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$PROFILE.CurrentUserAllHosts",
-        ])
-        .stdin(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let Ok(out) = cmd.output() else { continue };
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() && Path::new(&path).is_absolute() {
+        let Some(path) = shell_says(&shell, "$PROFILE.CurrentUserAllHosts") else {
+            continue;
+        };
+        if Path::new(&path).is_absolute() {
             let path = PathBuf::from(path);
             if !found.contains(&path) {
                 found.push(path);
@@ -264,6 +271,28 @@ pub fn profile_paths() -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// What the PowerShell at `shell` prints for `expression`, or `None` when it
+/// can't be run or fails.
+fn shell_says(shell: &Path, expression: &str) -> Option<String> {
+    let mut cmd = std::process::Command::new(shell);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("{} {expression}", crate::shortcut::UTF8_OUTPUT),
+    ])
+    .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[cfg(test)]
@@ -324,7 +353,7 @@ mod tests {
         let existing = dir.path().join("sub").join("profile.ps1");
         // A missing file (and folder) is created.
         assert_eq!(install_into(&existing).unwrap(), Outcome::Added);
-        assert!(is_installed(&existing));
+        assert!(is_installed(&existing).unwrap());
         assert_eq!(install_into(&existing).unwrap(), Outcome::AlreadyThere);
         assert_eq!(uninstall_from(&existing).unwrap(), Outcome::Removed);
         assert!(
@@ -387,6 +416,58 @@ mod tests {
         assert_eq!(real(parts[2]), real(&target.to_string_lossy()), "{said}");
     }
 
+    /// A profile under `C:\Users\Zoë` must come back as that folder's name.
+    #[test]
+    fn a_path_with_accents_is_read_back_from_powershell_as_it_is() {
+        let shell = crate::shortcut::system_powershell();
+        let said = shell_says(&shell, r"'C:\Users\Zo' + [char]0xEB + '\profile.ps1'");
+        assert_eq!(said.as_deref(), Some("C:\\Users\\Zo\u{eb}\\profile.ps1"));
+    }
+
+    /// Windows PowerShell reads a profile without a byte order mark in the
+    /// computer's ANSI code page, so that is how many are saved.
+    #[test]
+    fn an_ansi_profile_keeps_its_accented_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ansi.ps1");
+        // "café" and a curly quote in Windows-1252: not valid UTF-8.
+        let orig = b"function prompt { 'caf\xE9\x92> ' }\r\n";
+        std::fs::write(&path, orig).unwrap();
+
+        assert_eq!(install_into(&path).unwrap(), Outcome::Added);
+        assert!(std::fs::read(&path).unwrap().starts_with(orig));
+        assert_eq!(install_into(&path).unwrap(), Outcome::AlreadyThere);
+        assert_eq!(uninstall_from(&path).unwrap(), Outcome::Removed);
+        assert_eq!(std::fs::read(&path).unwrap(), orig);
+    }
+
+    #[test]
+    fn a_profile_that_does_not_match_its_byte_order_mark_is_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.ps1");
+        let block = block();
+        for bytes in [
+            // UTF-8 mark, then a byte that isn't UTF-8.
+            [b"\xEF\xBB\xBF".as_slice(), b"caf\xE9\r\n", block.as_bytes()].concat(),
+            // UTF-16 marks: an odd number of bytes, and half a surrogate pair.
+            vec![0xFF, 0xFE, b'a', 0, b'b'],
+            vec![0xFE, 0xFF, 0, b'a', 0],
+            vec![0xFF, 0xFE, 0x00, 0xD8, b'a', 0],
+            vec![0xFE, 0xFF, 0xDC, 0x00],
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            for error in [
+                install_into(&path).unwrap_err(),
+                uninstall_from(&path).unwrap_err(),
+                is_installed(&path).unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{bytes:?}");
+                assert!(error.to_string().contains("left as it is"), "{error}");
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
     #[test]
     fn utf16_le_and_utf8_bom_profiles_round_trip_without_corruption() {
         let dir = tempfile::tempdir().unwrap();
@@ -405,7 +486,7 @@ mod tests {
             after_install.starts_with(&[0xFF, 0xFE]),
             "must preserve UTF-16 LE BOM"
         );
-        assert!(is_installed(&utf16_path));
+        assert!(is_installed(&utf16_path).unwrap());
 
         assert_eq!(uninstall_from(&utf16_path).unwrap(), Outcome::Removed);
         assert_eq!(std::fs::read(&utf16_path).unwrap(), utf16_bytes);

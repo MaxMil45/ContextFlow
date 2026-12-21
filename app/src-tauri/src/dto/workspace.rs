@@ -99,6 +99,9 @@ pub struct SnapshotDetail {
     #[ts(flatten)]
     pub entry: SnapshotEntry,
     pub notes: Vec<String>,
+    /// The last note the user wrote, without the "Removed …" lines that taking
+    /// things out adds to `notes`.
+    pub own_note: Option<String>,
     pub applications: Vec<ApplicationEntry>,
     pub monitor_count: u32,
     pub repositories: Vec<RepositoryEntry>,

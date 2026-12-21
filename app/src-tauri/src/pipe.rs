@@ -119,7 +119,11 @@ fn show_result(app: &AppHandle, reply: &ResponseBody, took: Duration) {
 }
 
 /// "“Focus” is ready", "7 apps · 2.1 s · saved “Mail” v12".
+///
+/// The time is how long it took to be ready, as the app's own switches show
+/// it: waiting for a slow cleanup after that doesn't count.
 fn result_card(s: &RestoreSummary, took: Duration) -> (&'static str, String, String) {
+    let took = took.saturating_sub(Duration::from_millis(s.cleanup_wait_ms));
     let mut body = format!("{} apps · {:.1} s", s.steps.len(), took.as_secs_f64());
     if !s.problems.is_empty() {
         body.push_str(&format!(" · {} need attention", s.problems.len()));
@@ -162,6 +166,12 @@ mod tests {
         assert_eq!(kind, "saved");
         assert_eq!(title, "“Focus” is ready");
         assert_eq!(body, "2 apps · 2.1 s · saved “Mail” v12");
+
+        // Ready after 2.1 s; the cleanup then took another 6 s.
+        s.cleanup_wait_ms = 6000;
+        let (_, _, body) = result_card(&s, Duration::from_millis(8100));
+        assert_eq!(body, "2 apps · 2.1 s · saved “Mail” v12");
+        s.cleanup_wait_ms = 0;
 
         s.problems.push(Problem {
             subject: "code".into(),

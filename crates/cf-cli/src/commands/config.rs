@@ -1,10 +1,11 @@
-//! `contextflow config ...` and the `windows` debug listing.
+//! `contextflow config ...`, `doctor` and the `windows` debug listing.
 
 use std::path::Path;
 
 use anyhow::{bail, Result};
 
 use cf_app::capture;
+use cf_app::session::Paths;
 use cf_config::Config;
 
 use crate::ConfigCmd;
@@ -30,6 +31,25 @@ pub(crate) fn config_cmd(cmd: &ConfigCmd, path: &Path, cfg: Option<&Config>) -> 
             std::fs::write(path, cf_config::TEMPLATE)?;
             println!("Wrote {}", path.display());
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn doctor(paths: &Paths, cfg: &Config) -> Result<()> {
+    let checks = cf_app::health::run(&paths.db, &paths.backups, cfg);
+    for c in &checks {
+        let mark = match c.status {
+            cf_app::health::Status::Ok => "ok  ",
+            cf_app::health::Status::Warn => "WARN",
+            cf_app::health::Status::Bad => "BAD ",
+        };
+        println!("{mark} {:<24} {}", c.name, c.message);
+    }
+    if checks
+        .iter()
+        .any(|c| c.status == cf_app::health::Status::Bad)
+    {
+        bail!("ContextFlow found a problem it can't work around (see above)");
     }
     Ok(())
 }

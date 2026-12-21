@@ -16,6 +16,7 @@
 //! Nothing is ever elevated: a program that needs administrator rights fails
 //! to start and says so.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,7 +70,6 @@ pub struct CommandResult {
     pub started: bool,
 }
 
-/// The command line as shown to the user.
 /// A command as the log shows it: the program's file name and how many
 /// arguments it has. Arguments can hold tokens, paths or URLs, and the log
 /// ends up in diagnostics reports, so they are never written there.
@@ -85,6 +85,7 @@ pub fn log_summary(spec: &CommandSpec) -> String {
     }
 }
 
+/// The command line as shown to the user.
 pub fn display(spec: &CommandSpec) -> String {
     std::iter::once(spec.program.as_str())
         .chain(spec.args.iter().map(String::as_str))
@@ -100,8 +101,9 @@ pub fn display(spec: &CommandSpec) -> String {
 }
 
 /// A program name or path, resolved the way a command prompt would (PATH and
-/// PATHEXT), but without running a shell.
-pub fn resolve_program(program: &str) -> Option<PathBuf> {
+/// PATHEXT), but without running a shell. A path like `scripts\dev.cmd` is
+/// looked up in the command's own `folder`, as it would be from a prompt there.
+fn resolve_program(program: &str, folder: Option<&Path>) -> Option<PathBuf> {
     let p = Path::new(program);
     let exts: Vec<String> = std::env::var("PATHEXT")
         .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
@@ -118,13 +120,21 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
             .find(|c| c.is_file())
     };
     if p.is_absolute() || program.contains('\\') || program.contains('/') {
-        return with_exts(p);
+        // (Joining keeps a path that is already absolute as it is.)
+        return with_exts(&folder.map_or_else(|| p.to_path_buf(), |f| f.join(p)));
     }
-    std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default()
+    search_dirs(&std::env::var_os("PATH").unwrap_or_default())
         .into_iter()
         .find_map(|dir| with_exts(&dir.join(program)))
+}
+
+/// The folders in `PATH` to look in. An empty or relative entry (a stray `;`
+/// is enough) means "whatever folder this process happens to be in", where
+/// anything could be lying about, so it is passed over.
+fn search_dirs(path: &OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .collect()
 }
 
 /// One command on its own, waited for up to [`PHASE_LIMIT`] (for tests: a
@@ -168,7 +178,14 @@ pub fn run_limited(
             "not run: the commands before it used up the minute they share".into(),
         );
     }
-    let Some(program) = resolve_program(&spec.program) else {
+    let folder = spec.folder.as_deref().map(Path::new);
+    if let Some(folder) = folder.filter(|f| !f.is_dir()) {
+        return result(
+            false,
+            format!("the folder {} doesn't exist", folder.display()),
+        );
+    }
+    let Some(program) = resolve_program(&spec.program, folder) else {
         return result(
             false,
             format!("couldn't find the program “{}”", spec.program),
@@ -179,10 +196,7 @@ pub fn run_limited(
     if !env.is_empty() {
         cmd.envs(env.vars.iter().map(|v| (v.name.as_str(), v.value.as_str())));
     }
-    if let Some(folder) = &spec.folder {
-        if !Path::new(folder).is_dir() {
-            return result(false, format!("the folder {folder} doesn't exist"));
-        }
+    if let Some(folder) = folder {
         cmd.current_dir(folder);
     }
     #[cfg(windows)]
@@ -304,9 +318,33 @@ mod tests {
 
     #[test]
     fn programs_are_found_on_path_with_their_extension() {
-        let cmd = resolve_program("cmd").expect("cmd.exe is on PATH");
+        let cmd = resolve_program("cmd", None).expect("cmd.exe is on PATH");
         assert!(cmd.to_string_lossy().to_lowercase().ends_with("cmd.exe"));
-        assert!(resolve_program("surely-not-a-real-program-xyz").is_none());
+        assert!(resolve_program("surely-not-a-real-program-xyz", None).is_none());
+    }
+
+    #[test]
+    fn a_path_entry_that_names_no_fixed_folder_is_passed_over() {
+        assert_eq!(
+            search_dirs(OsStr::new(r";C:\Windows;.;tools;\bin;D:\apps;")),
+            [PathBuf::from(r"C:\Windows"), PathBuf::from(r"D:\apps")]
+        );
+    }
+
+    #[test]
+    fn a_relative_program_is_started_from_the_commands_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("scripts")).unwrap();
+        std::fs::write(dir.path().join(r"scripts\dev.cmd"), "@exit /b 0\r\n").unwrap();
+        let mut dev = spec(r"scripts\dev", &[], true);
+        dev.folder = Some(dir.path().display().to_string());
+        let r = run(&dev, &WorkspaceEnv::default(), "W", "start");
+        assert!(r.ok, "{r:?}");
+        // `./dev` too, from the folder it is in.
+        dev.program = "./dev.cmd".into();
+        dev.folder = Some(dir.path().join("scripts").display().to_string());
+        let r = run(&dev, &WorkspaceEnv::default(), "W", "start");
+        assert!(r.ok, "{r:?}");
     }
 
     #[test]

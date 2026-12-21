@@ -398,6 +398,61 @@ fn a_dialog_only_holds_back_the_process_that_shows_it() {
     assert!(r[0].closed_some, "one of its processes was ended");
 }
 
+fn child(pid: u32, parent: u32, name: &str) -> ProcessInfo {
+    ProcessInfo {
+        parent_pid: parent,
+        ..proc(pid, name, 50)
+    }
+}
+
+/// Browsers and editors run each window's pages in child processes. Ending
+/// those while the main process asks "Save changes?" loses the very work the
+/// question is about.
+#[test]
+fn a_dialog_holds_back_the_whole_instance_that_shows_it() {
+    // One instance: 10 -> 11 -> 12, and 10 -> 13. Another one: 20 -> 21.
+    let tree = || {
+        vec![
+            proc(10, "app.exe", 100),
+            child(11, 10, "app.exe"),
+            child(12, 11, "app.exe"),
+            child(13, 10, "app.exe"),
+            proc(20, "app.exe", 100),
+            child(21, 20, "app.exe"),
+        ]
+    };
+    // Whichever of its processes shows the dialog.
+    for prompting in [10, 12] {
+        let mut d = Fake::with(tree());
+        d.prompting.insert(prompting);
+        let r = run(
+            &d,
+            &[target("app", CloseMode::Force)],
+            &HashSet::new(),
+            &fast(),
+        );
+        assert_eq!(*d.terminated.borrow(), vec![20, 21], "asked by {prompting}");
+        assert_eq!(r[0].outcome, Outcome::StillRunning, "{r:?}");
+    }
+}
+
+#[test]
+fn a_reused_parent_id_does_not_tie_two_programs_together() {
+    // 11 names 10 as its parent, but 10 started later: the real parent has
+    // gone and its id was handed out again.
+    let mut later = proc(10, "app.exe", 100);
+    later.started_at_100ns = Some(500);
+    let mut d = Fake::with(vec![later, child(11, 10, "app.exe")]);
+    d.prompting.insert(10);
+    run(
+        &d,
+        &[target("app", CloseMode::Force)],
+        &HashSet::new(),
+        &fast(),
+    );
+    assert_eq!(*d.terminated.borrow(), vec![11]);
+}
+
 #[test]
 fn graceful_mode_never_ends_anything_so_a_dialog_changes_nothing() {
     let mut d = Fake::with(vec![proc(10, "editor.exe", 100)]);

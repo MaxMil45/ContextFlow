@@ -387,6 +387,12 @@ include_windows = true
 excluded_processes = []
 # Skip windows whose title contains any of these (case-insensitive).
 excluded_title_patterns = []
+# Programs that belong to every workspace (music, chat): never saved into one,
+# so never moved by a restore, and never closed by a workspace's rules.
+always_on = []
+# Windows whose title contains any of these are saved and restored, but their
+# title is stored as "(hidden)" (case-insensitive).
+hidden_title_patterns = []
 
 [retention]
 # A snapshot is pruned only when it breaks every rule set here.
@@ -446,6 +452,14 @@ mod tests {
     #[test]
     fn template_equals_defaults() {
         assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn template_mentions_every_setting() {
+        let all = toml::to_string(&Config::default()).unwrap();
+        for key in all.lines().filter_map(|l| l.split(" = ").next()) {
+            assert!(TEMPLATE.contains(key), "{key:?} is missing");
+        }
     }
 
     #[test]

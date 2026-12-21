@@ -78,6 +78,7 @@ export function CommandsSection({ workspace, trusted }: { workspace: string; tru
         </div>
       </header>
       {!trusted && <p className="muted">Approve this imported workspace before giving it commands.</p>}
+      {commands.error && <ErrorBanner error={commands.error} />}
       {error && <ErrorBanner error={{ code: "conflict", message: error }} onDismiss={() => setError(undefined)} />}
       {loaded.loading && !loaded.data && <SkeletonText lines={2} />}
       {loaded.data && trusted && (
@@ -87,7 +88,7 @@ export function CommandsSection({ workspace, trusted }: { workspace: string; tru
               key={side.key}
               side={side}
               list={loaded.data![side.key]}
-              onChange={(list) => void save({ ...loaded.data!, [side.key]: list })}
+              onChange={(list) => save({ ...loaded.data!, [side.key]: list })}
             />
           ))}
         </div>
@@ -103,20 +104,27 @@ function CommandSide({
 }: {
   side: (typeof SIDES)[number];
   list: CommandSpecDto[];
-  onChange: (list: CommandSpecDto[]) => void;
+  /** Resolves to whether the list was saved. */
+  onChange: (list: CommandSpecDto[]) => Promise<boolean>;
 }) {
   const [line, setLine] = useState("");
   const [folder, setFolder] = useState("");
   const [wait, setWait] = useState(side.waitDefault);
+  const [adding, setAdding] = useState(false);
   const Icon = side.icon;
 
-  function add(e: FormEvent) {
+  async function add(e: FormEvent) {
     e.preventDefault();
     const [program, ...args] = splitCommandLine(line.trim());
-    if (!program) return;
-    onChange([...list, { program, args, folder: folder.trim() || null, wait }]);
-    setLine("");
-    setFolder("");
+    if (!program || adding) return;
+    setAdding(true);
+    const ok = await onChange([...list, { program, args, folder: folder.trim() || null, wait }]);
+    setAdding(false);
+    // Kept when the save failed, and when something else was typed meanwhile.
+    if (ok) {
+      setLine((now) => (now === line ? "" : now));
+      setFolder((now) => (now === folder ? "" : now));
+    }
   }
 
   return (
@@ -139,14 +147,14 @@ function CommandSide({
               className="ghost icon"
               aria-label={`Remove ${show(c)}`}
               data-tip="Remove"
-              onClick={() => onChange(list.filter((_, j) => j !== i))}
+              onClick={() => void onChange(list.filter((_, j) => j !== i))}
             >
               <Trash2 size={14} />
             </button>
           </li>
         ))}
       </ul>
-      <form className="command-form" onSubmit={add}>
+      <form className="command-form" onSubmit={(e) => void add(e)}>
         <input
           value={line}
           onChange={(e) => setLine(e.target.value)}
@@ -163,7 +171,7 @@ function CommandSide({
           <input type="checkbox" checked={wait} onChange={(e) => setWait(e.target.checked)} />
           Wait for it to finish
         </label>
-        <button type="submit" disabled={!line.trim()}>
+        <button type="submit" disabled={!line.trim() || adding}>
           Add command
         </button>
       </form>

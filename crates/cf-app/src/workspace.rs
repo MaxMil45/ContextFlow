@@ -8,7 +8,7 @@ use chrono::Utc;
 
 use cf_config::Config;
 use cf_core::{CleanupConfig, Context, ContextId, Snapshot, SnapshotPayload};
-use cf_storage::{Database, RetentionPolicy, StorageError};
+use cf_storage::{Database, StorageError};
 
 use crate::capture::{self, CaptureOptions};
 use crate::session;
@@ -248,13 +248,7 @@ pub fn capture_and_save_locked(
     }
 
     let auto_pruned = if cfg.retention.auto_prune {
-        let policy = RetentionPolicy {
-            keep_last: cfg.retention.keep_last,
-            max_age: cfg
-                .retention
-                .max_age_days
-                .map(|d| chrono::TimeDelta::days(d as i64)),
-        };
+        let policy = crate::maintenance::retention_policy(cfg).unwrap_or_default();
         db.prune(ctx.id, &policy, Utc::now())?
     } else {
         Vec::new()

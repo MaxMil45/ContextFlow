@@ -117,7 +117,9 @@ export function GeneralTab({
             value={draft.app.checkpointMinutes}
             onChange={(e) => set((s) => ({ ...s, app: { ...s.app, checkpointMinutes: Number(e.target.value) } }))}
           >
-            {[0, 10, 20, 30, 60].map((m) => (
+            {/* config.toml allows any number up to 240: list that one too, or
+                the box would read "Never". */}
+            {[...new Set([0, 10, 20, 30, 60, draft.app.checkpointMinutes])].sort((a, b) => a - b).map((m) => (
               <option key={m} value={m}>
                 {m === 0 ? "Never" : `Every ${m} minutes`}
               </option>

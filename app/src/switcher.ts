@@ -140,6 +140,9 @@ async function open() {
 
 q.addEventListener("input", filter);
 window.addEventListener("keydown", (e) => {
+  // Enter, Escape and the arrows belong to the input method while it is
+  // composing (Japanese, Chinese, Korean): Enter there picks a character.
+  if (e.isComposing) return;
   if (e.key === "Escape") void invoke("hide_switcher");
   else if (e.key === "ArrowDown") {
     e.preventDefault();

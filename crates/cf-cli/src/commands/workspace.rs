@@ -118,6 +118,19 @@ pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> 
     Ok(())
 }
 
+/// Text from a workspace file as it is safe to print. A control character (or
+/// one that reverses the reading order) in an imported path or argument could
+/// otherwise rewrite the lines of the review the person is about to approve.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => c.escape_unicode().to_string(),
+            c if c.is_control() => c.escape_unicode().to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// Show every program, working directory, package id, folder, web address and
 /// repository a workspace could start or open, then (with `--yes`) approve it.
 ///
@@ -140,18 +153,22 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
         println!("  (none)");
     }
     for p in &review.programs {
-        println!("  {:<20} {}", p.application_id, p.executable_path);
+        println!(
+            "  {:<20} {}",
+            shown(&p.application_id),
+            shown(&p.executable_path)
+        );
         if let Some(aumid) = &p.aumid {
-            println!("  {:<20} store package (AUMID): {aumid}", "");
+            println!("  {:<20} store package (AUMID): {}", "", shown(aumid));
         }
         if let Some(instead) = &p.starts_instead {
-            println!("  {:<20} started through: {instead}", "");
+            println!("  {:<20} started through: {}", "", shown(instead));
         }
         if !p.arguments.is_empty() {
-            println!("  {:<20} arguments: {}", "", p.arguments);
+            println!("  {:<20} arguments: {}", "", shown(&p.arguments));
         }
         if let Some(wd) = &p.working_directory {
-            println!("  {:<20} working directory: {wd}", "");
+            println!("  {:<20} working directory: {}", "", shown(wd));
         }
         println!("  {:<20} in {}", "", fmt_versions(&p.versions));
     }
@@ -161,8 +178,8 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
             let tag = if o.network { " [NETWORK UNC]" } else { "" };
             println!(
                 "  {:<20} {}{tag} ({})",
-                o.application_id,
-                o.path,
+                shown(&o.application_id),
+                shown(&o.path),
                 fmt_versions(&o.versions)
             );
         }
@@ -172,8 +189,8 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
         for a in &review.addresses {
             println!(
                 "  {:<20} {} ({})",
-                a.application_id,
-                a.url,
+                shown(&a.application_id),
+                shown(&a.url),
                 fmt_versions(&a.versions)
             );
         }
@@ -182,13 +199,13 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
         println!("\nGit repositories it would inspect:");
         for r in &review.repos {
             let tag = if r.network { " [NETWORK UNC]" } else { "" };
-            println!("  {}{tag} ({})", r.path, fmt_versions(&r.versions));
+            println!("  {}{tag} ({})", shown(&r.path), fmt_versions(&r.versions));
         }
     }
     if !review.network_paths.is_empty() {
         println!("\nWARNING: this workspace references network (UNC) paths:");
         for w in &review.network_paths {
-            println!("  ! {w}");
+            println!("  ! {}", shown(w));
         }
         println!(
             "  A network path can run a program that lives on another computer, and opening\n  \
@@ -274,4 +291,16 @@ fn remove(
         println!("Version {p} is still the pinned one; the new version is not.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_from_a_file_cannot_move_the_cursor_or_reverse_the_line() {
+        assert_eq!(shown("a\u{1b}[2K\rb\nc"), r"a\u{1b}[2K\u{d}b\u{a}c");
+        assert_eq!(shown("x\u{202e}exe.txt"), r"x\u{202e}exe.txt");
+        assert_eq!(shown(r"C:\Zoë\app.exe"), r"C:\Zoë\app.exe");
+    }
 }

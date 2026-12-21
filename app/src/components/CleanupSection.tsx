@@ -151,6 +151,7 @@ export function CleanupSection({ workspace, onActivity }: { workspace: string; o
               targets={phase === "entering" ? data.onEnter : data.onExit}
               saving={edit.saving}
               revision={edit.revision}
+              saveError={error}
               onChange={(targets) =>
                 save(phase === "entering" ? { ...data, onEnter: targets } : { ...data, onExit: targets })
               }
@@ -180,6 +181,7 @@ function CleanupSide({
   targets,
   saving,
   revision,
+  saveError,
   onChange,
   onRan,
 }: {
@@ -188,7 +190,9 @@ function CleanupSide({
   targets: CleanupTarget[];
   saving: boolean;
   revision: number;
-  onChange: (targets: CleanupTarget[]) => void;
+  saveError: CommandError | undefined;
+  /** Resolves to whether the rules were saved. */
+  onChange: (targets: CleanupTarget[]) => Promise<boolean>;
   onRan: (report: CleanupReport) => void;
 }) {
   const [refresh, setRefresh] = useState(0);
@@ -283,9 +287,11 @@ function CleanupSide({
       {picking && (
         <AppPicker
           existing={targets.map((t) => t.process)}
-          onPick={(process) => {
-            onChange([...targets, { process, mode: "graceful" }]);
-            setPicking(false);
+          saveError={saveError}
+          onPick={async (process) => {
+            if (saving) return;
+            // The picker stays, with what was typed, until the rule is saved.
+            if (await onChange([...targets, { process, mode: "graceful" }])) setPicking(false);
           }}
           onClose={() => setPicking(false)}
         />
@@ -336,10 +342,12 @@ function CleanupSide({
 /** Pick one of the running programs, or type a name for one that isn't running. */
 function AppPicker({
   existing,
+  saveError,
   onPick,
   onClose,
 }: {
   existing: string[];
+  saveError: CommandError | undefined;
   onPick: (process: string) => void;
   onClose: () => void;
 }) {
@@ -367,6 +375,7 @@ function AppPicker({
         aria-label="Search running programs"
       />
       {error && <ErrorBanner error={error} />}
+      {saveError && <ErrorBanner error={saveError} />}
       {!apps && !error && <Spinner label="Looking at what's running…" />}
       {shown && (
         <div className="picker-list">

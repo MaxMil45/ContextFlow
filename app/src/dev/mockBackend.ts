@@ -109,6 +109,7 @@ const detail = (id: string, version?: number): SnapshotDetail => {
   return {
     ...e,
     notes: gone.length ? [...notes, "Removed some things"] : notes,
+    ownNote: notes.at(-1) ?? null,
     monitorCount: 2,
     applications: [
       app("code", 2, false),

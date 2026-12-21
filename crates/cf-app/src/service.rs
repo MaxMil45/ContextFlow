@@ -263,13 +263,16 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
         }),
         cleanups: outcome.cleanups.iter().map(cleanup_summary).collect(),
         commands: outcome.commands.iter().map(command_summary).collect(),
-        note: outcome.snapshot.payload.notes.last().cloned(),
+        note: outcome.snapshot.payload.own_note().map(str::to_owned),
+        cleanup_wait_ms: outcome.cleanup_wait_ms,
         log: Vec::new(),
     }
 }
 
 fn summarize_leave(outcome: LeaveOutcome) -> LeaveSummary {
     LeaveSummary {
+        // See `leave_after_save`: a failed save keeps the workspace active.
+        still_active: outcome.saved.problem && outcome.workspace.is_some(),
         saved: Saved {
             workspace: outcome.workspace.clone().unwrap_or_default(),
             version: outcome.saved.saved_version,
@@ -323,4 +326,26 @@ pub fn call_or_fallback(
     };
     tracing::debug!("the app did not take it ({reason}); working in-process");
     Ok((local(request)?, Via::InProcess(reason)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leave_that_could_not_save_says_you_are_still_there() {
+        let leave = |problem| {
+            summarize_leave(LeaveOutcome {
+                workspace: Some("Mail".into()),
+                cleanup: None,
+                saved: crate::autosave::AutoSave {
+                    problem,
+                    ..Default::default()
+                },
+                commands: Vec::new(),
+            })
+        };
+        assert!(leave(true).still_active);
+        assert!(!leave(false).still_active);
+    }
 }

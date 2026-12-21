@@ -1,5 +1,5 @@
 import { ListEditor, NumberField, Toggle } from "../../components/settingsControls";
-import { Badge, Spinner } from "../../components/ui";
+import { Badge, ErrorBanner, Spinner } from "../../components/ui";
 import { plural } from "../../format";
 import { useCommand } from "../../hooks";
 import { api, toCommandError, type CommandError, type Settings } from "../../ipc/client";
@@ -142,6 +142,8 @@ export function CaptureTab({
               or page content, and it ignores private windows.
             </p>
           </>
+        ) : browser.error ? (
+          <ErrorBanner error={browser.error} />
         ) : (
           <Spinner />
         )}

@@ -320,3 +320,12 @@ fn pin_controls_which_version_restore_uses() {
     let unpinned = ok(d, &["restore", "A", "--dry-run"]);
     assert!(unpinned.contains("v3"), "{unpinned}");
 }
+
+#[test]
+fn doctor_reports_a_database_that_cannot_be_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cf.db"), "not a database".repeat(100)).unwrap();
+    let o = cf(dir.path(), &["doctor"]);
+    assert!(!o.status.success());
+    assert!(stdout(&o).contains("BAD  Database"), "{}", stdout(&o));
+}

@@ -9,7 +9,7 @@ use anyhow::Result;
 
 use cf_cleanup::{CleanupPlan, WindowsProcesses};
 use cf_config::Config;
-use cf_core::{CleanupTarget, Context, ContextId, Snapshot};
+use cf_core::{CleanupTarget, CloseMode, Context, ContextId, Snapshot};
 use cf_storage::Database;
 
 use super::locks::{wait_for_background_capture, RestoreBusy, RESTORE_LOCK};
@@ -95,18 +95,25 @@ fn run_cleanup(
 
 /// A program named by an earlier job is left out of the later ones: it is
 /// already being closed, and asking twice would only report a second, confusing
-/// outcome (or try to end a process that has just gone).
+/// outcome (or try to end a process that has just gone). The one that is kept
+/// takes the stronger of the two ways: a rule that says to force close still
+/// does, when an earlier job would only have asked.
 pub(super) fn drop_repeats(jobs: &mut [CleanupJob]) {
-    let mut seen: HashSet<String> = HashSet::new();
-    for job in jobs {
-        let named: Vec<String> = job
-            .targets
-            .iter()
-            .map(|t| crate::workspace::normalize_process_stem(&t.process))
-            .collect();
-        let mut keep_flags = named.iter().map(|n| !seen.contains(n));
-        job.targets.retain(|_| keep_flags.next().unwrap_or(true));
-        seen.extend(named);
+    let name = |t: &CleanupTarget| crate::workspace::normalize_process_stem(&t.process);
+    for later in 1..jobs.len() {
+        let (earlier, rest) = jobs.split_at_mut(later);
+        rest[0].targets.retain(|t| {
+            let mut repeat = false;
+            for first in earlier.iter_mut().flat_map(|j| &mut j.targets) {
+                if name(first) == name(t) {
+                    repeat = true;
+                    if t.mode == CloseMode::Force {
+                        first.mode = CloseMode::Force;
+                    }
+                }
+            }
+            !repeat
+        });
     }
 }
 
@@ -260,6 +267,7 @@ pub fn preview_cleanup_sampled(
 /// (an edit landed after the preview), nothing is closed. With `only`, just
 /// those programs (the ones the confirmation listed) may be closed: one that
 /// started after the preview is left alone.
+/// Refused with [`RestoreBusy`] while a restore or a leave is running.
 pub fn run_cleanup_now(
     db: &Database,
     workspace: &str,
@@ -285,6 +293,13 @@ pub fn run_cleanup_now(
     if let Some(only) = only {
         targets.retain(|t| only.contains(&t.process));
     }
+    // Held until the programs are closed: a switch started elsewhere must not
+    // run at the same time.
+    let _restore_lock = match cf_windows::try_lock_instance(RESTORE_LOCK)? {
+        Some(lock) => lock,
+        None => return Err(RestoreBusy.into()),
+    };
+    wait_for_background_capture(log)?;
     Ok(
         run_cleanup(phase, &ctx.name, &targets, &keep, log).unwrap_or(CleanupReport {
             phase,

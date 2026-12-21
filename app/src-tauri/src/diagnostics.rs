@@ -151,10 +151,13 @@ pub async fn save_diagnostics(
                 "release build"
             }
         ));
-        text.push_str("== Health check\n");
+        let private = custom_paths(&cfg);
+        let mut health = String::new();
         for c in checks(&app) {
-            text.push_str(&format!("[{}] {}: {}\n", c.status, c.name, c.message));
+            health.push_str(&format!("[{}] {}: {}\n", c.status, c.name, c.message));
         }
+        text.push_str("== Health check\n");
+        text.push_str(&scrubbed(&health, &private));
         text.push_str("\n== Settings (config.toml, private patterns redacted)\n");
         match redacted(cfg).to_toml() {
             Ok(toml) => text.push_str(&toml),
@@ -163,7 +166,7 @@ pub async fn save_diagnostics(
         text.push_str(
             "\n== End of the newest log (logs never contain window titles, addresses or notes)\n",
         );
-        text.push_str(&newest_log_tail(&logs, 300));
+        text.push_str(&scrubbed(&newest_log_tail(&logs, 300), &private));
         std::fs::write(&dest, text)
             .map_err(|e| CommandError::new(ErrorCode::Conflict, e.to_string()))?;
         Ok(Some(FileResult {
@@ -192,6 +195,27 @@ fn redacted(mut cfg: cf_config::Config) -> cf_config::Config {
         cfg.storage.backup_dir = Some(std::path::PathBuf::from("(redacted)"));
     }
     cfg
+}
+
+/// The database and backup locations the user chose, if any.
+fn custom_paths(cfg: &cf_config::Config) -> Vec<String> {
+    [&cfg.storage.database_path, &cfg.storage.backup_dir]
+        .into_iter()
+        .flatten()
+        .map(|p| p.display().to_string())
+        // A single name would also match ordinary words.
+        .filter(|p| p.contains(['\\', '/']))
+        .collect()
+}
+
+/// `text` without the custom paths and without the user's profile folder,
+/// which carries their account name.
+fn scrubbed(text: &str, private: &[String]) -> String {
+    let mut text = text.to_string();
+    for path in private {
+        text = cf_core::redact::path_in_text(&text, path, "(redacted)");
+    }
+    cf_core::redact::home_in_text(&text)
 }
 
 fn newest_log_tail(dir: &std::path::Path, lines: usize) -> String {
@@ -235,6 +259,24 @@ mod tests {
         let toml = super::redacted(cfg).to_toml().unwrap();
         assert!(!toml.contains("SENTINEL"), "{toml}");
         assert!(toml.contains("(redacted)"));
+    }
+
+    #[test]
+    fn health_and_log_text_loses_the_profile_and_custom_paths() {
+        let mut cfg = cf_config::Config::default();
+        cfg.storage.database_path = Some(r"D:\SENTINEL-DB\cf.db".into());
+        cfg.storage.backup_dir = Some(r"E:\SENTINEL-BACKUPS".into());
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap();
+        let text = format!(
+            "can't open {home}\\x.db\nd:/sentinel-db/CF.DB {:?}\n",
+            r"E:\SENTINEL-BACKUPS\a.db"
+        );
+        let out = super::scrubbed(&text, &super::custom_paths(&cfg));
+        assert!(!out.to_lowercase().contains("sentinel"), "{out}");
+        assert!(!out.contains(&home), "{out}");
+        assert!(out.starts_with("can't open ~"), "{out}");
     }
 
     #[test]

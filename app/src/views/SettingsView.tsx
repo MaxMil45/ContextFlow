@@ -1,5 +1,5 @@
 import { Database, Globe, KeyRound, RotateCcw, SlidersHorizontal, Wrench, type LucideIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
 import type { HealthCheck } from "../bindings/HealthCheck";
 import { ConfirmDialog } from "../components/dialogs";
@@ -33,19 +33,39 @@ const NAV: Array<[SettingsTab, string, LucideIcon]> = [
   ["advanced", "Advanced", Wrench],
 ];
 
+/** The settings being edited. Held by the app, so leaving this page loses nothing. */
+export type SettingsEdit = { draft?: Settings; saved?: Settings; saving?: boolean };
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Take `theirs`, keeping each field of `mine` that was changed from `base`.
+ * Lists count as one field.
+ */
+function rebase<T>(base: T, mine: T, theirs: T): T {
+  if (JSON.stringify(mine) === JSON.stringify(base)) return theirs;
+  if (!isObject(base) || !isObject(mine) || !isObject(theirs)) return mine;
+  return Object.fromEntries(
+    Object.keys({ ...theirs, ...mine }).map((k) => [k, rebase(base[k], mine[k], theirs[k])]),
+  ) as T;
+}
+
 export function SettingsView({
   info,
+  edit,
+  setEdit,
   onWorkspacesChanged,
 }: {
   info: AppInfo | undefined;
+  edit: SettingsEdit;
+  setEdit: Dispatch<SetStateAction<SettingsEdit>>;
   onWorkspacesChanged?: () => void;
 }) {
   const [theme, setTheme] = useTheme();
   const loaded = useCommand(() => api.getSettings(), []);
   const hotkeys = useCommand(() => api.getHotkeyStatus(), []);
-  const [draft, setDraft] = useState<Settings>();
-  const [saved, setSaved] = useState<Settings>();
-  const [saving, setSaving] = useState(false);
+  const { draft, saved, saving = false } = edit;
   const [error, setError] = useState<CommandError>();
   const [notice, setNotice] = useState<string>();
   const [retention, setRetention] = useState<RetentionResult>();
@@ -56,11 +76,14 @@ export function SettingsView({
   const [tab, setTab] = useState<SettingsTab>("general");
 
   useEffect(() => {
-    if (loaded.data) {
-      setDraft(loaded.data);
-      setSaved(loaded.data);
-    }
-  }, [loaded.data]);
+    const next = loaded.data;
+    if (!next) return;
+    setEdit((e) => ({
+      ...e,
+      draft: e.draft && e.saved ? rebase(e.saved, e.draft, next) : next,
+      saved: next,
+    }));
+  }, [loaded.data, setEdit]);
 
   const savedJson = useMemo(() => (saved ? JSON.stringify(saved) : ""), [saved]);
   const dirty = useMemo(
@@ -87,22 +110,23 @@ export function SettingsView({
 
   const set = (patch: (s: Settings) => Settings) => {
     setNotice(undefined);
-    setDraft((d) => (d ? patch(d) : d));
+    setEdit((e) => (e.draft ? { ...e, draft: patch(e.draft) } : e));
   };
 
   async function save() {
-    setSaving(true);
+    const sent = draft!;
+    setEdit((e) => ({ ...e, saving: true }));
     setError(undefined);
     try {
-      const next = await api.saveSettings(draft!);
-      setDraft(next);
-      setSaved(next);
+      const next = await api.saveSettings(sent);
+      // Fields edited while this was on its way stay as typed, still unsaved.
+      setEdit((e) => ({ ...e, draft: e.draft ? rebase(sent, e.draft, next) : next, saved: next }));
       hotkeys.reload();
       setNotice("Settings saved.");
     } catch (e) {
       setError(toCommandError(e));
     } finally {
-      setSaving(false);
+      setEdit((e) => ({ ...e, saving: false }));
     }
   }
 
@@ -245,7 +269,7 @@ export function SettingsView({
           <div className="savebar" role="region" aria-label="Unsaved changes">
             <span className="muted">You have unsaved changes.</span>
             <div className="actions">
-              <button disabled={saving} onClick={() => setDraft(saved)}>
+              <button disabled={saving} onClick={() => setEdit((e) => ({ ...e, draft: saved }))}>
                 <RotateCcw size={14} aria-hidden /> Discard
               </button>
               <button className="primary" disabled={saving} onClick={save}>

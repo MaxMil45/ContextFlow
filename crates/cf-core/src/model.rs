@@ -157,6 +157,47 @@ impl Default for SnapshotPayload {
     }
 }
 
+/// Set in [`SnapshotPayload::metadata`] on a version made by taking things out.
+const EDITED_BY_HAND: &str = "edited_by_hand";
+/// How many of the last [`SnapshotPayload::notes`] say what was taken out
+/// ("Removed Chess") rather than being the user's own words.
+const EDIT_NOTES: &str = "edit_notes";
+
+impl SnapshotPayload {
+    /// The last note the user wrote. What ContextFlow noted itself when things
+    /// were taken out of the workspace comes after it and is passed over.
+    pub fn own_note(&self) -> Option<&str> {
+        self.notes
+            .iter()
+            .rev()
+            .nth(self.edit_note_count())
+            .map(String::as_str)
+    }
+
+    /// Add notes saying what was taken out, and mark the version as edited.
+    pub fn add_edit_notes(&mut self, notes: Vec<String>) {
+        let count = self.edit_note_count() + notes.len();
+        self.notes.extend(notes);
+        self.metadata.insert(EDITED_BY_HAND.into(), true.into());
+        self.metadata.insert(EDIT_NOTES.into(), count.into());
+    }
+
+    fn edit_note_count(&self) -> usize {
+        if let Some(n) = self.metadata.get(EDIT_NOTES).and_then(|v| v.as_u64()) {
+            return usize::try_from(n).unwrap_or(usize::MAX);
+        }
+        // Up to 0.2.1 the notes were not counted: go by their wording.
+        if self.metadata.get(EDITED_BY_HAND) != Some(&serde_json::Value::Bool(true)) {
+            return 0;
+        }
+        self.notes
+            .iter()
+            .rev()
+            .take_while(|n| n.starts_with("Removed "))
+            .count()
+    }
+}
+
 /// A launchable application that belongs to the workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationState {
@@ -271,5 +312,38 @@ impl RestoreStatus {
             Self::Skipped => "skipped",
             Self::RequiresUserIntervention => "requires_user_intervention",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noted(notes: &[&str]) -> SnapshotPayload {
+        SnapshotPayload {
+            notes: notes.iter().map(|n| n.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_own_note_is_the_last_one_the_user_wrote() {
+        assert_eq!(noted(&[]).own_note(), None);
+        assert_eq!(noted(&["a", "b"]).own_note(), Some("b"));
+        // Written by the user, however it starts.
+        let mut p = noted(&["Removed the old tests"]);
+        assert_eq!(p.own_note(), Some("Removed the old tests"));
+        p.add_edit_notes(vec!["Removed chess".into(), "Removed code".into()]);
+        assert_eq!(p.own_note(), Some("Removed the old tests"));
+        assert_eq!(p.notes.len(), 3);
+    }
+
+    #[test]
+    fn versions_edited_before_the_notes_were_counted_are_understood() {
+        let mut p = noted(&["ship it", "Removed chess"]);
+        p.metadata.insert(EDITED_BY_HAND.into(), true.into());
+        assert_eq!(p.own_note(), Some("ship it"));
+        p.add_edit_notes(vec!["Removed code".into()]);
+        assert_eq!(p.own_note(), Some("ship it"));
     }
 }

@@ -42,6 +42,31 @@ describe("Overview", () => {
   });
 });
 
+describe("First run", () => {
+  it("still says why the desk wasn't saved once the new workspace is showing", async () => {
+    const sample = (await api.listWorkspaces(false)).find((w) => w.latest === null)!;
+    const desk = { ...sample, name: "My desk" };
+    let list: (typeof desk)[] = [];
+    const spies = [
+      vi.spyOn(api, "listWorkspaces").mockImplementation(async () => list),
+      vi.spyOn(api, "createWorkspace").mockImplementation(async () => {
+        list = [desk];
+        return desk;
+      }),
+      vi.spyOn(api, "capture").mockRejectedValue({ code: "conflict", message: "Nothing is open to save." }),
+    ];
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("button", { name: "Save what's open now" }));
+      expect(await screen.findByRole("heading", { level: 1, name: /^My desk/ })).toBeInTheDocument();
+      expect(await screen.findByText(/could not be saved: Nothing is open to save/)).toBeInTheDocument();
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+  });
+});
+
 describe("History", () => {
   it("names the version on one line and offers to delete older ones", async () => {
     const user = await open("Spider");
@@ -154,6 +179,9 @@ describe("Removing an app from a workspace", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /Remove .*Spotify/i })).not.toBeInTheDocument(),
     );
+
+    // What was taken out doesn't take the place of your own note.
+    expect(screen.getByText(/Fixing the retry logic/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: /History/ }));
     expect(await screen.findByRole("heading", { name: /Version 5/ })).toBeInTheDocument();

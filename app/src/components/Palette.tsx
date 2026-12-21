@@ -74,7 +74,12 @@ export function Palette({
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        // A click on anything but the search box leaves the focus in it, so
+        // Escape and the arrows keep working.
+        onMouseDown={(e) => e.target !== input.current && e.preventDefault()}
         onKeyDown={(e) => {
+          // While an input method is composing, these keys are its own.
+          if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") onClose();
           else if (e.key === "Tab") {
             // The rows are reached with the arrow keys, so Tab has nowhere to
@@ -87,7 +92,12 @@ export function Palette({
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
             setIndex((i) => Math.max(Math.min(i, Math.max(0, all.length - 1)) - 1, 0));
-          } else if (e.key === "Enter") run(all[activeIndex]);
+          } else if (e.key === "Enter") {
+            // Closing hands the focus back to the button used before, and this
+            // same Enter would then press it.
+            e.preventDefault();
+            run(all[activeIndex]);
+          }
         }}
       >
         <div className="palette-input-wrap">

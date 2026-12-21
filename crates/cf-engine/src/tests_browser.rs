@@ -203,6 +203,36 @@ fn browser_window_that_never_appears_is_reported() {
     assert!(s.message.contains("did not appear"));
 }
 
+/// The whole browser starts with the first window that is opened, which isn't
+/// the first one saved when that one only had pages that can't be reopened.
+#[test]
+fn the_first_window_opened_gets_the_time_a_browser_needs_to_start() {
+    let state = BrowserAppState {
+        schema_version: 1,
+        browser: "chrome".into(),
+        windows: vec![
+            saved_tabs_window("Settings", &["chrome://settings"]),
+            saved_tabs_window("Docs", &["https://docs.rs"]),
+            saved_tabs_window("Mail", &["https://mail.google.com"]),
+        ],
+    };
+    let opts = RestoreOptions {
+        timeout: Duration::from_secs(45),
+        ..fast()
+    };
+    let (jobs, _) = crate::browser::plan_tabs(
+        &Fake::default(),
+        &app("chrome"),
+        "chrome.exe",
+        &state,
+        &[],
+        false,
+        &opts,
+    );
+    let waits: Vec<u64> = jobs.iter().map(|j| j.wait.as_secs()).collect();
+    assert_eq!(waits, [45, 10]);
+}
+
 #[test]
 fn only_plain_web_addresses_are_opened_and_limits_apply() {
     let mut urls: Vec<String> = (0..70).map(|i| format!("https://a.com/{i}")).collect();

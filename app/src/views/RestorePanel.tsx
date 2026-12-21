@@ -1,87 +1,32 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { CleanupResults, PlanItemStatus, PlanSummary } from "../components/CleanupSection";
 import { Badge, ErrorBanner, Notice, Spinner } from "../components/ui";
 import { Clock, GitBranch } from "lucide-react";
 import { formatDuration, friendlyAppName, relativeTime, restoreStatusLabel, restoreStatusTone } from "../format";
 import { api, toCommandError, type CleanupPlan, type CommandError, type CommandRun, type RestoreReport } from "../ipc/client";
+import { isRunning, type Restore } from "../restores";
 
 type Props = {
   workspace: string;
   /** The workspace name, for the title. */
   label: string;
-  version?: number;
-  dryRun: boolean;
-  /** "switch" saves the workspace you're in first, then restores this one. */
-  mode?: "restore" | "switch";
-  /** A report that already exists (a switch from the switcher): show it, run nothing. */
-  initialReport?: RestoreReport;
-  /** A note for the workspace being left (a park, or the switcher). */
-  leaveNote?: string;
-  /** The workspace that must still be active when the switch starts (Park and switch). */
-  expectedFrom?: string;
-  /** Restore only these programs (a retry). */
-  only?: string[];
-  /** From a preview: go ahead and restore for real. */
-  /** Start for real, with the version the preview showed. */
+  restore: Restore;
+  onCancel: () => void;
+  /** From a preview: go ahead and restore for real, with the version it showed. */
   onStart?: (version: number) => void;
-  /** Restore again just the programs that failed. */
-  /** Try these programs again, from the version that just ran. */
+  /** Try the programs that failed again, from the version that just ran. */
   onRetry?: (ids: string[], version: number) => void;
   onClose: () => void;
-  onFinished: () => void;
 };
 
 /**
- * Runs one restore: live progress lines from `restore://progress`, a Cancel
+ * Shows one restore (run by `useRestores`): its progress lines and a Cancel
  * button while it runs, then the per-application report.
  */
-export function RestorePanel({ workspace, label, version, dryRun, mode = "restore", initialReport, leaveNote, expectedFrom, only, onStart, onRetry, onClose, onFinished }: Props) {
-  const [lines, setLines] = useState<string[]>([]);
-  const [report, setReport] = useState<RestoreReport | undefined>(initialReport);
-  const [error, setError] = useState<CommandError>();
-  const [cancelling, setCancelling] = useState(false);
+export function RestorePanel({ workspace, label, restore, onCancel, onStart, onRetry, onClose }: Props) {
+  const { dryRun, mode, only, lines, report, error, cancelling } = restore;
   const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan>();
-  const started = useRef(false);
-
-  // Subscribe to progress events independently of the one-shot restore launch
-  // so React StrictMode double-effects and early unmounts never leak listeners.
-  useEffect(() => {
-    if (initialReport) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    api
-      .onRestoreProgress((p) => {
-        if (!disposed && p.workspace === workspace) setLines((l) => [...l, p.message]);
-      })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [workspace, initialReport]);
-
-  useEffect(() => {
-    // StrictMode runs effects twice in development; start the restore once.
-    if (started.current || initialReport) return;
-    started.current = true;
-
-    (async () => {
-      try {
-        const request = { workspace, version, dryRun, only, leaveNote, expectedFrom };
-        setReport(await (mode === "switch" && !dryRun && !only ? api.switchWorkspace(request) : api.restore(request)));
-      } catch (e) {
-        setError(toCommandError(e));
-      } finally {
-        onFinished();
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // A preview also shows what the cleanup would close: the same rules, for the
   // same version, that the restore itself runs (once the preview knows it).
@@ -97,7 +42,7 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
 
   // Start waits for the cleanup preview, so it is never started unseen.
   const cleanupPending = previewedVersion !== undefined && !only && !cleanupPlan && !cleanupError;
-  const running = !report && !error;
+  const running = isRunning(restore);
   // Programs worth trying again: they failed or only partly opened.
   const retryable =
     !dryRun && report
@@ -125,14 +70,7 @@ export function RestorePanel({ workspace, label, version, dryRun, mode = "restor
           {report && ` v${report.version}`}
         </h3>
         {running ? (
-          <button
-            className="danger"
-            disabled={cancelling || dryRun}
-            onClick={async () => {
-              setCancelling(true);
-              await api.cancelRestore().catch(() => {});
-            }}
-          >
+          <button className="danger" disabled={cancelling || dryRun} onClick={onCancel}>
             {cancelling ? "Cancelling…" : "Cancel"}
           </button>
         ) : (

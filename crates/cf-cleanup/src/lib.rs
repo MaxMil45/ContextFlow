@@ -382,6 +382,32 @@ impl System {
             })
             .collect()
     }
+
+    /// The top process of the tree `pid` belongs to within the program
+    /// `process`: its ancestor furthest up that is still the same program.
+    /// A browser or editor window runs in a dozen processes under one.
+    fn tree_root(&self, process: &str, pid: u32) -> u32 {
+        let same: HashMap<u32, &ProcessInfo> = self
+            .matching(process)
+            .into_iter()
+            .map(|p| (p.pid, p))
+            .collect();
+        let mut at = pid;
+        // Bounded by the number of processes, so reused ids can't loop.
+        for _ in 0..same.len() {
+            let Some(me) = same.get(&at) else { break };
+            match same.get(&me.parent_pid) {
+                // A "parent" that started later only has a reused id.
+                Some(parent)
+                    if parent.pid != at && parent.started_at_100ns <= me.started_at_100ns =>
+                {
+                    at = parent.pid
+                }
+                _ => break,
+            }
+        }
+        at
+    }
 }
 
 fn result(t: &CleanupTarget, outcome: Outcome, message: impl Into<String>) -> TargetResult {
@@ -405,7 +431,8 @@ struct Asked<'a> {
     remaining: Vec<(u32, u64)>,
     /// Why some of them could not be ended, if they could not.
     errors: Vec<TerminateError>,
-    /// Processes that were left running because they are showing a dialog.
+    /// Processes that were left running because they, or another process of
+    /// the same instance of the program, are showing a dialog.
     held_back: Vec<u32>,
     /// The switch was cancelled before all of it was asked or ended.
     cancelled: bool,
@@ -559,10 +586,26 @@ pub fn run(
     //
     // Except a program that is showing a dialog: it is most likely asking
     // whether to save, and ending it would lose that work. It is left running
-    // and reported, so the user can answer it.
+    // and reported, so the user can answer it. So is everything else in its
+    // process tree: the dialog belongs to one process, but the unsaved page or
+    // file is usually held by another (a browser's or an editor's child).
     let mut terminated: Vec<(u32, u64)> = Vec::new();
     for a in steps.iter_mut().flatten() {
         if a.target.mode == CloseMode::Force {
+            if a.cancelled || opts.cancelled() {
+                a.cancelled |= !a.remaining.is_empty();
+                continue;
+            }
+            // Every dialog is looked for before anything is ended.
+            let key = stem(&a.target.process);
+            let prompting: HashSet<u32> = a
+                .remaining
+                .iter()
+                .filter(|&&(pid, started)| {
+                    procs.started_at(pid) == Some(started) && procs.has_open_prompt(pid)
+                })
+                .map(|&(pid, _)| system.tree_root(&key, pid))
+                .collect();
             for &(pid, started) in &a.remaining {
                 // Checked before every process: nothing is ended after Cancel.
                 if a.cancelled || opts.cancelled() {
@@ -572,7 +615,7 @@ pub fn run(
                 if procs.started_at(pid) != Some(started) {
                     continue;
                 }
-                if procs.has_open_prompt(pid) {
+                if !prompting.is_empty() && prompting.contains(&system.tree_root(&key, pid)) {
                     a.held_back.push(pid);
                     continue;
                 }

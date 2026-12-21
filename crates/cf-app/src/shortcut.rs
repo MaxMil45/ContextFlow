@@ -255,10 +255,7 @@ foreach ($p in ($env:CF_PATHS -split "`n")) {
         .iter()
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
+        .join("\n");
     let out = powershell(SCRIPT)
         .env("CF_PATHS", joined)
         .output()
@@ -378,9 +375,16 @@ pub(crate) fn system_powershell() -> PathBuf {
         .join("powershell.exe")
 }
 
+/// Put in front of a script whose output is read back. PowerShell otherwise
+/// writes in the console's old code page, which turns "Café.lnk" into a file
+/// name that doesn't exist.
+pub(crate) const UTF8_OUTPUT: &str =
+    "try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { };";
+
 fn powershell(script: &str) -> Command {
     let mut cmd = Command::new(system_powershell());
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("{UTF8_OUTPUT}{script}"))
         .stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -417,6 +421,25 @@ mod tests {
         let p = system_powershell();
         assert!(p.is_absolute(), "{p:?}");
         assert!(p.ends_with(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    }
+
+    #[test]
+    fn a_shortcut_with_an_accented_name_is_found_under_its_real_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = powershell(
+            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CF_LNK); \
+             $s.TargetPath = 'C:\\nowhere\\contextflow-launch.exe'; \
+             $s.Arguments = 'some-id'; $s.Save()",
+        )
+        .env("CF_LNK", dir.path().join("plain.lnk"))
+        .output()
+        .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let accented = dir.path().join("Café.lnk");
+        std::fs::rename(dir.path().join("plain.lnk"), &accented).unwrap();
+
+        let found = find_for_workspace("some-id", Some(dir.path())).unwrap();
+        assert_eq!(found, [accented]);
     }
 
     #[test]

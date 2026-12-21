@@ -1,0 +1,371 @@
+// Faults found by reading the screens' code, against the sample backend.
+
+import { emit } from "@tauri-apps/api/event";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "./App";
+import { DeleteWorkspaceDialog } from "./components/dialogs";
+import { KeepDialog } from "./components/KeepDialog";
+import { ResumeDialog } from "./components/ResumeDialog";
+import { api, type RestoreReport, type Settings } from "./ipc/client";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function open(name: string) {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByText(name, { selector: ".ws-name" }));
+  await screen.findByRole("heading", { level: 1, name: new RegExp(`^${name}`) });
+  return user;
+}
+
+const workspaceNamed = async (name: string) => (await api.listWorkspaces(true)).find((w) => w.name === name)!;
+
+/** The list with one workspace archived. */
+async function archive(name: string) {
+  const all = await api.listWorkspaces(true);
+  vi.spyOn(api, "listWorkspaces").mockImplementation(async (includeArchived) =>
+    all.map((w) => (w.name === name ? { ...w, isArchived: true } : w)).filter((w) => includeArchived || !w.isArchived),
+  );
+}
+
+describe("Archive", () => {
+  it("says so when Undo fails", async () => {
+    const chess = await workspaceNamed("Chess");
+    vi.spyOn(api, "setWorkspaceArchived")
+      .mockResolvedValueOnce(chess)
+      .mockRejectedValueOnce({ code: "conflict", message: "The database is busy." });
+    const user = await open("Chess");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("The database is busy.")).toBeInTheDocument();
+  });
+
+  it("opens an archived workspace from the timeline, and hiding it again doesn't show the first-run page", async () => {
+    await archive("Uni");
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Timeline" }));
+    await user.click(await screen.findByRole("button", { name: "Go back" }));
+    expect(await screen.findByRole("heading", { level: 1, name: /^Uni/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^Archived/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: /^Spider/ })).toBeInTheDocument();
+    expect(screen.queryByText("Save your desk as it is")).not.toBeInTheDocument();
+  });
+});
+
+describe("Keys and dialogs", () => {
+  it("leaves shortcuts alone behind an open dialog", async () => {
+    const user = await open("Spider");
+    await user.click(await screen.findByRole("button", { name: "Choose what to keep…" }));
+    await user.keyboard("?");
+    await user.keyboard("{Control>}k{/Control}{Control>},{/Control}{Control>}2{/Control}");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 1, name: /^Spider/ })).toBeInTheDocument();
+  });
+
+  it("still closes the palette with Ctrl+K", async () => {
+    const user = await open("Spider");
+    await user.keyboard("{Control>}k{/Control}");
+    await screen.findByRole("dialog", { name: "Command palette" });
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("leaves Escape and Enter to an input method while it is composing", async () => {
+    const user = await open("Spider");
+    await user.keyboard("{Control>}k{/Control}");
+    const search = within(await screen.findByRole("dialog")).getByRole("combobox");
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.keyboard("{Control>}n{/Control}");
+    const name = await screen.findByRole("textbox", { name: "Workspace name" });
+    fireEvent.keyDown(name, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("dialog", { name: "New workspace" })).toBeInTheDocument();
+  });
+
+  it("brings Tab back into a dialog that lost the focus", async () => {
+    const user = await open("Spider");
+    await user.click(await screen.findByRole("button", { name: "Choose what to keep…" }));
+    const dialog = await screen.findByRole("dialog");
+    (document.activeElement as HTMLElement).blur();
+    await user.tab();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  });
+});
+
+describe("Dialogs", () => {
+  it("won't delete a workspace before its desktop icons are known", async () => {
+    vi.spyOn(api, "getWorkspaceShortcuts").mockReturnValue(new Promise(() => {}));
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    expect(screen.getByRole("button", { name: "Delete workspace" })).toBeDisabled();
+  });
+
+  it("says nothing will be closed when the preview for leaving fails", async () => {
+    vi.spyOn(api, "previewCleanup").mockRejectedValue({ code: "internal", message: "no process list" });
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: /Leave/ }));
+    expect(await screen.findByText(/so nothing will be: no process list/)).toBeInTheDocument();
+  });
+
+  it("keeps the ticks on the version it opened with", async () => {
+    const spider = await workspaceNamed("Spider");
+    const snapshot = await api.getSnapshot(spider.id);
+    const remove = vi
+      .spyOn(api, "removeFromWorkspace")
+      .mockResolvedValue({ version: 6, fromVersion: snapshot.version, note: "", pinned: null });
+    const user = userEvent.setup();
+    const dialog = (v: typeof snapshot) => (
+      <KeepDialog workspace={spider.id} label="Spider" snapshot={v} onSaved={() => {}} onClose={() => {}} />
+    );
+    const { rerender } = render(dialog(snapshot));
+    await user.click(screen.getByText("7 tabs"));
+    await user.click(screen.getByRole("checkbox", { name: "Mail" }));
+    // A checkpoint saves a newer version while the dialog is open.
+    rerender(dialog({ ...snapshot, version: snapshot.version + 1 }));
+    await user.click(screen.getByRole("button", { name: "Save without 1" }));
+    expect(remove).toHaveBeenCalledWith(spider.id, snapshot.version, expect.anything());
+  });
+
+  it("counts one app as one app when offering to resume", async () => {
+    const spider = await workspaceNamed("Spider");
+    const snapshot = await api.getSnapshot(spider.id);
+    vi.spyOn(api, "getSnapshot").mockResolvedValue({ ...snapshot, applications: snapshot.applications.slice(0, 1) });
+    render(<ResumeDialog workspace={spider} onResume={() => {}} onClose={() => {}} />);
+    expect(await screen.findByText("1 app")).toBeInTheDocument();
+  });
+});
+
+describe("Failures and values that were not shown", () => {
+  it("says why the start and stop commands couldn't be read", async () => {
+    vi.spyOn(api, "getWorkspaceCommands").mockRejectedValue({ code: "internal", message: "commands unreadable" });
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: "Focus rules" }));
+    expect(await screen.findByText("commands unreadable")).toBeInTheDocument();
+  });
+
+  it("says why the browser extension's state couldn't be read", async () => {
+    vi.spyOn(api, "getBrowserStatus").mockRejectedValue({ code: "internal", message: "registry unreadable" });
+    const user = await open("Chess");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Capture" }));
+    expect(await screen.findByText("registry unreadable")).toBeInTheDocument();
+  });
+
+  it("shows a checkpoint interval set by hand, and reads out the current shortcut", async () => {
+    const settings = await api.getSettings();
+    vi.spyOn(api, "getSettings").mockResolvedValue({ ...settings, app: { ...settings.app, checkpointMinutes: 15 } });
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByDisplayValue("Every 15 minutes")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Switcher shortcut: Ctrl+Alt+W" })).toBeInTheDocument();
+  });
+});
+
+describe("Nothing lost or stranded", () => {
+  it("keeps a running restore when the same one is asked for again", async () => {
+    const never = new Promise<never>(() => {});
+    const restore = vi.spyOn(api, "restore").mockReturnValue(never);
+    const switched = vi.spyOn(api, "switchWorkspace").mockReturnValue(never);
+    const user = await open("Spider");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByRole("button", { name: "Cancel" });
+    await user.keyboard("{Control>}k{/Control}");
+    await user.keyboard("to spider{Enter}");
+    if (screen.queryByRole("dialog")) throw new Error("the palette found no restore for Spider");
+    expect(await screen.findByText(/A restore is already running here/)).toBeInTheDocument();
+    expect(restore.mock.calls.length + switched.mock.calls.length).toBe(1);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  });
+
+  it("keeps unsaved settings when you go elsewhere and come back", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("switch", { name: /^Notifications/ }));
+    const changed = (screen.getByRole("switch", { name: /^Notifications/ }) as HTMLInputElement).checked;
+    await user.click(screen.getByText("Chess", { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: /^Chess/ });
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const toggle = await screen.findByRole("switch", { name: /^Notifications/ });
+    expect((toggle as HTMLInputElement).checked).toBe(changed);
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument();
+  });
+
+  it("keeps edits made while settings are being saved, and takes what the backend tidied", async () => {
+    let reply!: () => void;
+    vi.spyOn(api, "saveSettings").mockImplementation(
+      (sent: Settings) =>
+        new Promise((resolve) => {
+          reply = () => resolve({ ...sent, logLevel: "warn" });
+        }),
+    );
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const notifications = () => screen.getByRole("switch", { name: /^Notifications/ }) as HTMLInputElement;
+    const tray = () => screen.getByRole("switch", { name: /^Keep running in the tray/ }) as HTMLInputElement;
+    await screen.findByRole("switch", { name: /^Notifications/ });
+    await user.click(notifications());
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    const before = tray().checked;
+    await user.click(tray());
+    await act(async () => reply());
+    expect(tray().checked).toBe(!before);
+    expect(screen.getByRole("region", { name: "Unsaved changes" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(screen.getByRole("combobox", { name: "Detail level" })).toHaveValue("warn");
+  });
+
+  it("returns the focus to the menu button after a dialog from the menu", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "More actions" })).toHaveFocus();
+  });
+
+  it("keeps the palette's keys working after a click on blank space in it", async () => {
+    const user = await open("Spider");
+    await user.keyboard("{Control>}k{/Control}");
+    await user.click(await screen.findByText("to move", { exact: false }));
+    expect(screen.getByRole("combobox")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps a typed command when it could not be saved", async () => {
+    vi.spyOn(api, "setWorkspaceCommands").mockRejectedValue({ code: "conflict", message: "Not saved." });
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: "Focus rules" }));
+    const line = await screen.findByRole("textbox", { name: "Command to run when entering" });
+    await user.type(line, "npm start{Enter}");
+    expect(await screen.findByText("Not saved.")).toBeInTheDocument();
+    expect(line).toHaveValue("npm start");
+  });
+
+  it("keeps a typed program name when its rule could not be saved", async () => {
+    vi.spyOn(api, "setCleanupConfig").mockRejectedValue({ code: "conflict", message: "Not saved." });
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: "Focus rules" }));
+    await user.click((await screen.findAllByRole("button", { name: "Add program…" }))[0]!);
+    const typed = screen.getByRole("textbox", { name: "Program name" });
+    await user.type(typed, "explorer{Enter}");
+    expect(await within(screen.getByRole("dialog")).findByText("Not saved.")).toBeInTheDocument();
+    expect(typed).toHaveValue("explorer");
+  });
+
+  it.each([
+    ["fails", () => Promise.reject({ code: "internal", message: "no desktop" })],
+    ["never answers", () => new Promise<string[]>(() => {})],
+  ])("lets a workspace be deleted when the desktop icon lookup %s", async (_, lookup) => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "getWorkspaceShortcuts").mockImplementation(lookup);
+    render(<DeleteWorkspaceDialog workspace="w" name="Spider" snapshotCount={1} onDeleted={() => {}} onClose={() => {}} />);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByRole("button", { name: "Delete workspace" })).toBeEnabled();
+    expect(screen.getByText(/Couldn't check for desktop icons/)).toBeInTheDocument();
+  });
+});
+
+describe("A restore while its page isn't showing", () => {
+  /** A restore that ends when the test says so. */
+  async function held() {
+    const spider = await workspaceNamed("Spider");
+    const report = await api.restore({ workspace: spider.id });
+    let finish!: (r: RestoreReport) => void;
+    let fail!: (e: unknown) => void;
+    const promise = new Promise<RestoreReport>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    const restore = vi.spyOn(api, "restore").mockReturnValue(promise);
+    const progress = (message: string) => act(() => emit("restore://progress", { workspace: spider.id, message }));
+    return { report, finish, fail, restore, progress };
+  }
+
+  type User = ReturnType<typeof userEvent.setup>;
+  async function goTo(user: User, name: string) {
+    await user.click(screen.getByText(name, { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: new RegExp(`^${name}`) });
+  }
+
+  /** Starts from Spider's page, or from another one through the palette. */
+  async function startSpider(from = "Spider") {
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    await user.click(await screen.findByText(from, { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: new RegExp(`^${from}`) });
+    if (from === "Spider") await user.keyboard("{Control>}{Enter}{/Control}");
+    // (The Enter must not also press the sidebar button that gets the focus back.)
+    else await user.keyboard("{Control>}k{/Control}restore spider{Enter}");
+    await screen.findByRole("button", { name: "Cancel" });
+    return user;
+  }
+
+  it("is still running on return, with its lines and a working Cancel", async () => {
+    const { restore, progress } = await held();
+    const cancel = vi.spyOn(api, "cancelRestore");
+    const user = await startSpider();
+    await progress("Opening the editor");
+    await goTo(user, "Chess");
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    await progress("Opening the browser");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await goTo(user, "Spider");
+
+    const lines = screen.getAllByRole("listitem").map((l) => l.textContent);
+    expect(lines.filter((l) => l?.startsWith("Opening"))).toEqual(["Opening the editor", "Opening the browser"]);
+    expect(restore).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
+  });
+
+  it("says when it finished elsewhere, and keeps the report until closed", async () => {
+    const { report, finish } = await held();
+    const user = await startSpider();
+    await goTo(user, "Chess");
+    await act(async () => finish(report));
+    expect(await screen.findByText("“Spider” needs attention: 1 problem")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    expect(await screen.findByRole("heading", { name: /^Restore finished/ })).toBeInTheDocument();
+    await goTo(user, "Chess");
+    await goTo(user, "Spider");
+    // The old report doesn't stand in the way of the next restore.
+    expect(screen.getByRole("button", { name: /^Restore Ctrl/ })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await goTo(user, "Chess");
+    await goTo(user, "Spider");
+    expect(screen.queryByRole("heading", { name: /^Restore finished/ })).not.toBeInTheDocument();
+  });
+
+  it("shows on return why it failed while away", async () => {
+    const { fail, restore } = await held();
+    // The page mounts with the request waiting, so StrictMode runs it twice.
+    const user = await startSpider("Chess");
+    await user.click(screen.getByRole("button", { name: "Timeline" }));
+    await act(async () => fail({ code: "conflict", message: "Another restore holds the lock." }));
+    expect(
+      await screen.findByText("“Spider” could not be restored: Another restore holds the lock."),
+    ).toBeInTheDocument();
+    await goTo(user, "Spider");
+    expect(screen.getByText("Another restore holds the lock.")).toBeInTheDocument();
+    expect(restore).toHaveBeenCalledTimes(1);
+  });
+});

@@ -322,7 +322,7 @@ pub(crate) async fn run_restore(
             version: snap.version,
             dry_run,
             cancelled: cancel.load(Ordering::Relaxed),
-            note: snap.payload.notes.last().cloned(),
+            note: snap.payload.own_note().map(str::to_owned),
             overall: run.overall.into(),
             steps: run
                 .steps

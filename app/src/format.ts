@@ -1,4 +1,5 @@
 import type { CaptureStatus } from "./bindings/CaptureStatus";
+import type { RestoreReport } from "./bindings/RestoreReport";
 import type { RestoreStatus } from "./bindings/RestoreStatus";
 
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
@@ -119,7 +120,20 @@ export function friendlyAppName(applicationId: string): string {
 
 /** "6.2 s" or "1 min 12 s" for a restore or switch. */
 export function formatDuration(ms: number): string {
-  const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)} s`;
-  return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  // Rounded first, so 59.96 s is "1 min 0 s" and never "60.0 s", and 119.9 s
+  // is "2 min 0 s" and never "1 min 60 s".
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** How many things in a report went wrong (the same count the switcher's card gives). */
+export function needsAttention(report: RestoreReport): number {
+  const steps = report.steps.filter((s) => s.status !== "success" && s.status !== "skipped").length;
+  const cleanups = report.cleanups
+    .flatMap((c) => c.results)
+    .filter((r) => r.outcome === "still_running" || r.outcome === "failed").length;
+  const commands = report.commands.filter((c) => !c.ok).length;
+  return steps + cleanups + commands + (report.autoSaveProblem ? 1 : 0);
 }

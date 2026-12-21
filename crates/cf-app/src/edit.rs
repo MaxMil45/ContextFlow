@@ -165,7 +165,7 @@ pub fn remove(payload: &SnapshotPayload, what: &[Removal]) -> Result<SnapshotPay
         notes.push(format!("Removed {id}"));
     }
 
-    out.notes.extend(notes);
+    out.add_edit_notes(notes);
     Ok(out)
 }
 
@@ -196,15 +196,12 @@ pub fn remove_from_workspace(
         bail!("this workspace came from an import and is not trusted; trust it first");
     }
     let base = db.get_snapshot(context, version)?;
-    let mut payload = remove(&base.payload, what)?;
+    let payload = remove(&base.payload, what)?;
     let note = payload
         .notes
         .get(base.payload.notes.len()..)
         .unwrap_or_default()
         .join("; ");
-    payload
-        .metadata
-        .insert("edited_by_hand".into(), serde_json::Value::Bool(true));
     let saved = db.create_snapshot_as(
         context,
         payload,
@@ -414,6 +411,24 @@ mod tests {
     fn repository_is_removed() {
         let out = remove(&payload(), &[Removal::Repo("C:\\proj".into())]).unwrap();
         assert!(out.git.is_empty());
+    }
+
+    /// "Where you left off" shows what you wrote, not what was taken out.
+    #[test]
+    fn the_users_note_survives_removing_things() {
+        let mut p = payload();
+        p.notes = vec!["finish the migration test".into()];
+        let once = remove(&p, &[Removal::App("chess".into())]).unwrap();
+        let twice = remove(&once, &[Removal::App("code".into())]).unwrap();
+        assert_eq!(
+            twice.notes,
+            vec!["finish the migration test", "Removed chess", "Removed code"]
+        );
+        assert_eq!(twice.own_note(), Some("finish the migration test"));
+
+        // Without a note there is none to show.
+        let out = remove(&payload(), &[Removal::App("chess".into())]).unwrap();
+        assert_eq!(out.own_note(), None);
     }
 
     #[test]

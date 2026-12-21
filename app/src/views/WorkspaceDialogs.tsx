@@ -5,13 +5,14 @@ import { ConfirmDialog, DeleteWorkspaceDialog, EditWorkspaceDialog, TrustDialog 
 import { PlanItemStatus, PlanSummary } from "../components/CleanupSection";
 import { ExportDialog } from "../components/ExportDialogs";
 import { KeepDialog } from "../components/KeepDialog";
-import { SkeletonText, useToast } from "../components/ui";
+import { Notice, SkeletonText, useToast } from "../components/ui";
 import { friendlyAppName } from "../format";
 import { useCommand } from "../hooks";
 import {
   api,
   type CleanupReport,
   type CleanupTarget,
+  type CommandError,
   type LeaveReport,
   type SnapshotDetail,
   type SnapshotEntry,
@@ -260,6 +261,13 @@ export function WorkspaceDialogs({
   );
 }
 
+/** Nothing unlisted is closed, so a failed preview means nothing will be. */
+function PreviewFailed({ error }: { error: CommandError }) {
+  return (
+    <Notice tone="warn">Couldn't work out what would be closed, so nothing will be: {error.message}</Notice>
+  );
+}
+
 /** Leave the workspace you're in: it is saved first, then its leave rules run. */
 function LeaveDialog({
   workspace,
@@ -307,6 +315,7 @@ function LeaveDialog({
         />
       </label>
       {plan.loading && !plan.data && <SkeletonText lines={2} />}
+      {plan.error && <PreviewFailed error={plan.error} />}
       {closing.length > 0 && plan.data && (
         <>
           <p className="muted small">Its “when I leave” rules will close:</p>
@@ -403,6 +412,7 @@ function ParkDialog({
         </select>
       </label>
       {leaving && plan.loading && !plan.data && <SkeletonText lines={2} />}
+      {leaving && plan.error && <PreviewFailed error={plan.error} />}
       {leaving && closing.length > 0 && plan.data && (
         <>
           <p className="muted small">Its “when I leave” rules will close:</p>

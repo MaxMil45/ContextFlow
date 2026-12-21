@@ -75,6 +75,7 @@ pub(crate) fn detail(s: &Snapshot) -> SnapshotDetail {
             capture_status: s.capture_status.into(),
         },
         notes: p.notes.clone(),
+        own_note: p.own_note().map(str::to_owned),
         applications,
         monitor_count: p.monitors.len() as u32,
         repositories: p.git.iter().map(RepositoryEntry::from).collect(),

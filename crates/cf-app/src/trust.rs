@@ -182,6 +182,16 @@ fn sorted(mut versions: Vec<u32>) -> Vec<u32> {
 
 /// Read the review for `workspace` (a name or id).
 pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
+    review_with(db, workspace, &cf_engine::helper_launch_target)
+}
+
+/// [`review`] with the lookup of the program a helper is started through (it
+/// looks at the disk) as a parameter, for tests.
+fn review_with(
+    db: &Database,
+    workspace: &str,
+    starts_instead: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<TrustReview> {
     let ctx = db.find_context(workspace)?;
 
     type ProgramKey = (String, String, Vec<String>, Option<String>, Option<String>);
@@ -211,11 +221,6 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
             }
             for arg in a.launch_arguments.iter().filter(|x| arg_is_network(x)) {
                 network.insert(format!("{} argument: {arg}", a.application_id));
-            }
-            if let Some(instead) = cf_engine::helper_launch_target(&a.executable_path) {
-                if location_is_network(&instead) {
-                    network.insert(format!("program started instead: {instead}"));
-                }
             }
             programs
                 .entry((
@@ -273,11 +278,15 @@ pub fn review(db: &Database, workspace: &str) -> anyhow::Result<TrustReview> {
                     versions,
                 )| {
                     Program {
-                        // Review must never probe an unapproved network share.
+                        // Review must never probe an unapproved network share:
+                        // looking for a file on one hands this computer's
+                        // sign-in details to it. (A program started instead is
+                        // always in the same folders, so it needs no check of
+                        // its own.)
                         starts_instead: if location_is_network(&executable_path) {
                             None
                         } else {
-                            cf_engine::helper_launch_target(&executable_path)
+                            starts_instead(&executable_path)
                         },
                         application_id,
                         executable_path,
@@ -484,6 +493,31 @@ mod tests {
             .find(|p| p.application_id == "plain")
             .unwrap();
         assert_eq!(plain.starts_instead, None);
+    }
+
+    /// Merely looking for a file on a share signs in to that computer.
+    #[test]
+    fn the_review_never_looks_at_a_network_path() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Imported", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![
+                program("foo", r"\\evil\share\app\foohelper.exe", None),
+                program("bar", "//evil/share/app/barhelper.exe", None),
+                program("local", r"C:\Apps\localhelper.exe", None),
+            ],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        let looked = std::cell::RefCell::new(Vec::new());
+        let review = review_with(&db, "Imported", &|p| {
+            looked.borrow_mut().push(p.to_string());
+            None
+        })
+        .unwrap();
+        assert_eq!(*looked.borrow(), vec![r"C:\Apps\localhelper.exe"]);
+        assert_eq!(review.network_paths.len(), 2);
     }
 
     #[test]

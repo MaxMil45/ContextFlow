@@ -3,7 +3,12 @@ import type { ApplicationEntry } from "./ApplicationEntry";
 import type { CaptureStatus } from "./CaptureStatus";
 import type { RepositoryEntry } from "./RepositoryEntry";
 
-export type SnapshotDetail = { notes: Array<string>, applications: Array<ApplicationEntry>, monitorCount: number, repositories: Array<RepositoryEntry>, 
+export type SnapshotDetail = { notes: Array<string>, 
+/**
+ * The last note the user wrote, without the "Removed …" lines that taking
+ * things out adds to `notes`.
+ */
+ownNote: string | null, applications: Array<ApplicationEntry>, monitorCount: number, repositories: Array<RepositoryEntry>, 
 /**
  * Saved automatically when switching away or leaving.
  */

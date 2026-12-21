@@ -14,7 +14,7 @@ import { AppIcon, ErrorBanner } from "./ui";
 export function KeepDialog({
   workspace,
   label,
-  snapshot,
+  snapshot: shown,
   onSaved,
   onClose,
 }: {
@@ -24,6 +24,9 @@ export function KeepDialog({
   onSaved: (done: RemovedOutcome) => void;
   onClose: () => void;
 }) {
+  // The version the dialog opened with: a save made meanwhile (quick capture,
+  // a checkpoint) must not move the ticks onto other tabs and windows.
+  const [snapshot] = useState(shown);
   // What is unticked, as keys; nothing is unticked to begin with.
   const [off, setOff] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);

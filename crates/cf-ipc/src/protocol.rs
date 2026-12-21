@@ -194,6 +194,10 @@ pub struct RestoreSummary {
     /// The note saved with the snapshot.
     #[serde(default)]
     pub note: Option<String>,
+    /// How long the restore still waited for a cleanup after the windows were
+    /// in place. Not part of the time the workspace took to be ready.
+    #[serde(default)]
+    pub cleanup_wait_ms: u64,
     /// Progress lines, when the work ran in the agent (in-process they are
     /// shown live instead).
     #[serde(default)]
@@ -278,6 +282,9 @@ pub struct LeaveSummary {
     pub workspace: Option<String>,
     #[serde(default)]
     pub saved: Saved,
+    /// Saving it failed, so it was not left: it is still the active one.
+    #[serde(default)]
+    pub still_active: bool,
     /// `None` when it has no "when leaving" rules.
     #[serde(default)]
     pub cleanup: Option<Cleanup>,
@@ -544,6 +551,7 @@ mod tests {
                     }],
                 }],
                 note: Some("n".into()),
+                cleanup_wait_ms: 1200,
                 commands: vec![CommandOutcome {
                     phase: "start".into(),
                     workspace: "A".into(),

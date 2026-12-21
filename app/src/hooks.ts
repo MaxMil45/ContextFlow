@@ -54,7 +54,7 @@ export function useQueuedSave<T>(
   loaded: AsyncState<T>,
   write: (next: T) => Promise<unknown>,
   onError: (e: unknown) => void,
-): { data: T | undefined; save: (next: T) => Promise<void>; saving: boolean; revision: number } {
+): { data: T | undefined; save: (next: T) => Promise<boolean>; saving: boolean; revision: number } {
   const [draft, setDraft] = useState<T>();
   // Writes not finished yet, and how many batches of writes have finished:
   // what depends on the saved data (a preview) waits for and follows them.
@@ -72,9 +72,13 @@ export function useQueuedSave<T>(
     setSaving(true);
     const run = chain.current.then(() => write(next));
     chain.current = run.catch(() => undefined);
+    // Resolves to whether the write worked (a failure also goes to `onError`).
     return run.then(
-      () => undefined,
-      (e) => onError(e),
+      () => true,
+      (e) => {
+        onError(e);
+        return false;
+      },
     ).finally(() => {
       if (--pending.current === 0) {
         setSaving(false);

@@ -439,7 +439,11 @@ mod tests {
         std::fs::rename(dir.path().join("plain.lnk"), &accented).unwrap();
 
         let found = find_for_workspace("some-id", Some(dir.path())).unwrap();
-        assert_eq!(found, [accented]);
+        // PowerShell may spell out a short folder name (`RUNNER~1`), so compare
+        // the files themselves. A garbled name would not resolve at all.
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(real(&found[0]), real(&accented));
     }
 
     #[test]

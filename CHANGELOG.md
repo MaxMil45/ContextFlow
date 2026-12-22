@@ -6,6 +6,13 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A calmer look for the app, the switcher and the notification card: neutral
+  greys, thin borders instead of shadows, and colour kept for the main action
+  and for status. The app, window and monitor counts moved from three tiles
+  into the heading of **What comes back**, so the list sits higher.
+
 ## [0.2.2] - 2026-12-21
 
 ### Security

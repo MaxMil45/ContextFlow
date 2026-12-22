@@ -1,4 +1,4 @@
-import { Play, Square, Terminal, Trash2 } from "lucide-react";
+import { Play, Square, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { useCommand, useQueuedSave } from "../hooks";
@@ -68,9 +68,7 @@ export function CommandsSection({ workspace, trusted }: { workspace: string; tru
     <section className="card">
       <header className="card-header">
         <div>
-          <h3>
-            <Terminal size={15} aria-hidden /> Start and stop commands
-          </h3>
+          <h3>Start and stop commands</h3>
           <p className="muted small">
             Programs ContextFlow runs for you, exactly as written: never through a shell, never as administrator,
             and only for workspaces you created or approved. They stay on this computer and are never exported.

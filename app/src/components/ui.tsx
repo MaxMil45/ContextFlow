@@ -207,31 +207,24 @@ export function WorkspaceDot({ id, name }: { id: string; name: string }) {
   );
 }
 
-type AppCategory = "browser" | "editor" | "terminal" | "chat" | "media" | "git";
-
-const APP_ICONS: Array<[RegExp, LucideIcon, AppCategory]> = [
-  [/^(chrome|msedge|firefox|brave|opera|vivaldi|arc)$/, Globe, "browser"],
-  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64|sublime_text|notepad\+\+|zed)$/, Code2, "editor"],
-  [/^(windowsterminal|wt|powershell|pwsh|cmd|wezterm|alacritty|warp|conhost)$/, Terminal, "terminal"],
-  [/^(discord|slack|teams|ms-teams|telegram|whatsapp|claude)$/, MessageSquare, "chat"],
-  [/^(spotify|vlc|musicbee)$/, Music2, "media"],
-  [/^(github desktop|githubdesktop|gitkraken|sourcetree)$/, FolderGit2, "git"],
+const APP_ICONS: Array<[RegExp, LucideIcon]> = [
+  [/^(chrome|msedge|firefox|brave|opera|vivaldi|arc)$/, Globe],
+  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64|sublime_text|notepad\+\+|zed)$/, Code2],
+  [/^(windowsterminal|wt|powershell|pwsh|cmd|wezterm|alacritty|warp|conhost)$/, Terminal],
+  [/^(discord|slack|teams|ms-teams|telegram|whatsapp|claude)$/, MessageSquare],
+  [/^(spotify|vlc|musicbee)$/, Music2],
+  [/^(github desktop|githubdesktop|gitkraken|sourcetree)$/, FolderGit2],
 ];
 
-function appMeta(applicationId: string): [LucideIcon, AppCategory | undefined] {
-  const id = applicationId.toLowerCase();
-  const match = APP_ICONS.find(([re]) => re.test(id));
-  return match ? [match[1], match[2]] : [AppWindow, undefined];
-}
-
 export function appIcon(applicationId: string): LucideIcon {
-  return appMeta(applicationId)[0];
+  const id = applicationId.toLowerCase();
+  return APP_ICONS.find(([re]) => re.test(id))?.[1] ?? AppWindow;
 }
 
 export function AppIcon({ applicationId }: { applicationId: string }) {
-  const [Icon, cat] = appMeta(applicationId);
+  const Icon = appIcon(applicationId);
   return (
-    <span className="app-icon" data-cat={cat} aria-hidden>
+    <span className="app-icon" aria-hidden>
       <Icon size={16} />
     </span>
   );

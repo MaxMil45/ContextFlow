@@ -421,6 +421,7 @@ export function WorkspaceView({
                 workspace={id}
                 label={name}
                 disabled={workspace.isArchived || !workspace.isTrusted}
+                first={!workspace.latest}
                 captureHotkey={captureHotkey}
                 openKey={captureKey}
                 onOpenKeyHandled={() => setCaptureKey(undefined)}

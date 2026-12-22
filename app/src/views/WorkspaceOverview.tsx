@@ -1,4 +1,4 @@
-import { AppWindow, Camera, Clock, GitBranch, LayoutGrid, Monitor, X } from "lucide-react";
+import { Camera, Clock, GitBranch, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { CaptureReview } from "../components/CaptureReview";
@@ -56,39 +56,15 @@ export function Overview({
         </div>
       </section>
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="stat-icon" aria-hidden>
-            <AppWindow size={16} />
-          </span>
-          <div className="stat-body">
-            <div className="stat-value">{snapshot.applications.length}</div>
-            <div className="stat-label">{snapshot.applications.length === 1 ? "App" : "Apps"}</div>
-          </div>
-        </div>
-        <div className="stat">
-          <span className="stat-icon" aria-hidden>
-            <LayoutGrid size={16} />
-          </span>
-          <div className="stat-body">
-            <div className="stat-value">{windows}</div>
-            <div className="stat-label">{windows === 1 ? "Window" : "Windows"}</div>
-          </div>
-        </div>
-        <div className="stat">
-          <span className="stat-icon" aria-hidden>
-            <Monitor size={16} />
-          </span>
-          <div className="stat-body">
-            <div className="stat-value">{snapshot.monitorCount}</div>
-            <div className="stat-label">{snapshot.monitorCount === 1 ? "Monitor" : "Monitors"}</div>
-          </div>
-        </div>
-      </div>
-
       <section className="card">
         <header className="card-header">
-          <h3>What comes back</h3>
+          <div>
+            <h3>What comes back</h3>
+            <p className="muted small num">
+              {plural(snapshot.applications.length, "app")}, {plural(windows, "window")} on{" "}
+              {plural(snapshot.monitorCount, "monitor")}
+            </p>
+          </div>
           {canEdit && (
             <button
               className="ghost small"
@@ -110,7 +86,7 @@ export function Overview({
                   <span className="mono repo-path" title={r.path}>
                     {r.path}
                   </span>
-                  <Badge tone="accent">{r.branch ?? "detached"}</Badge>
+                  <Badge tone="muted">{r.branch ?? "detached"}</Badge>
                   <span className="muted small">
                     {r.staged} staged, {r.modified} modified, {r.untracked} untracked
                   </span>
@@ -175,6 +151,7 @@ export function CaptureCard({
   workspace,
   label,
   disabled,
+  first,
   captureHotkey,
   openKey,
   onOpenKeyHandled,
@@ -183,6 +160,8 @@ export function CaptureCard({
   workspace: string;
   label: string;
   disabled: boolean;
+  /** Nothing is saved yet, so capturing is the main thing to do here. */
+  first: boolean;
   captureHotkey?: string;
   /** Changes to open the review (the tray's "Capture current…"). */
   openKey?: number;
@@ -216,7 +195,7 @@ export function CaptureCard({
             )}
           </p>
         </div>
-        <button className="primary" disabled={disabled} onClick={() => setOpen(true)}>
+        <button className={first ? "primary" : undefined} disabled={disabled} onClick={() => setOpen(true)}>
           <Camera size={15} aria-hidden /> Capture…
         </button>
       </div>
@@ -348,7 +327,7 @@ export function SaveModeCard({ workspace, onChanged }: { workspace: WorkspaceSum
       {saving && (
         <div className="choice-list" role="radiogroup" aria-label="How a save is reported">
           {SAVE_STYLES.map((o) => (
-            <label key={o.mode} className={`choice${workspace.saveMode === o.mode ? " selected" : ""}`}>
+            <label key={o.mode} className="choice">
               <input
                 type="radio"
                 name={`save-mode-${workspace.id}`}

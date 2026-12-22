@@ -1,4 +1,4 @@
-import { Eye, EyeOff, KeyRound, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { useCommand } from "../hooks";
@@ -99,9 +99,7 @@ export function EnvSection({ workspace, trusted }: { workspace: string; trusted:
     <section className="card">
       <header className="card-header">
         <div>
-          <h3>
-            <KeyRound size={15} aria-hidden /> Environment variables
-          </h3>
+          <h3>Environment variables</h3>
           <p className="muted small">
             Passed to terminals, editors and start/stop commands ContextFlow starts for this workspace (best effort
             for Windows Terminal). Already-running apps keep their current environment, and later windows of an app

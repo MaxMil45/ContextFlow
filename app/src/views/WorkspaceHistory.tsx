@@ -1,4 +1,4 @@
-import { Clock, GitCompareArrows, History, Pin, PinOff, Trash2 } from "lucide-react";
+import { GitCompareArrows, History, Pin, PinOff, Trash2 } from "lucide-react";
 
 import { Badge, Empty, ErrorBanner, SkeletonList, SkeletonText } from "../components/ui";
 import {
@@ -41,9 +41,7 @@ export function WorkspaceHistoryTab({
     <div className="columns">
       <section className="card">
         <header className="card-header">
-          <h3>
-            <History size={15} aria-hidden /> Saved versions
-          </h3>
+          <h3>Saved versions</h3>
           {(history.data?.length ?? 0) > 1 && (
             <button
               className="ghost small"
@@ -215,9 +213,7 @@ function RecentRestores({ workspace, refreshKey }: { workspace: string; refreshK
   return (
     <section className="card span-2">
       <header className="card-header">
-        <h3>
-          <Clock size={15} aria-hidden /> Recent restores
-        </h3>
+        <h3>Recent restores</h3>
       </header>
       {runs.error && <ErrorBanner error={runs.error} />}
       {runs.loading && !runs.data && <SkeletonList rows={2} />}

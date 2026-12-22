@@ -70,7 +70,7 @@ export function TimelineView({ onGoTo }: { onGoTo: (workspaceId: string) => void
                 const Icon = ICONS[e.kind as keyof typeof ICONS] ?? History;
                 return (
                   <li key={`${e.at}-${i}`} className="timeline-event">
-                    <span className="app-icon timeline-icon" data-kind={e.kind} aria-hidden>
+                    <span className="app-icon" aria-hidden>
                       <Icon size={15} />
                     </span>
                     <span className="timeline-event-text">

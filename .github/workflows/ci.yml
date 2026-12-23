@@ -6,6 +6,8 @@ on:
   pull_request:
   # Called by the release workflow: a tag only publishes if all of this passes.
   workflow_call:
+  # By hand (Actions > CI > Run workflow): also builds the installer.
+  workflow_dispatch:
 
 # Nothing here writes to the repository.
 permissions:
@@ -85,14 +87,6 @@ jobs:
         working-directory: app
         run: npm run typecheck
 
-      - name: Build release CLI
-        run: cargo build --release -p cf-cli --locked
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: contextflow-windows-x64
-          path: target/release/contextflow.exe
-
   site:
     name: website build
     runs-on: ubuntu-latest
@@ -171,8 +165,11 @@ jobs:
         shell: pwsh
         run: cargo "+$env:MSRV" check --workspace --all-targets --locked
 
+  # Half of the time CI took, so only when it is started by hand. The release
+  # workflow builds the installer itself, before it publishes anything.
   installer:
     name: installer (Windows, per-user NSIS)
+    if: github.event_name == 'workflow_dispatch'
     needs: check
     runs-on: windows-latest
     steps:

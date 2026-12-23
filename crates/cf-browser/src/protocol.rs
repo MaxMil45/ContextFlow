@@ -139,6 +139,11 @@ pub struct LiveWindow {
     /// Win32 window-title matching still finds the window's web tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_title: Option<String>,
+    /// The active tab was left out for privacy (its address or title is on one
+    /// of the person's lists), so its title can't be used to find the window.
+    /// Says only that, never which page it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_hidden: bool,
     pub tabs: Vec<LiveTab>,
 }
 
@@ -225,6 +230,7 @@ pub fn sanitize(msg: IncomingMessage, now: DateTime<Utc>) -> Result<LiveState, P
                 },
                 bounds: w.bounds.and_then(clean_bounds),
                 active_title,
+                title_hidden: false,
                 tabs: w
                     .tabs
                     .into_iter()

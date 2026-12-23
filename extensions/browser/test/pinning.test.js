@@ -24,6 +24,7 @@ const chrome = {
     getAll: async () => [{ incognito: false, tabs }],
     onCreated: ev("wc"),
     onRemoved: ev("wr"),
+    onBoundsChanged: ev("wb"),
   },
   tabs: {
     get: async (id) => {
@@ -434,7 +435,7 @@ vm.runInContext(src, ctx);
           set: async (obj) => Object.assign(sessionStore, JSON.parse(JSON.stringify(obj))),
         },
       },
-      windows: { getAll: async () => [{ incognito: false, tabs: swTabs }], onCreated: ev("wc2"), onRemoved: ev("wr2") },
+      windows: { getAll: async () => [{ incognito: false, tabs: swTabs }], onCreated: ev("wc2"), onRemoved: ev("wr2"), onBoundsChanged: ev("wb2") },
       tabs: {
         update: async (id, props) => {
           swUpdates.push([id, props.pinned]);
@@ -522,6 +523,10 @@ vm.runInContext(src, ctx);
       posted[1].windows[0].tabs.some((t) => t.url === "https://burst.example/"),
       "trailing push includes latest burst tab",
     );
+    await new Promise((r) => setTimeout(r, 300));
+    listeners.wb.forEach((f) => f());
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(posted.length, 3, "a moved window is reported at once");
   }
 
   console.log("extension pinning and groups: all checks passed");

@@ -109,10 +109,28 @@ pub struct MatchResult {
     pub unmatched_live: usize,
 }
 
+/// How well a desktop window's title fits a live window: better is greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct TitleFit {
+    /// The tab's title ends where the browser adds its own part, so it is the
+    /// whole title and not just the beginning of another page's.
+    whole: bool,
+    /// Length of the tab's title: the longer one says more.
+    length: usize,
+}
+
 /// Window titles look like `<active tab title> - Google Chrome` (Edge adds
 /// "and N more pages" and the profile), so a desktop window matches a live
-/// window when its title starts with that window's active-tab title.
-fn title_matches(win_title: &str, live: &LiveWindow) -> bool {
+/// window when its title starts with that window's active-tab title. `None`
+/// when it doesn't.
+///
+/// "Google" is also how "Google Docs - Google Chrome" starts. Such a match is
+/// kept, because a title may be cut short or a translated browser may add its
+/// part differently, but it only counts when nothing fits better.
+fn title_fit(win_title: &str, live: &LiveWindow) -> Option<TitleFit> {
+    if live.title_hidden {
+        return None;
+    }
     let title = live
         .active_title
         .as_deref()
@@ -124,9 +142,19 @@ fn title_matches(win_title: &str, live: &LiveWindow) -> bool {
                 .or_else(|| live.tabs.first())
                 .map(|t| t.title.as_str())
         });
-    let Some(title) = title else { return false };
-    let wanted = title.trim().to_lowercase();
-    !wanted.is_empty() && win_title.trim().to_lowercase().starts_with(&wanted)
+    let wanted = title?.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let win_title = win_title.trim().to_lowercase();
+    let rest = win_title.strip_prefix(&wanted)?;
+    let more_pages = rest
+        .strip_prefix(" and ")
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    Some(TitleFit {
+        whole: rest.is_empty() || rest.starts_with(" - ") || more_pages,
+        length: wanted.chars().count(),
+    })
 }
 
 /// A browser window as found by the Windows API.
@@ -155,12 +183,49 @@ fn distance(live: &LiveWindow, desktop: &DesktopWindow) -> i64 {
     }
 }
 
-/// Attach live tabs to the desktop windows of one browser.
+/// Which live window belongs to each desktop window, as indexes into `live`.
 ///
-/// A desktop window matches a live window by title. When several live windows
-/// have a matching title (e.g. two windows both showing "Same"), the one
-/// nearest to the desktop window's position is used; with no position
-/// information the first one wins, as before.
+/// The best title matches are paired first, over all windows, so a window that
+/// only half fits never takes the tabs of one that fits exactly. Between equal
+/// titles (two windows both showing "Same") the nearest pair wins; with no
+/// position information, the first.
+///
+/// A window whose active tab is private has no title to go by. Those are
+/// paired last, by position, with the desktop windows still without tabs.
+fn pair_windows(desktop: &[DesktopWindow], live: &[&LiveWindow]) -> Vec<Option<usize>> {
+    use std::cmp::Reverse;
+
+    let every_pair = || (0..desktop.len()).flat_map(|d| (0..live.len()).map(move |l| (d, l)));
+    let mut by_title: Vec<_> = every_pair()
+        .filter_map(|(d, l)| {
+            let fit = title_fit(&desktop[d].title, live[l])?;
+            Some((Reverse(fit), distance(live[l], &desktop[d]), d, l))
+        })
+        .collect();
+    by_title.sort_unstable();
+    let mut by_position: Vec<_> = every_pair()
+        .filter(|&(_, l)| live[l].title_hidden)
+        .map(|(d, l)| (distance(live[l], &desktop[d]), d, l))
+        .collect();
+    by_position.sort_unstable();
+
+    let mut paired = vec![None; desktop.len()];
+    let mut used = vec![false; live.len()];
+    let best_first = by_title
+        .into_iter()
+        .map(|(_, _, d, l)| (d, l))
+        .chain(by_position.into_iter().map(|(_, d, l)| (d, l)));
+    for (d, l) in best_first {
+        if paired[d].is_none() && !used[l] {
+            paired[d] = Some(l);
+            used[l] = true;
+        }
+    }
+    paired
+}
+
+/// Attach live tabs to the desktop windows of one browser (see
+/// [`pair_windows`] for how they are matched).
 ///
 /// `desktop` are that browser's desktop windows as captured. `excluded` are
 /// case-insensitive substrings; matching tabs are dropped. `profile_of` turns
@@ -182,19 +247,12 @@ pub fn match_windows(
         })
         .filter(|(_, w)| !w.tabs.is_empty())
         .collect();
-    let mut used = vec![false; candidates.len()];
+    let live_windows: Vec<&LiveWindow> = candidates.iter().map(|(_, w)| *w).collect();
+    let paired = pair_windows(desktop, &live_windows);
     let mut windows = Vec::new();
 
-    for win in desktop {
-        let title = &win.title;
-        // `min_by_key` keeps the first of equal distances.
-        let Some(i) = (0..candidates.len())
-            .filter(|&i| !used[i] && title_matches(title, candidates[i].1))
-            .min_by_key(|&i| distance(candidates[i].1, win))
-        else {
-            continue;
-        };
-        used[i] = true;
+    for (win, live_index) in desktop.iter().zip(&paired) {
+        let Some(i) = *live_index else { continue };
         let (profile, live_window) = &candidates[i];
         let kept: Vec<(bool, SavedTab)> = live_window
             .tabs
@@ -219,7 +277,7 @@ pub fn match_windows(
             continue;
         }
         windows.push(SavedWindow {
-            window_title: title.clone(),
+            window_title: win.title.clone(),
             active_tab: kept.iter().position(|(active, _)| *active),
             tabs: kept.into_iter().map(|(_, t)| t).collect(),
             profile: profile.clone(),
@@ -231,7 +289,7 @@ pub fn match_windows(
             browser: browser.into(),
             windows,
         },
-        unmatched_live: used.iter().filter(|u| !**u).count(),
+        unmatched_live: candidates.len() - paired.iter().flatten().count(),
     }
 }
 
@@ -279,6 +337,7 @@ mod tests {
             focused: false,
             bounds: None,
             active_title: None,
+            title_hidden: false,
             state: "normal".into(),
             tabs: tabs
                 .iter()
@@ -486,6 +545,77 @@ mod tests {
         assert_eq!(r.state.windows.len(), 2);
         assert_eq!(r.state.windows[0].tabs[0].url, "https://right.example");
         assert_eq!(r.state.windows[1].tabs[0].url, "https://left.example");
+        assert_eq!(r.unmatched_live, 0);
+    }
+
+    #[test]
+    fn a_title_that_starts_another_title_does_not_take_its_tabs() {
+        let l = live(vec![
+            live_window(&[("https://www.google.com/", "Google", true)]),
+            live_window(&[("https://docs.google.com/", "Google Docs", true)]),
+        ]);
+        for order in [[0, 1], [1, 0]] {
+            let titles = ["Google Docs - Google Chrome", "Google - Google Chrome"];
+            let urls = ["https://docs.google.com/", "https://www.google.com/"];
+            let desktop = desk(&order.map(|i: usize| titles[i].to_string()));
+            let r = match_windows("chrome", &desktop, &l, &[], &|_| None);
+            let got: Vec<_> = r.state.windows.iter().map(|w| &*w.tabs[0].url).collect();
+            assert_eq!(got, order.map(|i| urls[i]));
+            assert_eq!(r.unmatched_live, 0);
+        }
+        // Also when the longer title has the browser's own separator in it.
+        let l = live(vec![
+            live_window(&[("https://a.example/", "Notes", true)]),
+            live_window(&[("https://b.example/", "Notes - Monday", true)]),
+        ]);
+        let desktop = desk(&[
+            "Notes - Monday - Google Chrome".to_string(),
+            "Notes - Google Chrome".to_string(),
+        ]);
+        let r = match_windows("chrome", &desktop, &l, &[], &|_| None);
+        assert_eq!(r.state.windows[0].tabs[0].url, "https://b.example/");
+        assert_eq!(r.state.windows[1].tabs[0].url, "https://a.example/");
+    }
+
+    #[test]
+    fn a_title_with_an_unknown_ending_still_matches() {
+        // Edge in German: "Start und 2 weitere Seiten - ...".
+        let l = live(vec![live_window(&[("https://a.example/", "Start", true)])]);
+        let desktop = desk(&["Start und 2 weitere Seiten - Microsoft Edge".to_string()]);
+        let r = match_windows("msedge", &desktop, &l, &[], &|_| None);
+        assert_eq!(r.state.windows.len(), 1);
+    }
+
+    #[test]
+    fn a_window_whose_active_tab_is_private_is_found_by_position() {
+        let mut hidden = at(
+            live_window(&[("https://keep.example/", "Keep", false)]),
+            1000,
+            0,
+        );
+        hidden.title_hidden = true;
+        let other = at(live_window(&[("https://ok.example/", "Ok", true)]), 0, 0);
+        let l = live(vec![hidden, other]);
+        let desktop = vec![
+            // Not reported by the extension (an incognito window, say).
+            desktop_window("Something else - Google Chrome", 300, 300, 1.0),
+            desktop_window("Ok - Google Chrome", 990, 0, 1.0),
+            desktop_window("Inbox - Google Chrome", 1000, 0, 1.0),
+        ];
+        let r = match_windows("chrome", &desktop, &l, &[], &|_| None);
+        let got: Vec<_> = r
+            .state
+            .windows
+            .iter()
+            .map(|w| (&*w.window_title, &*w.tabs[0].url, w.active_tab))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Ok - Google Chrome", "https://ok.example/", Some(0)),
+                ("Inbox - Google Chrome", "https://keep.example/", None),
+            ]
+        );
         assert_eq!(r.unmatched_live, 0);
     }
 

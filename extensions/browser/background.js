@@ -634,6 +634,8 @@ for (const ev of [
   chrome.tabs.onReplaced,
   chrome.windows.onCreated,
   chrome.windows.onRemoved,
+  // A window moved or resized: its place is what tells two alike windows apart.
+  chrome.windows.onBoundsChanged,
 ]) {
   ev.addListener(schedulePush);
 }

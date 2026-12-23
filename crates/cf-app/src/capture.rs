@@ -450,6 +450,17 @@ pub fn filter_live_tabs(
         .collect();
     let private = |title: &str| rules.title_is_hidden(title) || rules.title_is_excluded(title);
     for window in &mut state.windows {
+        // An excluded title leaves the whole window out of the capture, so its
+        // other tabs have no window to go with either.
+        let active = window.tabs.iter().find(|t| t.active);
+        if (window.active_title.iter())
+            .chain(active.map(|t| &t.title))
+            .any(|t| rules.title_is_excluded(t))
+        {
+            window.active_title = None;
+            window.tabs.clear();
+            continue;
+        }
         let mut hide_active = window.active_title.as_deref().is_some_and(private);
         window.tabs.retain(|tab| {
             let url = tab.url.to_lowercase();
@@ -459,6 +470,7 @@ pub fn filter_live_tabs(
         });
         if hide_active {
             window.active_title = None;
+            window.title_hidden = true;
         }
     }
 }
@@ -553,9 +565,60 @@ mod tests {
         assert_eq!(state.windows[0].active_title, None);
         assert_eq!(state.windows[0].tabs.len(), 1);
         assert_eq!(state.windows[0].tabs[0].title, "Keep");
+        // Filtered again at capture time, after the host stored it: the window
+        // must still be known as one that lost its title.
+        filter_live_tabs(&mut state, &cfg.browser, &cfg.capture);
+        assert!(state.windows[0].title_hidden);
         cfg.browser.capture_tabs = false;
         filter_live_tabs(&mut state, &cfg.browser, &cfg.capture);
         assert!(state.windows.is_empty());
+    }
+
+    /// Hiding the tab in front used to lose every tab of its window: without
+    /// its title, the window couldn't be matched to one on the desktop.
+    #[test]
+    fn a_private_tab_in_front_does_not_lose_the_other_tabs() {
+        let live = |active: &str| -> cf_browser::LiveState {
+            serde_json::from_value(serde_json::json!({
+                "browser":"chrome", "profile_id":"p", "updated_at":"2026-01-01T00:00:00Z",
+                "windows":[{"focused":true, "state":"normal", "active_title":active, "tabs":[
+                    {"title":active,"url":"https://mail.google.com/","active":true,"pinned":false},
+                    {"title":"Docs","url":"https://docs.rs/","active":false,"pinned":false},
+                    {"title":"News","url":"https://news.example/","active":false,"pinned":false}
+                ]}]
+            }))
+            .unwrap()
+        };
+        let desktop = [cf_browser::saved::DesktopWindow {
+            title: "Inbox - Google Chrome".into(),
+            x: 0,
+            y: 0,
+            scale: 1.0,
+        }];
+        let saved_tabs = |cfg: &cf_config::Config| {
+            let mut state = live("Inbox");
+            filter_live_tabs(&mut state, &cfg.browser, &cfg.capture);
+            cf_browser::saved::match_windows("chrome", &desktop, &[state], &[], &|_| None)
+                .state
+                .windows
+                .into_iter()
+                .flat_map(|w| w.tabs)
+                .map(|t| t.title)
+                .collect::<Vec<_>>()
+        };
+        let mut by_url = cf_config::Config::default();
+        by_url.browser.excluded_url_patterns = vec!["mail.google.com".into()];
+        assert_eq!(saved_tabs(&by_url), ["Docs", "News"]);
+
+        let mut by_title = cf_config::Config::default();
+        by_title.capture.hidden_title_patterns = vec!["inbox".into()];
+        assert_eq!(saved_tabs(&by_title), ["Docs", "News"]);
+
+        // An excluded title leaves out the window itself, so its tabs must not
+        // end up in another window.
+        let mut excluded = cf_config::Config::default();
+        excluded.capture.excluded_title_patterns = vec!["inbox".into()];
+        assert!(saved_tabs(&excluded).is_empty());
     }
 
     #[test]

@@ -213,6 +213,7 @@ mod tests {
                 focused: true,
                 bounds: None,
                 active_title: None,
+                title_hidden: false,
                 state: "normal".into(),
                 tabs: urls
                     .iter()

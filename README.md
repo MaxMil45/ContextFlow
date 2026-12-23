@@ -128,14 +128,14 @@ The app (see [app/README.md](app/README.md)) does everything the command line do
 * **Leave a note:** the switcher and Leave have an optional note box; the note is saved with the workspace you leave and shown first when you come back (`contextflow leave --note "..."`).
 * **Always-on apps:** apps you use everywhere (music, chat) are never saved into a workspace and never closed by Focus rules (Settings → Capture).
 * **A layout per display setup:** capture once docked and once on the laptop screen; restore uses the newest layout saved with the screens connected now. A pinned version always wins.
-* **File Explorer folders** reopen where they were, like VS Code folders and Visual Studio solutions.
-* **Health check:** Settings → Advanced (or `contextflow doctor`) checks the database, backups, the browser extension, shortcuts and more, and can save a diagnostics report for bug reports. The database is copied next to itself before any update changes its schema.
+* **File Explorer folders** reopen where they were (for a window with several tabs, the folder of the tab in front), like VS Code folders and Visual Studio solutions.
+* **Health check:** Settings → Advanced (or `contextflow doctor`) checks the database, backups, the browser extension, shortcuts and more, and can save a diagnostics report for bug reports. The database is copied next to itself before any update changes its schema. **Settings → Your data → Restore a backup…** (or `contextflow restore-backup FILE --yes`) goes back to a backup, keeping a copy of what you have now.
 * **Park and resume:** Park puts the workspace you're in aside (with a note) to deal with something else; Resume (sidebar, tray or Ctrl+K) brings you straight back, even through several interruptions.
 * **Timeline:** every switch, park, resume and leave, with your notes and a way back.
 * **Start and stop commands** per workspace (Focus rules tab): start a dev server or containers when you enter, stop them when you leave. Run exactly as written (never through a shell, never elevated), only for workspaces you created or approved, and never exported. They are also how to open a particular project in an app that is already running, such as an Obsidian vault (`Obsidian.exe "obsidian://open?vault=Work"`): see [docs/COMMANDS.md](docs/COMMANDS.md#opening-a-specific-project-in-a-one-window-app-obsidian-vaults-and-similar).
 * **Search what you saved:** Ctrl+K also finds tabs, folders, notes and branches inside your workspaces.
 * **JetBrains IDEs** (IntelliJ, PyCharm, CLion, WebStorm, Rider...) reopen their projects.
-* **Privacy:** keep chosen window titles private (stored as "(hidden)"), and protect exports with a passphrase (AES-256-GCM, Argon2id). CLI: `export --encrypt` with `CONTEXTFLOW_PASSPHRASE`.
+* **Privacy:** keep chosen window titles private (stored as "(hidden)", and browser tabs with such a title are not saved), and protect exports with a passphrase (AES-256-GCM, Argon2id). CLI: `export --encrypt` with `CONTEXTFLOW_PASSPHRASE`.
 * **Keyboard first:** **Ctrl+K** finds any workspace or action, **Ctrl+N** creates one, **Ctrl+1…9** jumps between them, **Ctrl+Enter** restores, **F2** renames, **Ctrl+,** opens Settings.
 * **Dashboard and restore:** your workspaces with their last version, a Preview restore (preflight), live progress, Cancel, and Retry for anything that didn't come back. A Windows notification tells you when it finishes.
 * **Quick capture:** press **Ctrl+Alt+X** (change it in Settings, or turn it off) from anywhere and the workspace you're in is saved in the background, with no window in the way. A small card in the corner of the screen confirms it at once ("Saving…", then "Saved “Focus” v3 · 7 programs") and fades away; it never takes focus or blocks clicks. The tray's **Capture now** does the same. With no active workspace it saves into the one you used last.
@@ -143,7 +143,7 @@ The app (see [app/README.md](app/README.md)) does everything the command line do
 * **History and compare:** the compare button on a version shows what changed since the one before it, or compare a version with your screen right now. Advice about what restoring would do comes first.
 * **Workspace management:** edit the name and description (its desktop icon is renamed too), archive with undo, delete (optionally exporting a copy first, and with its desktop icon), pin a version, delete a version, take an app out of what a workspace brings back (the **×** on its row, or **Choose what to keep…** for single tabs, folders and repositories, saves a new version without it; the old one stays in History), see recent restores, approve imported workspaces, export and import.
 * **Settings:** what is captured and excluded, browser tabs and the extension setup, timeouts, how long history is kept, notifications, close-to-tray and start with Windows. Saved into `config.toml`.
-* **Your data:** back up, check integrity, export and import, from the Settings screen.
+* **Your data:** back up, restore a backup, check integrity, export and import, from the Settings screen.
 
 ## More about saving and restoring
 
@@ -167,7 +167,7 @@ extension folder**. Without the installer, run:
 contextflow browser install
 ```
 
-Then in Chrome or Edge open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked** and choose that folder. `contextflow browser status` should then say the extension is connected. After that, `capture` saves each browser window's tabs and the desktop icon reopens them. The extension sees only tab addresses and titles; it cannot read cookies, history, passwords or page content, and it ignores private windows. Keep a tab out of saves with `excluded_url_patterns` in the config.
+Then in Chrome or Edge open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked** and choose that folder. `contextflow browser status` should then say the extension is connected. After that, `capture` saves each browser window's tabs and the desktop icon reopens them. The extension sees only tab addresses and titles; it cannot read cookies, history, passwords or page content, and it ignores private windows. Keep a tab out of saves with `excluded_url_patterns` in the config, or by its title with `excluded_title_patterns` or `hidden_title_patterns`.
 
 ## Commands
 
@@ -197,6 +197,7 @@ History, comparing, retention, backups and checks:
 | `prune [<ws> \| --all] [--keep-last N] [--max-age-days D] [--yes]` | Apply retention (dry run without `--yes`; the latest is always kept) |
 | `export <ws>... \| --all --out FILE` / `import FILE [--as NAME]` | Portable, hash-verified export and import |
 | `backup [--out FILE]` | Consistent, verified copy of the whole database |
+| `restore-backup FILE --yes` | Replace all data with a backup; a copy of what was there is kept |
 | `verify [<ws>] [--version N]` | Re-hash snapshots and check database health |
 | `config path/show/init` | Configuration file |
 | `cleanup add/remove/show/apps` | Programs a workspace closes when you enter or leave it |

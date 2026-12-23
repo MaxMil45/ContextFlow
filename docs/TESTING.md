@@ -204,6 +204,8 @@ Use a throwaway database for the first three (see section 2).
 2. **Expect:** "Backup written and verified" with a path.
 3. Run `contextflow --db <that path> workspace list`.
 4. **Expect:** the same workspaces.
+5. Create another workspace, then run `contextflow restore-backup <that path>`. **Expect:** it says what would happen and changes nothing.
+6. Run it again with `--yes`. **Expect:** the new workspace is gone, the others are back, and it names the copy of your data from before.
 
 ### I. Logs
 1. Open the log folder shown by `contextflow info`.
@@ -271,7 +273,7 @@ These were built with tests and small probes only. Each line is one check.
 5. **A smaller screen.** Capture two windows side by side on a large display, then restore with only the laptop screen. **Expect:** they are still side by side, each about half the screen.
 6. **Explorer with tabs.** Open one Explorer window with two or three tabs, capture, close, restore. **Expect:** one window showing the tab that was in front. To check the assumption behind it, run `cargo test -p cf-detect real_explorer -- --ignored --nocapture` with the window open: every tab should print the same window handle.
 7. **Delete older versions.** In a workspace with several versions, open History and press the bin above the list. **Expect:** it asks first, then only the newest version (and a pinned one) remain.
-8. **Pinned tabs.** Reload the extension in `chrome://extensions` (it should say version 0.4.1 and ask to approve the new "tab groups" permission) after installing the new build. Pin two tabs in a Chrome window, capture, close Chrome, restore. **Expect:** the same two tabs are pinned, in the same order. Then close only that window with Chrome still open and restore again: the same. The helper's log (`browser\host.log` in the data folder that `contextflow info` shows) says "asked the extension to pin 2 tab(s)".
+8. **Pinned tabs.** Reload the extension in `chrome://extensions` (it should show the version in `extensions/browser/manifest.json`, and ask to approve the "tab groups" permission if you come from a version before 0.4) after installing the new build. Pin two tabs in a Chrome window, capture, close Chrome, restore. **Expect:** the same two tabs are pinned, in the same order. Then close only that window with Chrome still open and restore again: the same. The helper's log (`browser\host.log` in the data folder that `contextflow info` shows) says "asked the extension to pin 2 tab(s)".
 9. **Tab groups.** In a Chrome window put some tabs in a group (give it a title and a colour) and leave others loose, capture, close the window, restore. **Expect:** the same tabs are grouped with the same title and colour, the loose ones are not, and a tab you already had open is not pulled into a group. `contextflow show <workspace> --json` shows a `group` on each grouped tab.
 10. **Browser profiles.** With the extension loaded in two Chrome profiles (or Chrome and Edge), open a window in each, capture, close both, restore. **Expect:** each window opens in its own profile, not both in the last-used one. `contextflow show <workspace> --json` shows `"profile": "Profile 2"` (or `Default`) on each window; a window with no `profile` was in a profile that couldn't be worked out. To see which profile folder each connected extension is in: `cargo test -p cf-browser real_profiles -- --ignored --nocapture`.
 11. **Opening a vault or project.** Add a start command such as `"...\Obsidian.exe" "obsidian://open?vault=Work"` to a workspace and switch in. **Expect:** the app shows that vault.
@@ -292,7 +294,7 @@ cargo test -p cf-cleanup real_dialog -- --ignored --nocapture     # shows a mess
 
 ## 4. Not built yet
 
-VS Code's open files, the other tabs of an Explorer window, and the contents of any app without an integration (only its windows return). Tab and folder comparison in `diff` is also not built. The full list, in order, is in [ROADMAP.md](ROADMAP.md).
+VS Code's open files, the other tabs of an Explorer window, and the contents of any app without an integration (only its windows return). The full list, in order, is in [ROADMAP.md](ROADMAP.md).
 
 ## 5. Reporting a problem
 

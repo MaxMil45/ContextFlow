@@ -155,8 +155,9 @@ this workspace"). It runs after the windows are back, exactly as written:
 ```
 
 Give each workspace its own vault in its own start command (`vault=Personal` in
-the other). Use `%20` for a space in a name. The program must be a full path to
-an `.exe`; nothing runs through a shell, and nothing runs elevated. The same
+the other). Use `%20` for a space in a name. The program is a full path, or a
+name found on `PATH` (`npm`, `docker`); `.cmd` and `.bat` files work too.
+Nothing runs elevated, and a shell never interprets the line. The same
 works for any app that takes a project, profile or address on its command line.
 Every switch runs the command again, which is harmless for an address that
 just opens or focuses something, but not for one that opens a new window each
@@ -182,6 +183,7 @@ time.
 | `prune [WORKSPACE]` | Delete old versions by the retention rules. Shows what would go unless `--yes` is given. The latest version is always kept. `--all` for every workspace; `--keep-last <n>` and `--max-age-days <n>` override the rules. |
 | `verify [WORKSPACE]` | Check version hashes and database health (all workspaces by default). `--version <n>` checks one. |
 | `backup` | Write a consistent copy of the whole database. `--out <file>` chooses where; the default is a backups folder next to the database. |
+| `restore-backup <FILE>` | Replace **all** data with a backup. Says what it would do unless `--yes` is given. A copy of what is there now is kept in the backups folder. Environment variables are not in backups: workspaces that are in both keep the ones they have. A backup from outside the backups folder comes back with its workspaces needing approval. |
 
 ### Moving workspaces between computers
 

@@ -6,6 +6,50 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Restore a backup**: Settings → Your data → **Restore a backup…**, or
+  `contextflow restore-backup FILE --yes`, replaces your data with a backup.
+  A copy of what you have now is kept first, and it also works when the
+  database is damaged. Workspaces from a file outside ContextFlow's backups
+  folder must be approved before they can be restored.
+
+### Fixed
+
+- After Windows restarts or signs you out, ContextFlow offers to bring back the
+  workspace you were in. It used to take the shutdown for a normal Quit.
+- Windows snapped to a side or filling a corner come back exactly where they
+  were, instead of a few pixels in from the edge.
+- Windows you moved to the front during a restore are no longer covered by one
+  that had already closed, and a window placed twice ends in its last place.
+- When the tab in front has a private title or address, the window's other tabs
+  are still saved. With an excluded title, the window's tabs no longer end up
+  in another window. Tabs are matched to the best fitting window overall.
+- **Park** puts a workspace aside only once you have left it. If the switch
+  failed or was cancelled, it used to be listed under Resume while you were
+  still in it.
+- Taking something out of a workspace also takes it out of the layouts saved
+  with your other screens, so it no longer comes back when you dock.
+- A start command that is a console program (a dev server) runs in its own
+  window and keeps running, instead of ending with ContextFlow or the terminal
+  it was started from.
+- Several Notepad++ windows come back as separate windows, Sublime Text folders
+  are found when both version 3 and version 4 are installed, and Android Studio
+  projects are found.
+- Renaming or deleting a workspace and changing its picture work again when the
+  desktop has a shortcut to a Store app or a Control Panel item.
+- You can leave a workspace whose environment variables can't be read.
+- The approval dialog names the workspace being approved and shows control
+  characters in an imported file as text, as the command line already did.
+- A database made by a newer version of ContextFlow is refused without being
+  touched, and the app says why when it can't start.
+- The capture review shows conflicted files and how far a branch is ahead of or
+  behind its remote. Every folder of a terminal window is listed.
+- **Ctrl+1…9** counts only the workspaces in the list, not archived ones.
+- Screen readers announce the row picked in the switcher and in **Ctrl+K**, and
+  the name of the button that changes a workspace's icon.
+- The browser extension (0.4.3) reports a moved or resized window at once.
+
 ### Changed
 
 - A calmer look for the app, the switcher and the notification card: neutral

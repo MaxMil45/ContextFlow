@@ -545,6 +545,7 @@ restore_workspace(workspace, args):
   record the run (per-app steps + per-phase timings) in history
   if anything came back: mark target active, run its start commands
   else if we left a workspace: mark none active
+  Park and switch: park the old workspace, only if it was really left
   add a timeline entry (switch or restore)
 ```
 
@@ -1185,6 +1186,14 @@ Manual and automatic saves are counted **separately**:
 
 * **Backup**: `VACUUM INTO` a new file, which gives a consistent, compacted
   copy even while the database is in use. Never overwrites an existing file.
+* **Restore a backup** (`maintenance::restore_backup`): the file is read into
+  a private copy, checked and brought up to the current schema there. Then,
+  holding the capture and restore locks, the live data is copied to
+  `contextflow-before-restore-<time>.db` and replaced with SQLite's online
+  backup API, which is safe while other connections are open. A damaged live
+  database is moved aside instead. No workspace is active afterwards, and
+  workspaces from a file outside the backups folder are **untrusted** until
+  approved, like imported ones.
 * **Verify**: SQLite's own `integrity_check`, plus re-hashing every stored
   payload.
 * **Export**: workspaces with full history to a JSON file, each snapshot
@@ -1209,7 +1218,7 @@ Manual and automatic saves are counted **separately**:
 | A program doesn't start, or its window never appears | That app is reported; the others carry on. | Apps are independent (P8). |
 | The browser crashed | Its live tab file stops being refreshed and is ignored after 120 s. | Stale tabs are never treated as open. |
 | A snapshot's bytes changed | Restore refuses it; `verify` and `doctor` report it. | Never act on data that fails its hash. |
-| The database is damaged | `doctor` and `verify` say so; backups and the pre-migration copy exist. | The user can always go back. |
+| The database is damaged | `doctor` and `verify` say so; a backup can be restored from Settings or with `restore-backup`, even over a database that no longer opens. | The user can always go back. |
 | A capture is incomplete (monitors unreadable, Git timed out) | Saved as `partial`, with warnings. | Something is better than nothing, and it's labelled. |
 | An imported file names a strange program | It cannot run until reviewed and approved. | Untrusted data never launches anything. |
 

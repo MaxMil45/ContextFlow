@@ -7,7 +7,8 @@
 //! showed and when each was last active, in
 //! `%APPDATA%\JetBrains\<IDE><version>\options\recentProjects.xml`. The title is
 //! matched against that list (the most recently active match wins), and the
-//! project reopens with `<ide>64.exe <path>`.
+//! project reopens with `<ide>64.exe <path>`. Android Studio is one of them, but
+//! keeps its list under `%APPDATA%\Google\AndroidStudio<version>`.
 
 use std::path::{Path, PathBuf};
 
@@ -138,13 +139,22 @@ pub fn parse_recent(xml: &str, home: &str) -> Vec<RecentProject> {
 
 /// Every installed JetBrains IDE's `recentProjects.xml`.
 pub fn default_recent_files() -> Vec<PathBuf> {
-    let Some(base) = std::env::var_os("APPDATA") else {
-        return Vec::new();
-    };
-    let Ok(dirs) = std::fs::read_dir(PathBuf::from(base).join("JetBrains")) else {
-        return Vec::new();
-    };
-    dirs.flatten()
+    std::env::var_os("APPDATA")
+        .map(|base| recent_files_in(Path::new(&base)))
+        .unwrap_or_default()
+}
+
+fn recent_files_in(appdata: &Path) -> Vec<PathBuf> {
+    // Google's folder also holds its other programs.
+    [("JetBrains", ""), ("Google", "AndroidStudio")]
+        .into_iter()
+        .filter_map(|(vendor, prefix)| {
+            Some((std::fs::read_dir(appdata.join(vendor)).ok()?, prefix))
+        })
+        .flat_map(|(dirs, prefix)| {
+            dirs.flatten()
+                .filter(move |d| d.file_name().to_string_lossy().starts_with(prefix))
+        })
         .map(|d| d.path().join("options").join("recentProjects.xml"))
         .filter(|p| p.is_file())
         .collect()
@@ -187,9 +197,10 @@ fn to_candidates(recent: &[RecentProject]) -> Vec<Candidate> {
         .collect()
 }
 
+/// Never `None`: without a list of recent projects, a title that shows its
+/// project's path is still enough.
 pub(crate) fn candidates(sources: &Sources) -> Option<Vec<Candidate>> {
-    let files = &sources.jetbrains_recent;
-    (!files.is_empty()).then(|| to_candidates(&read_recent(files)))
+    Some(to_candidates(&read_recent(&sources.jetbrains_recent)))
 }
 
 #[cfg(test)]
@@ -247,6 +258,37 @@ mod tests {
             parse_title("Welcome to PyCharm").0.as_deref(),
             Some("Welcome to PyCharm")
         );
+    }
+
+    #[test]
+    fn a_path_in_the_title_needs_no_list_of_recent_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let title = format!("App [{}] \u{2013} Main.kt", dir.path().display());
+        let windows = [crate::OpenWindow {
+            title: &title,
+            handle: 0,
+        }];
+        let state = crate::app(crate::JETBRAINS)
+            .detect(&windows, &Sources::default())
+            .unwrap();
+        assert_eq!(state.path_count(), 1);
+    }
+
+    #[test]
+    fn android_studio_keeps_its_list_in_googles_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for ide in [
+            r"JetBrains\PyCharm2025.1",
+            r"Google\AndroidStudio2025.1",
+            r"Google\Chrome",
+        ] {
+            let options = dir.path().join(ide).join("options");
+            std::fs::create_dir_all(&options).unwrap();
+            std::fs::write(options.join("recentProjects.xml"), "").unwrap();
+        }
+        let found = recent_files_in(dir.path());
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(!found.iter().any(|p| p.to_string_lossy().contains("Chrome")));
     }
 
     #[test]

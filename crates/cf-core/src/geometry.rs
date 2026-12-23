@@ -111,14 +111,37 @@ pub fn scale_to_layout(
     }
 }
 
+/// Width in pixels at 100% scale of the invisible border Windows draws around a
+/// window for resizing. It is part of the window's rectangle, on the left, the
+/// right and the bottom.
+const INVISIBLE_FRAME: f64 = 8.0;
+
 /// Final placement for a saved window on the current display configuration,
 /// guaranteeing the window is fully reachable.
+///
+/// A window snapped to a side of the screen reaches past the work area by its
+/// invisible border. That is where Windows itself puts it, so it is left there:
+/// moving it inside would open a gap at the edge of the screen and make two
+/// windows snapped side by side overlap.
 pub fn placement_for(
     window: &Rect,
     saved_monitor_id: Option<&str>,
     monitors: &[MonitorInfo],
 ) -> Option<Rect> {
-    select_monitor(window, saved_monitor_id, monitors).map(|m| window.fit_within(&m.work_area))
+    let monitor = select_monitor(window, saved_monitor_id, monitors)?;
+    let area = &monitor.work_area;
+    let scale = f64::from(monitor.dpi.unwrap_or(96)) / 96.0;
+    let frame = (INVISIBLE_FRAME * scale).round() as i32;
+    let mut placed = window.fit_within(area);
+    if window.x >= area.x.saturating_sub(frame)
+        && window.right() <= area.right().saturating_add(frame)
+    {
+        (placed.x, placed.width) = (window.x, window.width);
+    }
+    if window.y >= area.y && window.bottom() <= area.bottom().saturating_add(frame) {
+        (placed.y, placed.height) = (window.y, window.height);
+    }
+    Some(placed)
 }
 
 #[cfg(test)]
@@ -207,6 +230,51 @@ mod tests {
         let saved = r(2100, 100, 1200, 800);
         let placed = placement_for(&saved, Some("DISPLAY2"), &monitors).unwrap();
         assert_eq!(placed, r(720, 100, 1200, 800));
+    }
+
+    #[test]
+    fn snapped_windows_keep_their_exact_place() {
+        // As Windows reports them at 1920x1080: 7 px of invisible border past
+        // the left, right and bottom edges of the work area.
+        let monitors = vec![monitor("A", true, r(0, 0, 1920, 1080))];
+        for snapped in [
+            r(-7, 0, 974, 1047),
+            r(953, 0, 974, 1047),
+            r(-7, 0, 1934, 527),
+            r(953, 520, 974, 527),
+        ] {
+            assert_eq!(placement_for(&snapped, Some("A"), &monitors), Some(snapped));
+        }
+        // On a second display, which doesn't start at zero.
+        let two = vec![monitor("B", false, r(1920, 0, 1920, 1080))];
+        let snapped = r(1913, 0, 974, 1047);
+        assert_eq!(placement_for(&snapped, Some("B"), &two), Some(snapped));
+    }
+
+    #[test]
+    fn the_allowed_border_follows_the_display_scale() {
+        let mut m = monitor("A", true, r(0, 0, 3840, 2160));
+        let snapped = r(-13, 0, 1946, 2133);
+        assert_eq!(
+            placement_for(&snapped, Some("A"), std::slice::from_ref(&m)),
+            Some(r(0, 0, 1946, 2120)),
+            "13 px is more than the border at 100%"
+        );
+        m.dpi = Some(192);
+        assert_eq!(placement_for(&snapped, Some("A"), &[m]), Some(snapped));
+    }
+
+    #[test]
+    fn windows_past_the_edge_by_more_than_the_border_are_brought_back() {
+        let monitors = vec![monitor("A", true, r(0, 0, 1920, 1080))];
+        let place = |w: Rect| placement_for(&w, Some("A"), &monitors).unwrap();
+        assert_eq!(place(r(-40, 100, 800, 600)), r(0, 100, 800, 600));
+        assert_eq!(place(r(1500, 100, 800, 600)), r(1120, 100, 800, 600));
+        assert_eq!(place(r(100, 700, 800, 600)), r(100, 440, 800, 600));
+        // The title bar never goes above the screen, not even by the border.
+        assert_eq!(place(r(100, -7, 800, 600)), r(100, 0, 800, 600));
+        // One axis is off the screen: the other keeps its snapped place.
+        assert_eq!(place(r(-7, 900, 974, 600)), r(-7, 440, 974, 600));
     }
 
     #[test]

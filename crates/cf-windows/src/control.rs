@@ -10,11 +10,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
-    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MessageBoxW,
-    SetForegroundWindow, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 use cf_core::{DisplayState, Rect};
@@ -107,10 +108,10 @@ unsafe fn already_placed(
     true
 }
 
-/// Whether `hwnd` still refers to an existing window.
-pub fn is_window(hwnd: isize) -> bool {
+/// Whether `hwnd` still refers to an existing window that is shown.
+pub fn is_visible_window(hwnd: isize) -> bool {
     // SAFETY: plain Win32 query; invalid handles return 0.
-    unsafe { IsWindow(hwnd as HWND) != 0 }
+    unsafe { IsWindowVisible(hwnd as HWND) != 0 }
 }
 
 /// Put `hwnd` in `rect` with `state`, updating its normal (restored)

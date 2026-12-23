@@ -135,11 +135,26 @@ pub(crate) fn candidates(sources: &Sources) -> Option<Vec<Candidate>> {
     if sources.sublime_sessions.is_empty() {
         return None;
     }
-    let mut out = Vec::new();
-    for path in &sources.sublime_sessions {
-        out.extend(read_candidates(path));
+    Some(merge(
+        sources.sublime_sessions.iter().map(|p| read_candidates(p)),
+    ))
+}
+
+/// The folders of every session, each once. One that is in two (Sublime Text 3
+/// and 4 are both installed) keeps its better rank: listed twice it would tie
+/// with itself, and a tie is never guessed.
+fn merge(sessions: impl IntoIterator<Item = Vec<Candidate>>) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    for c in sessions.into_iter().flatten() {
+        match out
+            .iter_mut()
+            .find(|o| o.path.eq_ignore_ascii_case(&c.path))
+        {
+            Some(known) => known.rank = known.rank.max(c.rank),
+            None => out.push(c),
+        }
     }
-    Some(out)
+    out
 }
 
 pub(crate) fn open_args(path: &str, _more: &[String]) -> Vec<String> {
@@ -165,6 +180,22 @@ mod tests {
             ("Not Sublime", None),
         ] {
             assert_eq!(name_from_title(title).as_deref(), want, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_folder_known_to_two_versions_is_still_found() {
+        let old = r#"{ "windows": [], "folder_history": ["/C/Work/app"] }"#;
+        let new = r#"{ "windows": [{ "folders": ["/C/work/app"] }] }"#;
+        for order in [[old, new], [new, old], [new, new], [old, old]] {
+            let cands = merge(order.map(parse_session_candidates));
+            let state = crate::build_state(
+                crate::app(crate::SUBLIME),
+                &["lib.rs (app) - Sublime Text".into()],
+                &cands,
+                &|_| true,
+            );
+            assert!(state.windows[0].path.is_some(), "{order:?}");
         }
     }
 

@@ -54,6 +54,9 @@ pub(crate) struct EditorWork {
     pub counted: bool,
     /// How many windows the adapter saved (with or without a folder).
     pub saved_windows: usize,
+    /// Put before the arguments when the program is already open (see
+    /// `cf_detect::App::another_window`).
+    pub another_window: &'static [&'static str],
 }
 
 impl EditorWork {
@@ -110,6 +113,7 @@ pub(crate) fn editor_work(app: &ApplicationState) -> Option<EditorWork> {
         launcher: editor.launcher.and_then(|find| find()),
         counted: editor.counted,
         saved_windows,
+        another_window: editor.another_window,
     })
 }
 
@@ -210,11 +214,15 @@ pub(crate) fn plan_windows<'a>(
         } else {
             opts.timeout.min(Duration::from_secs(15))
         };
+        let mut args = window.args.clone();
+        if opened > 0 || !current_titles.is_empty() {
+            args.splice(0..0, work.another_window.iter().map(|a| a.to_string()));
+        }
         opened += 1;
         jobs.push(WindowJob {
             action: LaunchAction::Editor {
                 exe: exe.to_string(),
-                args: window.args.clone(),
+                args,
                 env: env.to_vec(),
             },
             saved: geometry.map(|i| (i, saved[i])),

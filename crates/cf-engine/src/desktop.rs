@@ -82,10 +82,11 @@ pub trait Desktop {
     fn raise(&self, hwnd: isize);
     /// Give a window the keyboard focus, if the system allows it.
     fn focus(&self, hwnd: isize);
-    /// Whether `hwnd` still refers to an open window. Defaults to scanning
-    /// `self.windows()` so fakes need not override it; the real desktop uses
-    /// Win32 `IsWindow` directly without an extra full enumeration.
-    fn is_window_alive(&self, hwnd: isize) -> bool {
+    /// Whether `hwnd` is still open and on screen: a splash screen is gone, or
+    /// only hidden, once its program has started. Defaults to scanning
+    /// `self.windows()` so fakes need not override it; the real desktop asks
+    /// about the one window without an extra full enumeration.
+    fn can_take_focus(&self, hwnd: isize) -> bool {
         self.windows()
             .map(|ws| ws.iter().any(|w| w.hwnd == hwnd))
             .unwrap_or(true)
@@ -134,12 +135,8 @@ impl<'a> Timed<'a> {
     /// are left alone: raising one would bring it back up.
     pub(crate) fn restore_stack(&self) {
         let mut stack = self.stack.borrow().clone();
-        // Lowest rank = topmost in the saved stack. Keep each handle at its
-        // highest-priority rank (handling non-adjacent duplicates from early
-        // placement + settle/recheck), then raise bottom to top.
+        // Lowest rank = topmost in the saved stack: raise bottom to top.
         stack.sort_by_key(|&(rank, _)| rank);
-        let mut seen = std::collections::HashSet::with_capacity(stack.len());
-        stack.retain(|&(_, hwnd)| seen.insert(hwnd));
         stack.reverse();
         for &(_, hwnd) in &stack {
             self.raise(hwnd);
@@ -148,8 +145,7 @@ impl<'a> Timed<'a> {
             .iter()
             .rev()
             .map(|&(_, h)| h)
-            .find(|&h| self.inner.is_window_alive(h))
-            .or_else(|| stack.last().map(|&(_, h)| h));
+            .find(|&h| self.inner.can_take_focus(h));
         if let Some(top) = top {
             self.focus(top);
         }
@@ -271,24 +267,32 @@ impl Desktop for Timed<'_> {
     fn focus(&self, hwnd: isize) {
         timed(&self.place, || self.inner.focus(hwnd));
     }
-    fn is_window_alive(&self, hwnd: isize) -> bool {
-        self.inner.is_window_alive(hwnd)
+    fn can_take_focus(&self, hwnd: isize) -> bool {
+        self.inner.can_take_focus(hwnd)
     }
     fn placed(&self, saved: &WindowState, hwnd: isize) {
         self.claimed.borrow_mut().push(hwnd);
+        let mut stack = self.stack.borrow_mut();
         // Minimized windows stay minimized; they are not part of the stack.
         if saved.display_state == DisplayState::Minimized {
+            stack.retain(|&(_, h)| h != hwnd);
             return;
         }
-        // Prefer exact pointer match (distinguishes identical windows), falling
-        // back to value match for cloned `WindowState`s inside `Recheck`s.
-        let rank = self
-            .stack_order
-            .iter()
-            .position(|w| std::ptr::eq(w, saved))
-            .or_else(|| self.stack_order.iter().position(|w| w == saved));
-        if let Some(rank) = rank {
-            self.stack.borrow_mut().push((rank, hwnd));
+        // The window itself, which also tells two identical ones apart. The
+        // latest word counts: an app's windows are placed once as soon as the
+        // first one shows, and a splash screen may have been taken for one.
+        if let Some(rank) = (self.stack_order.iter()).position(|w| std::ptr::eq(w, saved)) {
+            stack.retain(|&(r, h)| r != rank && h != hwnd);
+            stack.push((rank, hwnd));
+            return;
+        }
+        // A copy of it, kept for placing a window once more: its place in the
+        // stack is already known, unless the first try failed.
+        if stack.iter().any(|&(_, h)| h == hwnd) {
+            return;
+        }
+        if let Some(rank) = self.stack_order.iter().position(|w| w == saved) {
+            stack.push((rank, hwnd));
         }
     }
     fn place(&self, hwnd: isize, rect: Rect, state: DisplayState) -> Result<(), PlaceError> {
@@ -443,8 +447,8 @@ impl Desktop for WindowsDesktop {
         }
     }
 
-    fn is_window_alive(&self, hwnd: isize) -> bool {
-        cf_windows::is_window(hwnd)
+    fn can_take_focus(&self, hwnd: isize) -> bool {
+        cf_windows::is_visible_window(hwnd)
     }
 
     fn place(&self, hwnd: isize, rect: Rect, state: DisplayState) -> Result<(), PlaceError> {
@@ -455,6 +459,165 @@ impl Desktop for WindowsDesktop {
             }
             Err(e) => Err(PlaceError::Other(e.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+
+    /// Only the calls that rebuilding the stack makes.
+    #[derive(Default)]
+    struct Screen {
+        visible: Vec<isize>,
+        raised: RefCell<Vec<isize>>,
+        focused: Cell<Option<isize>>,
+    }
+
+    impl Desktop for Screen {
+        fn windows(&self) -> Result<Vec<DiscoveredWindow>, String> {
+            Ok(Vec::new())
+        }
+        fn monitors(&self) -> Result<Vec<MonitorInfo>, String> {
+            Ok(Vec::new())
+        }
+        fn exe_exists(&self, _: &str) -> bool {
+            false
+        }
+        fn list_dirs(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn launch(&self, _: &str, _: &[String], _: Option<&str>) -> Result<u32, String> {
+            unreachable!()
+        }
+        fn packaged_app_id(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn launch_packaged(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn open_app_window(&self, _: &str, _: &[String]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn open_browser_window(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &[String],
+        ) -> Result<(), String> {
+            unreachable!()
+        }
+        fn live_browser_urls(&self, _: &str) -> Option<Vec<(Option<String>, String)>> {
+            None
+        }
+        fn request_pins(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &[String],
+            _: &[cf_browser::request::GroupRequest],
+        ) {
+        }
+        fn place(&self, _: isize, _: Rect, _: DisplayState) -> Result<(), PlaceError> {
+            Ok(())
+        }
+        fn raise(&self, hwnd: isize) {
+            self.raised.borrow_mut().push(hwnd);
+        }
+        fn focus(&self, hwnd: isize) {
+            self.focused.set(Some(hwnd));
+        }
+        fn can_take_focus(&self, hwnd: isize) -> bool {
+            self.visible.contains(&hwnd)
+        }
+    }
+
+    fn saved(title: &str, display_state: DisplayState) -> WindowState {
+        WindowState {
+            application_id: "app".into(),
+            title: title.into(),
+            window_class: None,
+            monitor_id: None,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+            display_state,
+        }
+    }
+
+    #[test]
+    fn a_splash_screen_does_not_keep_the_place_of_the_real_window() {
+        let order = [
+            saved("top", DisplayState::Normal),
+            saved("below", DisplayState::Normal),
+        ];
+        let screen = Screen {
+            visible: vec![20, 30],
+            ..Default::default()
+        };
+        let timed = Timed::new(&screen, &order);
+        // The splash screen (10) is all there is at first, then a window that
+        // turns out to be the lower one (30) is taken for the top one.
+        timed.placed(&order[0], 10);
+        timed.placed(&order[0], 30);
+        timed.placed(&order[0], 20);
+        timed.placed(&order[1], 30);
+        timed.restore_stack();
+        assert_eq!(*screen.raised.borrow(), [30, 20]);
+        assert_eq!(screen.focused.get(), Some(20));
+        // Every window it was put on still counts as this workspace's.
+        assert_eq!(timed.placed_windows(), [10, 30, 20]);
+    }
+
+    #[test]
+    fn a_window_that_is_not_on_screen_never_gets_the_focus() {
+        let order = [
+            saved("hidden", DisplayState::Normal),
+            saved("shown", DisplayState::Normal),
+        ];
+        let screen = Screen {
+            visible: vec![2],
+            ..Default::default()
+        };
+        let timed = Timed::new(&screen, &order);
+        timed.placed(&order[0], 1);
+        timed.placed(&order[1], 2);
+        timed.restore_stack();
+        assert_eq!(screen.focused.get(), Some(2));
+
+        let nothing = Screen::default();
+        let timed = Timed::new(&nothing, &order);
+        timed.placed(&order[0], 1);
+        timed.restore_stack();
+        assert_eq!(nothing.focused.get(), None);
+    }
+
+    #[test]
+    fn identical_windows_and_minimized_ones_keep_their_places() {
+        let order = [
+            saved("same", DisplayState::Normal),
+            saved("same", DisplayState::Normal),
+            saved("small", DisplayState::Minimized),
+        ];
+        let screen = Screen {
+            visible: vec![1, 2, 3],
+            ..Default::default()
+        };
+        let timed = Timed::new(&screen, &order);
+        timed.placed(&order[0], 1);
+        timed.placed(&order[1], 2);
+        // Placed once more from a copy, which can't say which twin it was.
+        timed.placed(&order[1].clone(), 2);
+        // First taken for a normal window, then for the minimized one.
+        timed.placed(&order[1], 3);
+        timed.placed(&order[1], 2);
+        timed.placed(&order[2], 3);
+        timed.restore_stack();
+        assert_eq!(*screen.raised.borrow(), [2, 1]);
+        assert_eq!(screen.focused.get(), Some(1));
     }
 }
 

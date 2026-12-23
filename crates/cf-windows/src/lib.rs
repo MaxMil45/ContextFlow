@@ -5,6 +5,8 @@
 //! Window handles (`hwnd`) are exposed for the current session only and must
 //! never be persisted: Windows reuses them.
 
+use std::path::Path;
+
 use cf_core::{DisplayState, MonitorInfo, Rect};
 use serde::Serialize;
 use thiserror::Error;
@@ -327,11 +329,12 @@ pub fn process_ancestors(pid: u32) -> Vec<String> {
     }
 }
 
-/// Whether `hwnd` still refers to a live window. Always `false` off Windows.
-pub fn is_window(hwnd: isize) -> bool {
+/// Whether `hwnd` still refers to a live window that is shown (not hidden, as a
+/// finished splash screen may be). Always `false` off Windows.
+pub fn is_visible_window(hwnd: isize) -> bool {
     #[cfg(windows)]
     {
-        control::is_window(hwnd)
+        control::is_visible_window(hwnd)
     }
     #[cfg(not(windows))]
     {
@@ -558,6 +561,79 @@ pub fn message_box(title: &str, text: &str, warning: bool) {
     let _ = (title, text, warning);
 }
 
+/// Whether `exe` is a program that runs in a console window, as its header
+/// says. `false` when that can't be read.
+fn is_console_program(exe: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const PE_OFFSET_AT: u64 = 0x3C;
+    /// The signature (4 bytes) and the file header (20) come before the
+    /// optional header, where the subsystem is at 68.
+    const SUBSYSTEM_AT: u64 = 4 + 20 + 68;
+    const CONSOLE: u16 = 3;
+    let subsystem = || -> std::io::Result<u16> {
+        let mut file = std::fs::File::open(exe)?;
+        let mut offset = [0u8; 4];
+        file.seek(SeekFrom::Start(PE_OFFSET_AT))?;
+        file.read_exact(&mut offset)?;
+        let mut subsystem = [0u8; 2];
+        file.seek(SeekFrom::Start(
+            u64::from(u32::from_le_bytes(offset)) + SUBSYSTEM_AT,
+        ))?;
+        file.read_exact(&mut subsystem)?;
+        Ok(u16::from_le_bytes(subsystem))
+    };
+    subsystem().is_ok_and(|s| s == CONSOLE)
+}
+
+/// Start `cmd` in a new console window that it reads from and writes to.
+///
+/// `CREATE_NEW_CONSOLE` alone isn't enough: `Command` hands the child this
+/// process's own standard handles when it has any (the CLI in a terminal, or
+/// with its output sent to a file), so a shell would talk to those instead of
+/// its new window, or end at once. The handles are put away for the moment of
+/// the start; Windows then gives the child those of its new console.
+#[cfg(windows)]
+pub fn spawn_in_new_console(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    // Two at once would put back each other's empty handles.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+
+    set_new_console(cmd);
+    // SAFETY: only reads and swaps this process's standard handles. None is
+    // closed, and each is put back below.
+    let own = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| unsafe {
+        let handle = GetStdHandle(which);
+        SetStdHandle(which, std::ptr::null_mut());
+        (which, handle)
+    });
+    let child = cmd.spawn();
+    for (which, handle) in own {
+        // SAFETY: as above.
+        unsafe { SetStdHandle(which, handle) };
+    }
+    child
+}
+
+/// Off Windows there are no console windows: just start it.
+#[cfg(not(windows))]
+pub fn spawn_in_new_console(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    cmd.spawn()
+}
+
+#[cfg(windows)]
+fn set_new_console(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    cmd.creation_flags(CREATE_NEW_CONSOLE);
+}
+
 /// Start `exe` as an independent process (no shell, no inherited console) and
 /// return its process id. Console programs get their own window.
 pub fn launch_process(
@@ -576,7 +652,7 @@ pub fn launch_process_with_env(
     working_dir: Option<&str>,
     env: &[(String, String)],
 ) -> std::io::Result<u32> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     if exe.contains('\0') || args.iter().any(|a| a.contains('\0')) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -598,24 +674,15 @@ pub fn launch_process_with_env(
         }
     }
     let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.args(args);
     if !env.is_empty() {
         cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     }
     if let Some(dir) = working_dir.filter(|d| std::path::Path::new(d).is_dir()) {
         cmd.current_dir(dir);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        cmd.creation_flags(CREATE_NEW_CONSOLE);
-    }
     // Dropping the Child handle detaches it; the app keeps running after we exit.
-    match cmd.spawn() {
+    match spawn_detached(&mut cmd, is_console_program(Path::new(exe))) {
         Ok(child) => Ok(child.id()),
         Err(e) if e.raw_os_error() == Some(206) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -625,9 +692,66 @@ pub fn launch_process_with_env(
     }
 }
 
+/// Start `cmd` so that it lives on without this process. A `console` program
+/// (a shell, say) works through its window, so it must not be cut off from it;
+/// any other gets no standard handles of ours to hold on to.
+fn spawn_detached(
+    cmd: &mut std::process::Command,
+    console: bool,
+) -> std::io::Result<std::process::Child> {
+    if console {
+        return spawn_in_new_console(cmd);
+    }
+    #[cfg(windows)]
+    set_new_console(cmd);
+    let null = std::process::Stdio::null;
+    cmd.stdin(null()).stdout(null()).stderr(null()).spawn()
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn system32(program: &str) -> PathBuf {
+        let root = std::env::var_os("SystemRoot").unwrap();
+        Path::new(&root).join("System32").join(program)
+    }
+
+    #[test]
+    fn console_programs_are_told_apart_by_their_header() {
+        assert!(is_console_program(&system32("cmd.exe")));
+        assert!(!is_console_program(&system32("notepad.exe")));
+        assert!(!is_console_program(&system32("drivers\\etc\\hosts")));
+        assert!(!is_console_program(Path::new(r"C:\nowhere\x.exe")));
+    }
+
+    /// A restored shell used to get an empty input and close at once. Run as a
+    /// test, this process's own handles are pipes, which it must not get either.
+    #[test]
+    fn a_console_program_reads_and_writes_its_own_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report.txt");
+        let script = "$r = [Console]::IsInputRedirected, [Console]::IsOutputRedirected, \
+                      [Console]::IsErrorRedirected; \
+                      [IO.File]::WriteAllText($env:CF_REPORT + '.part', ($r -join ' ')); \
+                      [IO.File]::Move($env:CF_REPORT + '.part', $env:CF_REPORT)";
+        launch_process_with_env(
+            &system32(r"WindowsPowerShell\v1.0\powershell.exe").to_string_lossy(),
+            &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script].map(String::from),
+            None,
+            &[("CF_REPORT".into(), report.to_string_lossy().into_owned())],
+        )
+        .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !report.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&report).unwrap(),
+            "False False False"
+        );
+    }
 
     /// Only stale handles are used, so no real window is touched.
     #[test]

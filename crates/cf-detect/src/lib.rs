@@ -171,6 +171,9 @@ pub struct App {
     /// The command-line arguments that reopen a saved path in its own window.
     /// `path` is the window's first folder, `more` its other tabs' folders.
     pub open_args: fn(&str, &[String]) -> Vec<String>,
+    /// Put before [`App::open_args`] when a window of the app is already open,
+    /// for an app that would otherwise add to that window instead of opening one.
+    pub another_window: &'static [&'static str],
     /// A program to start it with instead of the saved one, when there is one
     /// (a Store app's saved path can't be started with arguments).
     pub launcher: Option<fn() -> Option<String>>,
@@ -195,6 +198,7 @@ pub static APPS: [App; 10] = [
         is_safe: vscode::is_safe_folder_uri,
         exists: vscode::folder_exists,
         open_args: vscode::open_args,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(vscode::candidates),
@@ -211,6 +215,7 @@ pub static APPS: [App; 10] = [
         is_safe: vscode::is_safe_folder_uri,
         exists: vscode::folder_exists,
         open_args: vscode::open_args,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(vscode::insiders_candidates),
@@ -227,6 +232,7 @@ pub static APPS: [App; 10] = [
         is_safe: vscode::is_safe_folder_uri,
         exists: vscode::folder_exists,
         open_args: vscode::open_args,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(vscode::cursor_candidates),
@@ -243,6 +249,7 @@ pub static APPS: [App; 10] = [
         is_safe: vscode::is_safe_folder_uri,
         exists: vscode::folder_exists,
         open_args: vscode::open_args,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(vscode::windsurf_candidates),
@@ -260,6 +267,7 @@ pub static APPS: [App; 10] = [
         exists: path_exists,
         // Each `devenv.exe <path>` starts its own Visual Studio window.
         open_args: one_arg,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(vstudio::candidates),
@@ -276,6 +284,7 @@ pub static APPS: [App; 10] = [
         exists: is_dir,
         // `explorer.exe <folder>` opens it in a new window.
         open_args: one_arg,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByWindow(explorer::detect),
@@ -292,6 +301,7 @@ pub static APPS: [App; 10] = [
         exists: is_dir,
         // `<ide>64.exe <project folder>` opens it (in the running IDE if there is one).
         open_args: one_arg,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(jetbrains::candidates),
@@ -308,6 +318,7 @@ pub static APPS: [App; 10] = [
         is_safe: is_safe_path,
         exists: is_dir,
         open_args: sublime::open_args,
+        another_window: &[],
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(sublime::candidates),
@@ -324,6 +335,7 @@ pub static APPS: [App; 10] = [
         is_safe: is_safe_path,
         exists: is_file,
         open_args: one_arg,
+        another_window: notepadpp::ANOTHER_WINDOW,
         launcher: None,
         counted: false,
         lookup: Lookup::ByTitle(notepadpp::candidates),
@@ -341,6 +353,7 @@ pub static APPS: [App; 10] = [
         is_safe: terminal::is_safe,
         exists: is_dir,
         open_args: terminal::open_args,
+        another_window: &[],
         launcher: Some(terminal::launcher),
         counted: true,
         lookup: Lookup::ByWindow(terminal::detect),

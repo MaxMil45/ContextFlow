@@ -186,3 +186,75 @@ fn an_editor_state_attached_to_another_program_opens_nothing_for_it() {
     let work = crate::editors::editor_work(&net).unwrap();
     assert!(work.items.is_empty(), "{:?}", work.notes);
 }
+
+// ------------------------------------------------- Notepad++ windows
+
+fn notepadpp_payload() -> SnapshotPayload {
+    let mut a = app("notepad++");
+    a.adapter_id = Some("notepadpp".into());
+    let window = |name: &str| VsCodeWindow {
+        window_title: format!(r"C:\work\{name} - Notepad++"),
+        name: Some(name.into()),
+        path: Some(format!(r"C:\work\{name}")),
+        tabs: Vec::new(),
+    };
+    a.adapter_state = VsCodeState {
+        schema_version: 1,
+        windows: vec![window("a.txt"), window("b.txt")],
+    }
+    .to_value();
+    SnapshotPayload {
+        applications: vec![a],
+        windows: vec![
+            saved_window(
+                "notepad++",
+                r"C:\work\a.txt - Notepad++",
+                r(0, 0, 900, 800),
+                "M1",
+            ),
+            saved_window(
+                "notepad++",
+                r"C:\work\b.txt - Notepad++",
+                r(900, 0, 900, 800),
+                "M1",
+            ),
+        ],
+        ..Default::default()
+    }
+}
+
+/// Notepad++ puts a file in the window it already has, so without asking for
+/// another one the second window never came and its place stayed empty.
+#[test]
+fn every_notepadpp_window_but_the_first_is_asked_for() {
+    let own = |path: &str| ["-multiInst", "-nosession", path].map(String::from).to_vec();
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "notepad++", "x"),
+            open_window(12, "notepad++", "y"),
+        ]),
+        ..Default::default()
+    };
+    let result = run(&d, &notepadpp_payload(), &fast());
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    assert_eq!(
+        *d.app_window_opens.borrow(),
+        vec![vec![r"C:\work\a.txt".to_string()], own(r"C:\work\b.txt")]
+    );
+
+    // One is open already: the other needs a window of its own.
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(
+            5,
+            "notepad++",
+            r"C:\work\a.txt - Notepad++",
+        )]),
+        browser_windows: RefCell::new(vec![open_window(12, "notepad++", "y")]),
+        ..Default::default()
+    };
+    let result = run(&d, &notepadpp_payload(), &fast());
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    assert_eq!(*d.app_window_opens.borrow(), vec![own(r"C:\work\b.txt")]);
+}

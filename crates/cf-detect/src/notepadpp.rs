@@ -10,6 +10,10 @@ use crate::{is_safe_path, Candidate, Sources};
 /// Largest `session.xml` we are willing to read.
 const MAX_SESSION_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Notepad++ adds a file to the window it already has. This asks for a window
+/// of its own, without the files of the last session in it.
+pub(crate) const ANOTHER_WINDOW: &[&str] = &["-multiInst", "-nosession"];
+
 /// Return `(file_name, full_path)` from a Notepad++ window title.
 pub fn parse_title(title: &str) -> (Option<String>, Option<String>) {
     let t = title.trim();

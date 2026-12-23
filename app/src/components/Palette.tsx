@@ -5,6 +5,8 @@ import { Kbd } from "./ui";
 
 export type PaletteCommand = { id: string; label: string; hint?: string; run: () => void };
 
+const optionId = (i: number) => `palette-option-${i}`;
+
 /** Ctrl+K: type to find a workspace or an action, Enter to run it. */
 export function Palette({
   commands,
@@ -111,6 +113,8 @@ export function Palette({
             role="combobox"
             aria-expanded
             aria-controls="palette-list"
+            // The focus stays in the box, so this is what says which row is picked.
+            aria-activedescendant={all.length ? optionId(activeIndex) : undefined}
           />
         </div>
         <div className="palette-list" id="palette-list" role="listbox" ref={list}>
@@ -118,6 +122,7 @@ export function Palette({
           {all.map((c, i) => (
             <button
               key={c.id}
+              id={optionId(i)}
               role="option"
               aria-selected={i === activeIndex}
               className="palette-item"

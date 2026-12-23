@@ -14,8 +14,8 @@ export type RestoreRun = {
   report?: RestoreReport;
   /** A note for the workspace being left. */
   leaveNote?: string;
-  /** The workspace that must still be active when the switch starts. */
-  expectedFrom?: string;
+  /** Park and switch: the workspace to put aside for Resume once it is left. */
+  park?: string;
 };
 
 export type Restore = RestoreRun & {
@@ -83,8 +83,8 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
     if (now.current[id]?.key === run.key) return;
     put(id, { ...run, label, lines: [], cancelling: false });
     if (run.report) return;
-    const { dryRun, mode, version, only, leaveNote, expectedFrom, key } = run;
-    const request = { workspace: id, version, dryRun, only, leaveNote, expectedFrom };
+    const { dryRun, mode, version, only, leaveNote, park, key } = run;
+    const request = { workspace: id, version, dryRun, only, leaveNote, park };
     void (async () => {
       let result: Pick<Restore, "report" | "error">;
       try {

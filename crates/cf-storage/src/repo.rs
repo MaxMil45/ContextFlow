@@ -261,7 +261,7 @@ pub(crate) fn normalize_description(description: Option<&str>) -> Result<Option<
     Ok(trimmed.map(String::from))
 }
 
-fn path_utf8(path: &Path) -> Result<&str> {
+pub(crate) fn path_utf8(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| {
         StorageError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -386,6 +386,8 @@ impl Database {
         conn.busy_timeout(Duration::from_secs(5))?;
         // Read once and shared by the backup and migration steps below.
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // Before anything is changed in it, the journal mode included.
+        migrations::check_supported(version)?;
         backup_before_migrating(&conn, path, version)?;
         Self::init(conn, version)
     }
@@ -409,13 +411,8 @@ impl Database {
         )?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        migrations::check_supported(version)?;
         let latest = migrations::latest_version();
-        if version > latest {
-            return Err(StorageError::UnsupportedSchema {
-                found: version,
-                supported: latest,
-            });
-        }
         if version != latest {
             drop(conn);
             return Self::open(path);
@@ -436,13 +433,8 @@ impl Database {
         )?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        migrations::check_supported(version)?;
         let latest = migrations::latest_version();
-        if version > latest {
-            return Err(StorageError::UnsupportedSchema {
-                found: version,
-                supported: latest,
-            });
-        }
         if version != latest {
             return Err(StorageError::Conflict(format!(
                 "the database is at schema {version}, and opening it read-only cannot update it to {latest}"
@@ -1308,7 +1300,7 @@ impl Database {
 
 /// A new, empty folder under the system's temporary folder, for work that must
 /// not happen next to a file that may be synced elsewhere.
-fn private_work_dir() -> Result<PathBuf> {
+pub(crate) fn private_work_dir() -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(format!("contextflow-backup-{}", Uuid::new_v4()));
     std::fs::create_dir(&dir)?;
     Ok(dir)
@@ -1331,14 +1323,18 @@ pub fn check_file(path: &Path) -> Result<Vec<String>> {
 }
 
 /// Best-effort cleanup of a SQLite database file and any `-wal`/`-shm` sidecars.
-fn remove_sqlite_files(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push("-wal");
-    let _ = std::fs::remove_file(wal);
-    let mut shm = path.as_os_str().to_os_string();
-    shm.push("-shm");
-    let _ = std::fs::remove_file(shm);
+pub(crate) fn remove_sqlite_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(sidecar(path, suffix));
+    }
+}
+
+/// `path` with `suffix` after its whole name, as SQLite names the files it
+/// keeps next to a database.
+pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
 }
 
 /// Remove local-only secret columns (`env_json`) from a freshly written

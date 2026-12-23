@@ -50,6 +50,10 @@ autoSaveProblem: boolean,
  */
 layoutNote: string | null, 
 /**
+ * The workspace that was put aside for Resume, when that was asked for.
+ */
+parked: string | null, 
+/**
  * Start and stop commands that ran.
  */
 commands: Array<CommandRun>, };

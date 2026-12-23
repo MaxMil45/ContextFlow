@@ -6,12 +6,11 @@ import { PlanItemStatus, PlanSummary } from "../components/CleanupSection";
 import { ExportDialog } from "../components/ExportDialogs";
 import { KeepDialog } from "../components/KeepDialog";
 import { Notice, SkeletonText, useToast } from "../components/ui";
-import { friendlyAppName } from "../format";
+import { friendlyAppName, parkedText } from "../format";
 import { useCommand } from "../hooks";
 import {
   api,
   type CleanupReport,
-  type CleanupTarget,
   type CommandError,
   type LeaveReport,
   type SnapshotDetail,
@@ -60,7 +59,7 @@ export function WorkspaceDialogs({
   onRefresh: () => void;
   onReloadHistory: () => void;
   onClearSelectedVersion: () => void;
-  onSwitchTo: (workspaceId: string, note?: string, expectedFrom?: string) => void;
+  onSwitchTo: (workspaceId: string, note?: string, park?: string) => void;
   onLeaveReport: (report: CleanupReport | null) => void;
   onReplaceShortcut: () => Promise<void>;
 }) {
@@ -68,6 +67,25 @@ export function WorkspaceDialogs({
   const { id, name } = workspace;
 
   if (!dialog) return null;
+
+  /** Say how leaving it went, whether or not it was also parked. */
+  const left = (r: LeaveReport) => {
+    if (r.saveProblem) {
+      toast.show(`Couldn't save “${name}”, so it wasn't left. ${r.saveNote ?? ""}`, { tone: "bad", ms: 8000 });
+    } else if (r.parked) toast.show(parkedText(name));
+    else if (r.savedVersion !== null) toast.show(`Saved “${name}” as v${r.savedVersion} and left it`);
+    else toast.show(`Left “${name}”`);
+    const failed = r.commands.filter((c) => !c.ok);
+    if (failed.length) {
+      toast.show(`A stop command didn't work: ${failed[0]!.command} (${failed[0]!.message})`, {
+        tone: "bad",
+        ms: 9000,
+      });
+    }
+    onLeaveReport(r.cleanup);
+    onReloadHistory();
+    onChanged();
+  };
 
   return (
     <>
@@ -87,22 +105,7 @@ export function WorkspaceDialogs({
         <LeaveDialog
           workspace={id}
           name={name}
-          onLeft={(r) => {
-            if (r.savedVersion !== null) toast.show(`Saved “${name}” as v${r.savedVersion} and left it`);
-            else if (r.saveProblem) {
-              toast.show(`Couldn't save “${name}”, so it wasn't left. ${r.saveNote ?? ""}`, { tone: "bad", ms: 8000 });
-            } else toast.show(`Left “${name}”`);
-            const failed = r.commands.filter((c) => !c.ok);
-            if (failed.length) {
-              toast.show(`A stop command didn't work: ${failed[0]!.command} (${failed[0]!.message})`, {
-                tone: "bad",
-                ms: 9000,
-              });
-            }
-            onLeaveReport(r.cleanup);
-            onReloadHistory();
-            onChanged();
-          }}
+          onLeft={left}
           onClose={onClose}
         />
       )}
@@ -119,31 +122,8 @@ export function WorkspaceDialogs({
           workspace={id}
           name={name}
           others={others}
-          onParked={(target, note) => {
-            toast.show(`Parked “${name}”. Resume brings you back.`);
-            onChanged();
-            onSwitchTo(target, note, id);
-          }}
-          onLeave={async (note, confirmed) => {
-            const r = await api.leaveWorkspace(note, id, confirmed);
-            if (!r.saveProblem && r.workspace) toast.show(`Parked “${name}”. Resume brings you back.`);
-            if (r.saveProblem) {
-              toast.show(`Couldn't save “${name}”, so it wasn't left. ${r.saveNote ?? ""}`, {
-                tone: "bad",
-                ms: 8000,
-              });
-            }
-            const failed = r.commands.filter((c) => !c.ok);
-            if (failed.length) {
-              toast.show(`A stop command didn't work: ${failed[0]!.command} (${failed[0]!.message})`, {
-                tone: "bad",
-                ms: 9000,
-              });
-            }
-            onLeaveReport(r.cleanup);
-            onReloadHistory();
-            onChanged();
-          }}
+          onSwitch={(target, note) => onSwitchTo(target, note, id)}
+          onLeft={left}
           onClose={onClose}
         />
       )}
@@ -233,9 +213,9 @@ export function WorkspaceDialogs({
           onClose={onClose}
         >
           <p>
-            Saves version {history?.[0] ? history[0].version + 1 : dialog.removeApp.version + 1} of{" "}
-            <strong>{name}</strong> without {friendlyAppName(dialog.removeApp.id)}, its windows and its saved tabs or
-            folders. Version {dialog.removeApp.version} is kept, and you can go back to it from History.
+            Saves a new version of <strong>{name}</strong> without {friendlyAppName(dialog.removeApp.id)}, its windows
+            and its saved tabs or folders. It is also taken out of the layouts saved with other screens. Version{" "}
+            {dialog.removeApp.version} is kept, and you can go back to it from History.
           </p>
         </ConfirmDialog>
       )}
@@ -342,15 +322,15 @@ function ParkDialog({
   workspace,
   name,
   others,
-  onParked,
-  onLeave,
+  onSwitch,
+  onLeft,
   onClose,
 }: {
   workspace: string;
   name: string;
   others: WorkspaceSummary[];
-  onParked: (target: string, note: string) => void;
-  onLeave: (note: string, confirmed: CleanupTarget[]) => Promise<void>;
+  onSwitch: (target: string, note: string) => void;
+  onLeft: (r: LeaveReport) => void;
   onClose: () => void;
 }) {
   const [note, setNote] = useState("");
@@ -375,14 +355,9 @@ function ParkDialog({
       // When leaving without switching, only what the preview listed may be closed.
       disabled={leaving && plan.loading && !plan.data}
       action={async () => {
-        await api.parkCurrent(note, workspace);
-        if (target) onParked(target, note);
-        else {
-          await onLeave(
-            note,
-            closing.map((i) => ({ process: i.process, mode: i.mode })),
-          );
-        }
+        if (target) return onSwitch(target, note);
+        const confirmed = closing.map((i) => ({ process: i.process, mode: i.mode }));
+        onLeft(await api.leaveWorkspace(note, workspace, confirmed, true));
       }}
       onClose={onClose}
     >

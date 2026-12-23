@@ -103,6 +103,23 @@ fn cancelled_restore_run() -> RestoreRun {
     }
 }
 
+/// Park the workspace that was just left, if that was asked for. Before it is
+/// left, a switch can still fail or be cancelled, and Resume would then offer
+/// the workspace you never went away from. Returns its name. Not being able to
+/// costs only the entry for Resume, never the switch.
+fn park_left(db: &Database, args: &RestoreArgs) -> Option<String> {
+    let id = args.park?;
+    let done = db
+        .find_context(&id.to_string())
+        .map_err(anyhow::Error::from)
+        .and_then(|ctx| {
+            crate::park::park(db, id, args.leave_note.as_deref())?;
+            Ok(ctx.name)
+        });
+    done.inspect_err(|e| tracing::warn!("could not park the workspace: {e:#}"))
+        .ok()
+}
+
 /// Restore a workspace's snapshot onto the real desktop and record the run.
 pub fn restore_workspace(
     db: &mut Database,
@@ -184,7 +201,7 @@ pub fn restore_workspace(
     lap(&mut phases, &mut mark, "prepare");
 
     let active = db.active_context()?;
-    if let Some(expected) = args.expected_from {
+    if let Some(expected) = args.park {
         if active != Some(expected) {
             return Err(cf_storage::StorageError::Conflict(
                 "the active workspace changed; nothing was switched".into(),
@@ -208,6 +225,7 @@ pub fn restore_workspace(
             layout_note,
             commands,
             cleanup_wait_ms: 0,
+            parked: None,
         });
     }
 
@@ -263,6 +281,7 @@ pub fn restore_workspace(
     // If cancelled during auto-save or stop commands, skip switch_cleanup,
     // open_windows, alongside/cf_engine::restore, and restore_runs history writes.
     if !args.dry_run && is_cancelled(&args.cancel) {
+        let mut parked = None;
         if switching && left_previous {
             db.set_active_context(None)?;
             if let Some(prev) = was_in {
@@ -274,6 +293,7 @@ pub fn restore_workspace(
                     args.leave_note.as_deref(),
                 );
             }
+            parked = park_left(db, args);
         }
         return Ok(RestoreOutcome {
             context: ctx,
@@ -284,6 +304,7 @@ pub fn restore_workspace(
             layout_note,
             commands,
             cleanup_wait_ms: 0,
+            parked,
         });
     }
 
@@ -428,6 +449,7 @@ pub fn restore_workspace(
         .cancel
         .as_ref()
         .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+    let mut parked = None;
     if switching {
         let entered = !cancelled && run.overall != cf_core::RestoreStatus::Failed;
         if entered {
@@ -491,6 +513,9 @@ pub fn restore_workspace(
                 args.leave_note.as_deref(),
             );
         }
+        if was_in.is_some() && (entered || left_previous) {
+            parked = park_left(db, args);
+        }
     }
     Ok(RestoreOutcome {
         context: ctx,
@@ -501,5 +526,6 @@ pub fn restore_workspace(
         layout_note,
         commands,
         cleanup_wait_ms,
+        parked,
     })
 }

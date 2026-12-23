@@ -5,6 +5,10 @@
 //! ContextFlow crashes, the mark is still there next time it starts, so it
 //! offers to bring back the workspace you were in.
 //!
+//! Windows ending the session looks almost like Quit: the event loop is shut
+//! down and `RunEvent::Exit` arrives, but without the `ExitRequested` that
+//! `app.exit` sends first. Only that one clears the mark (see [`exit_step`]).
+//!
 //! To make that restore point worth having, the workspace you're in is saved
 //! quietly every `checkpoint_minutes` while you work. A checkpoint is an
 //! ordinary auto-save: skipped when nothing changed, never for a workspace set
@@ -68,8 +72,33 @@ fn resumable(db: &cf_storage::Database) -> Option<String> {
     ok.then(|| ctx.id.to_string())
 }
 
-/// Call when the user quits: the session ended cleanly. Idempotent so both the
-/// tray Quit item and `RunEvent::Exit` can invoke it safely.
+/// What the app does about an event of its event loop that may end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitStep {
+    /// Not about ending, or nothing to do.
+    None,
+    /// A window closed; the app lives on in the tray.
+    StayInTray,
+    /// The person quit (tray, or closing the window with "close to tray" off).
+    Quit,
+    /// The process is ending. After a quit everything is already done; without
+    /// one, Windows is restarting or signing out, so the session stays open.
+    Ending,
+}
+
+/// See [`ExitStep`].
+pub fn exit_step(event: &tauri::RunEvent) -> ExitStep {
+    match event {
+        // `app.exit(code)` carries its code; the last window closing has none.
+        tauri::RunEvent::ExitRequested { code: None, .. } => ExitStep::StayInTray,
+        tauri::RunEvent::ExitRequested { code: Some(_), .. } => ExitStep::Quit,
+        tauri::RunEvent::Exit => ExitStep::Ending,
+        _ => ExitStep::None,
+    }
+}
+
+/// Call when the user quits: the session ended cleanly. Idempotent, so both the
+/// tray Quit item and the exit it asks for can call it.
 pub fn on_quit(app: &AppHandle) {
     if QUIT_DONE.swap(true, Ordering::SeqCst) {
         return;
@@ -159,5 +188,18 @@ fn checkpoint(app: &AppHandle) {
     if let Some(v) = out.saved_version {
         tracing::info!(version = v, "checkpoint saved");
         let _ = tauri::Emitter::emit(app, crate::hotkey::EVENT_CAPTURE_SAVED, out.from);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows restarting sends only `Exit`. Treating it as Quit cleared the
+    /// mark, so the workspace was never offered again after a restart.
+    #[test]
+    fn windows_ending_the_session_is_not_a_quit() {
+        assert_eq!(exit_step(&tauri::RunEvent::Exit), ExitStep::Ending);
+        assert_eq!(exit_step(&tauri::RunEvent::Ready), ExitStep::None);
     }
 }

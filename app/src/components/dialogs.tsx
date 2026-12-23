@@ -264,7 +264,7 @@ export function TrustDialog({
   return (
     <Modal title="Approve imported workspace" onClose={onClose} busy={busy}>
       <p>
-        <strong>{name}</strong> came from a file. If you approve it, restoring can start these
+        <strong>{review?.workspace ?? name}</strong> came from a file. If you approve it, restoring can start these
         programs on this computer. Approve it only if you recognise all of them.
       </p>
       {loadError && <ErrorBanner error={loadError} />}

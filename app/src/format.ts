@@ -137,3 +137,6 @@ export function needsAttention(report: RestoreReport): number {
   const commands = report.commands.filter((c) => !c.ok).length;
   return steps + cleanups + commands + (report.autoSaveProblem ? 1 : 0);
 }
+
+/** What to say once a workspace has been put aside. */
+export const parkedText = (name: string) => `Parked “${name}”. Resume brings you back.`;

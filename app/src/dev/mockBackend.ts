@@ -5,6 +5,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 import type { RemovalDto } from "../bindings/RemovalDto";
+import type { RestoredBackup } from "../bindings/RestoredBackup";
 import type {
   AppInfo,
   BrowserStatus,
@@ -82,13 +83,17 @@ const sampleTabs = ["Docs", "Issue tracker", "Pull request", "Search", "Mail", "
   title,
   url: `https://example.com/${tab}`,
 }));
-const sampleFolders = (a: string) =>
-  a === "code"
-    ? [
-        { window: 0, name: "spider", path: "C:\\work\\spider" },
-        { window: 1, name: "docs", path: "C:\\work\\docs" },
-      ]
-    : [];
+const folder = (window: number, path: string, more: string[] = []) => ({
+  window,
+  name: path.split("\\").pop()!,
+  path,
+  more,
+});
+const sampleFolders: Record<string, ReturnType<typeof folder>[]> = {
+  code: [folder(0, "C:\\work\\spider"), folder(1, "C:\\work\\docs")],
+  windowsterminal: [folder(0, "C:\\work\\spider", ["C:\\work\\spider\\logs"])],
+  explorer: [folder(0, "C:\\Users\\me\\Downloads")],
+};
 
 const detail = (id: string, version?: number): SnapshotDetail => {
   const all = versions(id);
@@ -101,10 +106,10 @@ const detail = (id: string, version?: number): SnapshotDetail => {
     const t = tabs
       ? sampleTabs.filter((x) => !gone.some((r) => r.kind === "tab" && r.applicationId === applicationId && r.tab === x.tab))
       : [];
-    const f = sampleFolders(applicationId).filter(
+    const f = (sampleFolders[applicationId] ?? []).filter(
       (x) => !gone.some((r) => r.kind === "folder" && r.applicationId === applicationId && r.window === x.window),
     );
-    return { applicationId, windowCount, tabCount: t.length, folderCount: f.length, tabs: t, folders: f };
+    return { applicationId, windowCount, tabCount: t.length, folderCount: f.reduce((n, x) => n + 1 + x.more.length, 0), tabs: t, folders: f };
   };
   return {
     ...e,
@@ -114,8 +119,8 @@ const detail = (id: string, version?: number): SnapshotDetail => {
     applications: [
       app("code", 2, false),
       app("chrome", 1, true),
-      { ...app("windowsterminal", 1, false), folderCount: 2 },
-      { ...app("explorer", 1, false), folderCount: 1 },
+      app("windowsterminal", 1, false),
+      app("explorer", 1, false),
       app("spotify", 1, false),
     ].filter((a) => !goneApps.has(a.applicationId)),
     repositories: gone.some((r) => r.kind === "repo")
@@ -253,6 +258,10 @@ const cleanupConfigs = new Map<string, CleanupConfig>();
 let activeWorkspaceId: string | null = SPIDER_ID;
 /** Parked workspace stack (newest first, reset per test). */
 let parkedStack: ParkedWorkspace[] = [];
+const park = ({ id, name }: WorkspaceSummary) => {
+  parkedStack = [{ id, name }, ...parkedStack.filter((p) => p.id !== id)];
+  return name;
+};
 /** Recorded IPC calls for assertions in UI tests (reset per test). */
 export const mockCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
 /** Per-workspace sample env vars (in-memory only, reset per test). */
@@ -345,18 +354,6 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       };
       return report;
     }
-    case "park_current": {
-      const active = workspaces.find((w) => w.id === activeWorkspaceId);
-      if (!active) {
-        throw mockErr("conflict", "you aren't in a workspace, so there is nothing to park");
-      }
-      const expected = args.expected as string | null | undefined;
-      if (expected && expected !== active.id) {
-        throw mockErr("conflict", `you are now in “${active.name}”, so nothing was parked`);
-      }
-      parkedStack = [{ id: active.id, name: active.name }, ...parkedStack.filter((p) => p.id !== active.id)];
-      return active.name;
-    }
     case "leave_workspace": {
       const active = workspaces.find((w) => w.id === activeWorkspaceId);
       if (!active) {
@@ -366,6 +363,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
           savedVersion: null,
           saveNote: null,
           saveProblem: false,
+          parked: false,
           commands: [],
         };
         return empty;
@@ -381,6 +379,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
           ? cfg.onExit
           : cfg.onExit.filter((t) => confirmed.some((c) => c.process === t.process && c.mode === t.mode));
       activeWorkspaceId = null;
+      if (args.park) park(active);
       const report: LeaveReport = {
         workspace: active.name,
         cleanup: onExit.length
@@ -406,6 +405,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         savedVersion: null,
         saveNote: null,
         saveProblem: false,
+        parked: !!args.park,
         commands: [],
       };
       return report;
@@ -496,12 +496,19 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       const note = what.map((r) => `Removed ${r.kind === "app" ? r.applicationId : r.kind}`).join("; ");
       return { version: from + 1, fromVersion: (args.version as number | null) ?? from, note, pinned: w.pinnedVersion };
     }
+    case "restore_backup":
+      return {
+        workspaces: workspaces.length,
+        previous: "C:\\Users\\me\\AppData\\Roaming\\ContextFlow\\data\\backups\\contextflow-before-restore.db",
+        needsApproval: false,
+      } satisfies RestoredBackup;
     case "delete_old_snapshots":
       return [1, 2];
     case "restore_workspace":
     case "switch_workspace": {
-      const request = args.request as { workspace: string; dryRun?: boolean };
+      const request = args.request as { workspace: string; dryRun?: boolean; park?: string };
       const w = find(request.workspace);
+      const left = request.dryRun ? undefined : workspaces.find((x) => x.id === request.park);
       const steps = detail(w.id).applications.map((app, i) => ({
         applicationId: app.applicationId,
         status: request.dryRun ? ("skipped" as const) : i === 4 ? ("failed" as const) : ("success" as const),
@@ -541,6 +548,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
               : null,
         autoSaveProblem: w.name === "Uni",
         layoutNote: null,
+        parked: left ? park(left) : null,
         commands: [],
       };
       return report;

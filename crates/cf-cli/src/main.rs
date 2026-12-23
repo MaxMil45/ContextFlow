@@ -23,6 +23,7 @@ const ADVANCED_HELP: &str = "Advanced commands (each has its own --help):
   snapshots, show, diff     Look at a workspace's saved versions
   delete-snapshot, prune    Remove old versions
   verify, backup            Check and copy the database
+  restore-backup            Go back to a backup
   export, import            Move workspaces between computers
   config, info              Settings and where things are kept
   terminal hook             Make PowerShell tabs in Windows Terminal remember their folder
@@ -250,6 +251,17 @@ pub(crate) enum Command {
         /// Destination file (default: backups folder next to the database).
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+
+    /// Replace all of ContextFlow's data with a backup (made with `backup`, or
+    /// in the app). A copy of what is there now is kept.
+    #[command(hide = true)]
+    RestoreBackup {
+        /// The backup file.
+        file: PathBuf,
+        /// Do it. Without this, it only says what would happen.
+        #[arg(long)]
+        yes: bool,
     },
 
     /// Verify snapshot hashes and database health (all workspaces by default).
@@ -483,6 +495,12 @@ fn main() -> Result<()> {
         return commands::config::doctor(&paths, &cfg);
     }
 
+    // Also before the database is opened: it may be the damaged one the backup
+    // is to replace.
+    if let Command::RestoreBackup { file, yes } = &cli.command {
+        return commands::maintenance::restore_backup(&paths, file, *yes);
+    }
+
     let mut db = Database::open(&paths.db)
         .with_context(|| format!("opening database {}", paths.db.display()))?;
 
@@ -625,6 +643,7 @@ fn run(
         Command::Info => commands::maintenance::info(db, paths),
         Command::Config(_)
         | Command::Doctor
+        | Command::RestoreBackup { .. }
         | Command::Windows { .. }
         | Command::Browser(_)
         | Command::Terminal(_) => {

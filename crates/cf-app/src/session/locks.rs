@@ -63,7 +63,7 @@ pub fn acquire_capture_lock() -> Result<cf_windows::InstanceLock> {
 /// desktop to finish. Call while holding [`RESTORE_LOCK`]. Fails if it is still
 /// running then: going ahead would let it save its older view of the desk
 /// after the switch has saved a newer one.
-pub(super) fn wait_for_background_capture(log: &mut dyn FnMut(&str)) -> Result<()> {
+pub(crate) fn wait_for_background_capture(log: &mut dyn FnMut(&str)) -> Result<()> {
     if !cf_windows::is_instance_locked(CAPTURE_LOCK) {
         return Ok(());
     }

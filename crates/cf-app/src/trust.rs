@@ -9,6 +9,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cf_storage::Database;
 
+/// Text from a workspace file as it is safe to show in the review. A control
+/// character, or an invisible one that reverses the reading order, in an
+/// imported path or argument could otherwise make a line read as something
+/// else than what the person is about to approve. Those are spelled out.
+pub fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let invisible = matches!(c,
+            '\u{00AD}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}'
+            // Zero-width characters and the marks for reading direction.
+            | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}');
+        if invisible || c.is_control() {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// `X:` or `X:\...` (either slash): a plain local drive path.
 fn is_drive_path(p: &str) -> bool {
     let b = p.as_bytes();
@@ -351,6 +372,17 @@ pub fn approve(db: &Database, workspace: &str, allow_network: bool) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_could_disguise_itself_is_spelled_out() {
+        assert_eq!(shown("a\u{1b}[2K\rb\nc"), r"a\u{1b}[2K\u{d}b\u{a}c");
+        assert_eq!(shown("x\u{202e}exe.txt"), r"x\u{202e}exe.txt");
+        assert_eq!(
+            shown("a\u{200b}b\u{200f}\u{feff}"),
+            r"a\u{200b}b\u{200f}\u{feff}"
+        );
+        assert_eq!(shown("C:\\Zoë\\日本 app.exe"), "C:\\Zoë\\日本 app.exe");
+    }
 
     #[test]
     fn network_paths_are_recognised() {

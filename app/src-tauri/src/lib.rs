@@ -41,7 +41,13 @@ pub fn run() {
         Ok(s) => s,
         Err(e) => {
             // Without a config and database location there is nothing to show.
+            // The app has no console, so say it on screen.
             eprintln!("ContextFlow could not start: {e:#}");
+            cf_windows::message_box(
+                "ContextFlow",
+                &format!("ContextFlow could not start.\n\n{e:#}"),
+                true,
+            );
             std::process::exit(1);
         }
     };
@@ -127,6 +133,7 @@ pub fn run() {
             settings::remove_browser_integration,
             settings::open_folder,
             settings::backup_now,
+            settings::restore_backup,
             settings::export_workspaces,
             settings::import_workspaces,
             settings::verify_data,
@@ -140,7 +147,6 @@ pub fn run() {
             flow_commands::reveal_workspace_env_value,
             flow_commands::set_workspace_env_var,
             flow_commands::remove_workspace_env_var,
-            flow_commands::park_current,
             flow_commands::take_resume,
             flow_commands::list_parked,
             flow_commands::list_timeline,
@@ -156,20 +162,18 @@ pub fn run() {
             // close-to-tray main window closes (code == None). When close_to_tray
             // is off, closing the main window calls app.exit(0) (code == Some(0))
             // directly in ui.rs, and Quit in the tray menu does the same.
-            match event {
-                tauri::RunEvent::ExitRequested { api, code, .. } => {
-                    if code.is_none() {
+            match recovery::exit_step(&event) {
+                recovery::ExitStep::StayInTray => {
+                    if let tauri::RunEvent::ExitRequested { api, .. } = event {
                         api.prevent_exit();
-                    } else {
-                        recovery::on_quit(app);
-                        pipe::stop(app);
                     }
                 }
-                tauri::RunEvent::Exit => {
+                recovery::ExitStep::Quit => {
                     recovery::on_quit(app);
                     pipe::stop(app);
                 }
-                _ => {}
+                recovery::ExitStep::Ending => pipe::stop(app),
+                recovery::ExitStep::None => {}
             }
         });
 }

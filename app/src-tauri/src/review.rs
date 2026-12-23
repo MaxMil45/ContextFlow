@@ -229,9 +229,17 @@ pub(crate) fn to_groups(report: &cf_diff::DiffReport) -> Vec<DiffGroup> {
                 ("staged", &g.staged),
                 ("modified", &g.modified),
                 ("untracked", &g.untracked),
+                ("conflicted", &g.conflicted),
             ] {
                 if let Some(c) = c {
                     details.push(arrow(label, c));
+                }
+            }
+            for (label, c) in [("ahead", &g.ahead), ("behind", &g.behind)] {
+                if let Some(c) = c {
+                    // Unknown without a remote branch to compare with.
+                    let n = |v: Option<u32>| v.map_or("unknown".into(), |n| n.to_string());
+                    details.push(format!("{label}: {} → {}", n(c.before), n(c.after)));
                 }
             }
             DiffEntry {
@@ -362,6 +370,32 @@ mod tests {
             moved.details
         );
         assert!(r.groups[1].entries[0].details[0].contains("“before” → “after”"));
+    }
+
+    /// These changes counted as a difference but were shown without details.
+    #[test]
+    fn every_kind_of_repository_change_is_spelled_out() {
+        let repo = |conflicted, ahead, behind| SnapshotPayload {
+            git: vec![cf_core::GitState {
+                repository_path: r"C:\work\app".into(),
+                conflicted,
+                ahead,
+                behind,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let r = compare_payloads(
+            "W",
+            "v1".into(),
+            "v2".into(),
+            &repo(0, None, Some(1)),
+            &repo(2, Some(3), Some(0)),
+        );
+        assert_eq!(
+            r.groups[0].entries[0].details,
+            ["conflicted: 0 → 2", "ahead: unknown → 3", "behind: 1 → 0"]
+        );
     }
 
     #[test]

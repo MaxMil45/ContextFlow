@@ -2,14 +2,14 @@
 //! maintenance shared by `contextflow` and the desktop app. These return what
 //! they did; printing is the caller's business.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
-use chrono::{TimeDelta, Utc};
+use chrono::{Local, TimeDelta, Utc};
 
 use cf_config::Config;
 use cf_core::{Context, ContextId};
-use cf_storage::{Database, ExportFile, RetentionPolicy};
+use cf_storage::{Database, ExportFile, PreparedBackup, RetentionPolicy, StorageError};
 
 // Both encrypted and plain exports are decoded in memory. Keep the same
 // limit on both sides so every newly written export can be read back.
@@ -154,6 +154,111 @@ pub fn backup_verified(db: &Database, dest: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// What [`restore_backup`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredBackup {
+    pub workspaces: usize,
+    /// Where the data from before is now, if there was any.
+    pub previous: Option<PathBuf>,
+    /// The workspaces must be approved before they can be restored.
+    pub needs_approval: bool,
+}
+
+/// Replace everything in the database at `live` with the backup at `file`.
+///
+/// What was there is kept: as a backup in `backups`, or, when it is damaged or
+/// from a newer version and so can't be copied, moved aside next to `live`.
+/// If anything goes wrong on the way, nothing has changed.
+///
+/// A workspace names programs to start, so those of a backup that isn't in
+/// ContextFlow's own backups folder must be approved again, as after an import.
+///
+/// Others may have `live` open. No switch or capture runs meanwhile.
+pub fn restore_backup(
+    file: &Path,
+    live: &Path,
+    backups: &Path,
+    log: &mut dyn FnMut(&str),
+) -> Result<RestoredBackup> {
+    // Held to the end: a switch or a capture must not write to the data that
+    // is being replaced.
+    let _restore_lock = cf_windows::try_lock_instance(crate::session::RESTORE_LOCK)?
+        .ok_or(crate::session::RestoreBusy)?;
+    crate::session::wait_for_background_capture(log)?;
+    replace_with_backup(file, live, backups, log)
+}
+
+/// [`restore_backup`] without the locks, which are shared by the whole computer.
+fn replace_with_backup(
+    file: &Path,
+    live: &Path,
+    backups: &Path,
+    log: &mut dyn FnMut(&str),
+) -> Result<RestoredBackup> {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    if real(file).is_some() && real(file) == real(live) {
+        bail!("that is the database ContextFlow is using now, not a backup of it");
+    }
+    let own = match (real(file), real(backups)) {
+        (Some(file), Some(backups)) => file.starts_with(backups),
+        _ => false,
+    };
+    log("checking the backup");
+    let backup = PreparedBackup::read(file)?;
+    if !own {
+        backup.distrust()?;
+    }
+    let workspaces = backup.workspaces()?;
+
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let copy_live = || -> Result<PathBuf> {
+        let db = Database::open_existing(live)?;
+        let dest = backups.join(format!("contextflow-before-restore-{stamp}.db"));
+        backup_verified(&db, &dest)?;
+        backup.keep_local_data(&db)?;
+        Ok(dest)
+    };
+    // A database that can't be read can't be copied either, only moved.
+    let unusable = |e: &anyhow::Error| match e.downcast_ref::<StorageError>() {
+        Some(StorageError::UnsupportedSchema { .. }) => Some("newer"),
+        Some(e) if e.is_damaged() => Some("damaged"),
+        _ => None,
+    };
+    let mut moved = false;
+    let previous = if live.exists() {
+        log("keeping a copy of the data you have now");
+        Some(match copy_live() {
+            Ok(copy) => copy,
+            Err(e) => {
+                let Some(why) = unusable(&e) else {
+                    return Err(e.context("the data you have now could not be copied first"));
+                };
+                let name = live.file_name().unwrap_or_default().to_string_lossy();
+                let aside = live.with_file_name(format!("{name}.{why}-{stamp}"));
+                cf_storage::move_database(live, &aside)?;
+                moved = true;
+                aside
+            }
+        })
+    } else {
+        None
+    };
+
+    log("putting the backup in place");
+    if let Err(e) = backup.replace(live) {
+        if let (true, Some(aside)) = (moved, &previous) {
+            cf_storage::move_database(aside, live)?;
+        }
+        return Err(e.into());
+    }
+    tracing::info!(workspaces, own, "backup restored");
+    Ok(RestoredBackup {
+        workspaces,
+        previous,
+        needs_approval: !own && workspaces > 0,
+    })
 }
 
 pub struct VerifyFailure {
@@ -302,6 +407,160 @@ mod tests {
         // Imported workspaces must be approved before they can be restored.
         assert!(!other.is_trusted(copy.id).unwrap());
         assert_eq!(other.list_snapshots(copy.id).unwrap().len(), 3);
+    }
+
+    /// A live database and a folder for its backups, as the app has them.
+    struct Desk {
+        _dir: tempfile::TempDir,
+        live: PathBuf,
+        backups: PathBuf,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            Self {
+                live: dir.path().join("contextflow.db"),
+                backups: dir.path().join("backups"),
+                _dir: dir,
+            }
+        }
+
+        /// A workspace with `n` snapshots, saved in the live database.
+        fn add(&self, name: &str, n: u32) -> Context {
+            let mut db = Database::open(&self.live).unwrap();
+            let ctx = db.create_context(name, None).unwrap();
+            for i in 1..=n {
+                let mut p = SnapshotPayload::default();
+                p.notes.push(format!("{name} {i}"));
+                db.create_snapshot(ctx.id, p, CaptureStatus::Complete)
+                    .unwrap();
+            }
+            ctx
+        }
+
+        fn back_up(&self, to: &Path) {
+            backup_verified(&Database::open(&self.live).unwrap(), to).unwrap();
+        }
+
+        fn restore(&self, file: &Path) -> Result<RestoredBackup> {
+            replace_with_backup(file, &self.live, &self.backups, &mut |_| {})
+        }
+
+        fn names(&self, db: &Path) -> Vec<String> {
+            let db = Database::open(db).unwrap();
+            let all = db.list_contexts(true).unwrap();
+            all.into_iter().map(|c| c.name).collect()
+        }
+    }
+
+    #[test]
+    fn a_backup_replaces_the_data_even_while_it_is_open() {
+        let desk = Desk::new();
+        let work = desk.add("Work", 3);
+        let file = desk.backups.join("b.db");
+        desk.back_up(&file);
+
+        // As the running app has it: open, with changes not yet in the main file.
+        let open = Database::open(&desk.live).unwrap();
+        desk.add("Later", 40);
+        open.set_active_context(Some(work.id)).unwrap();
+        open.set_state_value("session_open", Some("now")).unwrap();
+        open.upsert_workspace_env_var(work.id, "KEY", "value".into())
+            .unwrap();
+        let wal = desk.live.with_file_name("contextflow.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+
+        let done = desk.restore(&file).unwrap();
+        assert_eq!((done.workspaces, done.needs_approval), (1, false));
+
+        // The connection that was open sees the restored data.
+        let names = |db: &Database| -> Vec<String> {
+            let all = db.list_contexts(true).unwrap();
+            all.into_iter().map(|c| c.name).collect()
+        };
+        assert_eq!(names(&open), ["Work"]);
+        assert!(verify_all(&open).unwrap().ok());
+        assert_eq!(verify_all(&open).unwrap().snapshots_checked, 3);
+        assert!(open.is_trusted(work.id).unwrap());
+        assert_eq!(
+            open.active_context().unwrap(),
+            None,
+            "a later switch must not save today's desk over the restored one"
+        );
+        // Kept from before: what a backup never holds.
+        assert_eq!(open.workspace_env(work.id).unwrap().vars.len(), 1);
+        assert!(open.state_value("session_open").unwrap().is_some());
+
+        // And back again, with the copy that was made first.
+        let previous = done.previous.unwrap();
+        assert!(previous.starts_with(&desk.backups));
+        desk.restore(&previous).unwrap();
+        assert_eq!(names(&open).len(), 2);
+        assert_eq!(verify_all(&open).unwrap().snapshots_checked, 43);
+    }
+
+    #[test]
+    fn a_backup_from_elsewhere_must_be_approved_again() {
+        let desk = Desk::new();
+        let work = desk.add("Work", 1);
+        let elsewhere = desk.live.with_file_name("from-usb.db");
+        desk.back_up(&elsewhere);
+        assert!(desk.restore(&elsewhere).unwrap().needs_approval);
+        let db = Database::open(&desk.live).unwrap();
+        assert!(!db.is_trusted(work.id).unwrap());
+    }
+
+    #[test]
+    fn a_missing_or_damaged_database_is_replaced_and_the_damaged_one_kept() {
+        let desk = Desk::new();
+        desk.add("Work", 2);
+        let file = desk.backups.join("b.db");
+        desk.back_up(&file);
+        std::fs::remove_file(&desk.live).unwrap();
+        assert_eq!(desk.restore(&file).unwrap().previous, None);
+        assert_eq!(desk.names(&desk.live), ["Work"]);
+
+        let rubbish = vec![7u8; 5000];
+        std::fs::write(&desk.live, &rubbish).unwrap();
+        let kept = desk.restore(&file).unwrap().previous.unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), rubbish);
+        assert_eq!(desk.names(&desk.live), ["Work"]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_good_backup_changes_nothing() {
+        let desk = Desk::new();
+        desk.add("Work", 2);
+        desk.add("Kept", 1);
+        let text = desk.live.with_file_name("notes.db");
+        std::fs::write(&text, "not a database").unwrap();
+        let other = desk.live.with_file_name("other.db");
+        rusqlite::Connection::open(&other)
+            .and_then(|c| c.execute_batch("CREATE TABLE t (x); PRAGMA user_version = 3;"))
+            .unwrap();
+        let newer = desk.live.with_file_name("newer.db");
+        desk.back_up(&newer);
+        rusqlite::Connection::open(&newer)
+            .and_then(|c| c.execute_batch("PRAGMA user_version = 999"))
+            .unwrap();
+        // Would approve its own workspaces.
+        let trigger = desk.live.with_file_name("trigger.db");
+        desk.back_up(&trigger);
+        rusqlite::Connection::open(&trigger)
+            .and_then(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER t AFTER UPDATE ON contexts
+                     BEGIN UPDATE contexts SET is_trusted = 1; END",
+                )
+            })
+            .unwrap();
+        let missing = desk.live.with_file_name("missing.db");
+        for file in [&text, &other, &newer, &trigger, &missing, &desk.live] {
+            assert!(desk.restore(file).is_err(), "{}", file.display());
+            assert_eq!(desk.names(&desk.live).len(), 2);
+        }
+        assert!(!desk.backups.exists(), "nothing was started");
     }
 
     /// Exporting `w.json` must not touch a file of the user's that happens to

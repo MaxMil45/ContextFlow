@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NewWorkspaceDialog } from "./components/dialogs";
 import { Palette, type PaletteCommand } from "./components/Palette";
 import { Empty, ErrorBanner, SkeletonText, ToastProvider, useToast } from "./components/ui";
-import { needsAttention } from "./format";
+import { needsAttention, parkedText } from "./format";
 import { useCommand } from "./hooks";
 import type { CommandError } from "./bindings/CommandError";
 import { api, toCommandError, type RestoreReport, type WorkspaceSummary } from "./ipc/client";
@@ -33,8 +33,8 @@ export type Pending =
       workspaceId: string;
       key: number;
       note?: string;
-      /** The workspace that must still be active when the switch starts (Park and switch). */
-      expectedFrom?: string;
+      /** Park and switch: the workspace to put aside for Resume once it is left. */
+      park?: string;
     }
   | { kind: "report"; workspaceId: string; key: number; report: RestoreReport };
 
@@ -109,6 +109,7 @@ function Shell() {
   // Held here so that a running restore, and its report, outlive its page.
   const restores = useRestores((id, restore) => {
     latest.current.reload();
+    if (restore.report?.parked) toast.show(parkedText(restore.report.parked));
     if (!restore.dryRun && latest.current.showing !== id) void announce(id, restore);
   });
   const { dropPreviews } = restores;
@@ -151,10 +152,10 @@ function Shell() {
   );
 
   const ask = useCallback(
-    (kind: "capture" | "restore", workspaceId: string, note?: string, expectedFrom?: string) => {
+    (kind: "capture" | "restore", workspaceId: string, note?: string, park?: string) => {
       setView("workspace");
       setSelectedId(workspaceId);
-      setPending({ kind, workspaceId, key: Date.now(), note, expectedFrom });
+      setPending({ kind, workspaceId, key: Date.now(), note, park });
     },
     [],
   );
@@ -256,7 +257,8 @@ function Shell() {
         e.preventDefault();
         setView("settings");
       } else if (/^[1-9]$/.test(e.key) && !typing) {
-        const ws = latest.current.list?.[Number(e.key) - 1];
+        // Counted as the sidebar lists them: archived ones are apart, below.
+        const ws = latest.current.list?.filter((w) => !w.isArchived)[Number(e.key) - 1];
         if (ws) {
           e.preventDefault();
           open(ws.id);
@@ -370,6 +372,11 @@ function Shell() {
             edit={settingsEdit}
             setEdit={setSettingsEdit}
             onWorkspacesChanged={() => workspaces.reload()}
+            onDataReplaced={() => {
+              // The one that was open may not be in the backup.
+              setSelectedId(undefined);
+              reloadAll();
+            }}
           />
         ) : view === "timeline" ? (
           <TimelineView onGoTo={openAny} />
@@ -385,7 +392,7 @@ function Shell() {
               workspaces.reload();
               parked.reload();
             }}
-            onSwitchTo={(id, note, expectedFrom) => ask("restore", id, note, expectedFrom)}
+            onSwitchTo={(id, note, park) => ask("restore", id, note, park)}
             others={(workspaces.data ?? []).filter((w) => w.id !== current.id && w.latest && w.isTrusted && !w.isArchived)}
             onGone={() => {
               setSelectedId(undefined);

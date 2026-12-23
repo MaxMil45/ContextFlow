@@ -78,12 +78,13 @@ export function IconPicker({ workspace, name }: { workspace: string; name: strin
         style={custom ? { background: "var(--muted-bg)" } : { background: workspaceColor(workspace) }}
         onClick={() => setOpen((o) => !o)}
         disabled={busy}
+        aria-label="Change this workspace's desktop icon"
         aria-haspopup="menu"
         aria-expanded={open}
         data-tip="Change this workspace's desktop icon"
       >
         {custom && icon.data?.dataUrl ? (
-          <img src={icon.data.dataUrl} alt="Workspace icon" />
+          <img src={icon.data.dataUrl} alt="" />
         ) : (
           <span aria-hidden>{name.trim().charAt(0).toUpperCase() || "?"}</span>
         )}

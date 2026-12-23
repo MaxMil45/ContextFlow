@@ -169,7 +169,7 @@ describe("Removing an app from a workspace", () => {
     await user.click(remove);
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Saves version 5/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Saves a new version/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Version 4 is kept/)).toBeInTheDocument();
     // Asking is not doing: the row is still there behind the dialog.
     expect(screen.getAllByRole("button", { name: /^Remove .* from this workspace$/ })).toHaveLength(5);
@@ -330,6 +330,7 @@ describe("Leave and Park cleanup confirmation", () => {
     const user = await open("Spider");
     const leave = vi.spyOn(api, "leaveWorkspace").mockResolvedValueOnce({
       workspace: "Spider", savedVersion: null, saveProblem: true, saveNote: "Disk full",
+      parked: false,
       cleanup: null, commands: [],
     });
     try {
@@ -369,6 +370,36 @@ describe("Leave and Park cleanup confirmation", () => {
     expect(leaveCall?.args.confirmed).toEqual([{ process: "slack", mode: "force" }]);
   });
 
+  it("parks a workspace as part of the switch, not before it", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: /Park/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Park “Spider”/ });
+    const uni = "a93e17f4-2c5b-4d8e-b061-7c2f9e3d5a18";
+    await user.selectOptions(within(dialog).getByRole("combobox"), uni);
+    await user.click(within(dialog).getByRole("button", { name: "Park and switch" }));
+
+    expect(await screen.findByText("Parked “Spider”. Resume brings you back.")).toBeInTheDocument();
+    const call = mockCalls.find((c) => c.cmd === "switch_workspace");
+    expect(call?.args.request).toMatchObject({ workspace: uni, park: "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90" });
+  });
+
+  it("doesn't say it was parked when the switch never left it", async () => {
+    const user = await open("Spider");
+    const failed = vi
+      .spyOn(api, "switchWorkspace")
+      .mockRejectedValueOnce({ code: "conflict", message: "Another restore is running." });
+    try {
+      await user.click(screen.getByRole("button", { name: /Park/ }));
+      const dialog = await screen.findByRole("dialog", { name: /Park “Spider”/ });
+      await user.selectOptions(within(dialog).getByRole("combobox"), "a93e17f4-2c5b-4d8e-b061-7c2f9e3d5a18");
+      await user.click(within(dialog).getByRole("button", { name: "Park and switch" }));
+      expect(await screen.findByText(/Another restore is running/)).toBeInTheDocument();
+      expect(screen.queryByText(/Resume brings you back/)).not.toBeInTheDocument();
+    } finally {
+      failed.mockRestore();
+    }
+  });
+
   it("previews on-exit rules and passes confirmed targets when leaving directly", async () => {
     await api.setCleanupConfig("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", {
       onEnter: [],
@@ -394,6 +425,69 @@ describe("Leave and Park cleanup confirmation", () => {
     await screen.findByRole("heading", { level: 1, name: /^Uni/ });
     const afterUni = mockCalls.filter((c) => c.cmd === "get_settings").length;
     expect(afterUni).toBe(afterSpider);
+  });
+});
+
+describe("Keyboard and screen readers", () => {
+  it("counts only the listed workspaces for Ctrl+1 to Ctrl+9", async () => {
+    const all = await api.listWorkspaces(false);
+    const list = vi
+      .spyOn(api, "listWorkspaces")
+      .mockResolvedValue([{ ...all[0]!, id: "old", name: "Old one", isArchived: true }, ...all]);
+    try {
+      const user = await open("Uni");
+      await user.keyboard("{Control>}1{/Control}");
+      expect(await screen.findByRole("heading", { level: 1, name: new RegExp(`^${all[0]!.name}`) })).toBeInTheDocument();
+    } finally {
+      list.mockRestore();
+    }
+  });
+
+  it("says which row of the command palette is picked", async () => {
+    const user = await open("Spider");
+    await user.keyboard("{Control>}k{/Control}");
+    const box = await screen.findByRole("combobox", { name: "Search workspaces and actions" });
+    const picked = () => document.getElementById(box.getAttribute("aria-activedescendant")!);
+    const options = screen.getAllByRole("option");
+    expect(picked()).toBe(options[0]);
+    await user.keyboard("{ArrowDown}");
+    expect(picked()).toBe(options[1]);
+    expect(picked()).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("nothing is called this");
+    expect(box).not.toHaveAttribute("aria-activedescendant");
+  });
+
+  it("names the button that changes the icon", async () => {
+    await open("Spider");
+    expect(screen.getByRole("button", { name: "Change this workspace's desktop icon" })).toBeInTheDocument();
+  });
+});
+
+describe("Restoring a backup", () => {
+  it("asks first, then says where the data from before is", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Your data" }));
+    await user.click(await screen.findByRole("button", { name: "Restore a backup…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Restore a backup?" });
+    expect(mockCalls.some((c) => c.cmd === "restore_backup")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Choose a backup…" }));
+    expect(await screen.findByText(/Your data from before is in .*contextflow-before-restore/)).toBeInTheDocument();
+  });
+
+  it("changes nothing when no file is chosen", async () => {
+    const user = await open("Spider");
+    const none = vi.spyOn(api, "restoreBackup").mockResolvedValueOnce(null);
+    try {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      await user.click(await screen.findByRole("button", { name: "Your data" }));
+      await user.click(await screen.findByRole("button", { name: "Restore a backup…" }));
+      await user.click(await screen.findByRole("button", { name: "Choose a backup…" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(screen.queryByText(/Restored/)).not.toBeInTheDocument();
+    } finally {
+      none.mockRestore();
+    }
   });
 });
 

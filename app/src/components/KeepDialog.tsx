@@ -81,7 +81,7 @@ export function KeepDialog({
     <Modal title={`Choose what to keep in “${label}”`} onClose={onClose} busy={saving}>
       <p className="muted small">
         Untick what no longer belongs in this workspace. Saving makes a new version without it; version{" "}
-        {snapshot.version} is kept.
+        {snapshot.version} is kept. An app you untick is also left out of the layouts saved with other screens.
       </p>
       <div className="review-list">
         {snapshot.applications.map((a) => {
@@ -112,7 +112,7 @@ export function KeepDialog({
                   <ul>
                     {a.folders.map((f) => (
                       <li key={`f${f.window}`} className="small">
-                        {box(`folder:${a.applicationId}:${f.window}`, f.path ?? f.name, "mono")}
+                        {box(`folder:${a.applicationId}:${f.window}`, [f.path ?? f.name, ...f.more].join(" · "), "mono")}
                       </li>
                     ))}
                     {a.tabs.map((t) => (

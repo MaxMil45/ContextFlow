@@ -163,11 +163,17 @@ fn newer_schema_is_refused() {
         db.raw_connection()
             .pragma_update(None, "user_version", 999)
             .unwrap();
+        // Not in WAL mode: a refused database must not be switched to it.
+        db.raw_connection()
+            .pragma_update(None, "journal_mode", "DELETE")
+            .unwrap();
     }
+    let before = std::fs::read(&path).unwrap();
     assert!(matches!(
         Database::open(&path),
         Err(StorageError::UnsupportedSchema { found: 999, .. })
     ));
+    assert_eq!(std::fs::read(&path).unwrap(), before, "left as it was");
 }
 
 #[test]

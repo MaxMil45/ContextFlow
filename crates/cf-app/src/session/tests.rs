@@ -526,3 +526,66 @@ fn already_cancelled_restore_short_circuits_without_writing_history() {
         "already-cancelled restore must keep the previous active workspace"
     );
 }
+
+/// Variables that can't be read (from another Windows account, say) are only
+/// needed by stop commands, and must not trap you in a workspace without any.
+#[test]
+fn unreadable_variables_do_not_keep_you_from_leaving() {
+    let mut db = cf_storage::Database::open_in_memory().unwrap();
+    let ctx = db.create_context("Work", None).unwrap();
+    db.set_active_context(Some(ctx.id)).unwrap();
+    db.raw_connection()
+        .execute("UPDATE contexts SET env_json = 'garbage'", [])
+        .unwrap();
+    assert!(db.workspace_env(ctx.id).is_err());
+    let saved = crate::autosave::AutoSave::default();
+    let out = leave_after_save(&mut db, &ctx, saved, None, None, Some(&[]), &mut |_| {});
+    assert_eq!(out.unwrap().workspace.as_deref(), Some("Work"));
+    assert_eq!(db.active_context().unwrap(), None);
+}
+
+/// A workspace used to be parked before the switch, so one that never happened
+/// left it in the Resume list while you were still in it.
+#[test]
+fn a_workspace_is_parked_only_once_it_has_been_left() {
+    let mut db = cf_storage::Database::open_in_memory().unwrap();
+    let here = db.create_context("Here", None).unwrap();
+    let there = db.create_context("There", None).unwrap();
+    // Nothing to start or move: this touches no window.
+    let empty = cf_core::SnapshotPayload::default();
+    db.create_snapshot(there.id, empty, cf_core::CaptureStatus::Complete)
+        .unwrap();
+    db.set_active_context(Some(here.id)).unwrap();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let args = RestoreArgs {
+        park: Some(here.id),
+        leave_note: Some("half way".into()),
+        save_before_leaving: None,
+        cancel: Some(cancel.clone()),
+        ..RestoreArgs::new(&cf_config::Config::default(), None)
+    };
+    let names = |db: &cf_storage::Database| -> Vec<String> {
+        let all = crate::park::parked(db);
+        all.into_iter().map(|c| c.name).collect()
+    };
+
+    let out = match restore_workspace(&mut db, "There", &args, &mut |_| {}) {
+        Err(e) if e.is::<RestoreBusy>() => return, // another test has the lock
+        out => out.unwrap(),
+    };
+    assert_eq!(out.parked, None);
+    assert!(names(&db).is_empty(), "cancelled: still in it");
+
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    let out = match restore_workspace(&mut db, "There", &args, &mut |_| {}) {
+        Err(e) if e.is::<RestoreBusy>() => return,
+        out => out.unwrap(),
+    };
+    assert_eq!(out.parked.as_deref(), Some("Here"));
+    assert_eq!(names(&db), ["Here"]);
+    assert_eq!(db.active_context().unwrap(), Some(there.id));
+
+    // Not the workspace that was meant to be parked: nothing happens.
+    assert!(restore_workspace(&mut db, "Here", &args, &mut |_| {}).is_err());
+    assert_eq!(db.active_context().unwrap(), Some(there.id));
+}

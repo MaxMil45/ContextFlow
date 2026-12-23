@@ -24,6 +24,10 @@ saveNote: string | null,
  */
 saveProblem: boolean, 
 /**
+ * It was put aside for Resume (only when that was asked for).
+ */
+parked: boolean, 
+/**
  * Its stop commands that ran.
  */
 commands: Array<CommandRun>, };

@@ -24,6 +24,7 @@ pub use cleanup::{
     leave_active_workspace, preview_cleanup, preview_cleanup_sampled, preview_switch_cleanup,
     run_cleanup_now, snapshot_app_ids,
 };
+pub(crate) use locks::wait_for_background_capture;
 pub use locks::{
     acquire_capture_lock, background_capture, restore_running, RestoreBusy, CAPTURE_LOCK,
     RESTORE_LOCK,
@@ -101,10 +102,10 @@ pub struct RestoreArgs {
     /// Every way of switching passes the loaded config, so they all behave the
     /// same; `auto_save_on_switch` in it can still turn saving off.
     pub save_before_leaving: Option<Config>,
-    /// The workspace the person meant to leave (Park and switch). If another
-    /// one is active by the time the switch starts, it stops before saving or
-    /// closing anything.
-    pub expected_from: Option<ContextId>,
+    /// Park and switch: the workspace to put aside for Resume. It is parked only
+    /// once it has really been left. If another one is active by the time the
+    /// switch starts, it stops before saving or closing anything.
+    pub park: Option<ContextId>,
 }
 
 impl RestoreArgs {
@@ -128,7 +129,7 @@ impl RestoreArgs {
             match_display: cfg.app.match_display_setup,
             // A switch saves where you are first, however it was started.
             save_before_leaving: Some(cfg.clone()),
-            expected_from: None,
+            park: None,
         }
     }
 }
@@ -180,6 +181,8 @@ pub struct RestoreOutcome {
     /// How long the restore waited for the cleanup after the desk was ready
     /// (zero when the cleanup finished first). "Ready" times leave it out.
     pub cleanup_wait_ms: u64,
+    /// The workspace put aside for Resume (see [`RestoreArgs::park`]).
+    pub parked: Option<String>,
 }
 
 /// The result of leaving a workspace without entering another.

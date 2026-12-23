@@ -116,7 +116,8 @@ pub async fn run_cleanup_now(
     .await
 }
 
-/// Leave the active workspace: save it, run its "when leaving" cleanup and clear it.
+/// Leave the active workspace: save it, run its "when leaving" cleanup and clear
+/// it. With `park`, it is then put aside for Resume.
 #[tauri::command]
 pub async fn leave_workspace(
     app: tauri::AppHandle,
@@ -124,6 +125,7 @@ pub async fn leave_workspace(
     note: Option<String>,
     expected: Option<String>,
     confirmed: Option<Vec<CleanupTarget>>,
+    park: Option<bool>,
 ) -> CmdResult<LeaveReport> {
     let path = state.paths.db.clone();
     let cfg = state.config();
@@ -135,14 +137,27 @@ pub async fn leave_workspace(
             .transpose()?;
         let confirmed: Option<Vec<cf_core::CleanupTarget>> =
             confirmed.map(|v| v.into_iter().map(Into::into).collect());
+        let active = db.active_context()?;
         let out = cf_app::session::leave_active_workspace(
             &mut db,
             Some(&cfg),
             note.as_deref(),
-            expected,
+            expected.or(active),
             confirmed.as_deref(),
             &mut |_| {},
         )?;
+        // Only now that it has been left: when it couldn't be saved you are
+        // still in it.
+        let left = out.workspace.is_some() && !out.saved.problem;
+        let parked = match expected.or(active) {
+            Some(id) if left && park == Some(true) => cf_app::park::park(&db, id, note.as_deref())
+                .inspect_err(|e| tracing::warn!("could not park the workspace: {e:#}"))
+                .is_ok(),
+            _ => false,
+        };
+        if parked {
+            crate::shell::refresh_tray(&app);
+        }
         if let (true, Some(v), Some(from)) =
             (out.saved.notify, out.saved.saved_version, &out.saved.from)
         {
@@ -158,6 +173,7 @@ pub async fn leave_workspace(
             saved_version: out.saved.saved_version,
             save_note: out.saved.note,
             save_problem: out.saved.problem,
+            parked,
             commands: out.commands.into_iter().map(Into::into).collect(),
         })
     })

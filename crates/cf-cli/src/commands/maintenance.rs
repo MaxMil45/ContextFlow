@@ -134,9 +134,33 @@ pub(crate) fn backup(db: &Database, paths: &Paths, out: Option<PathBuf>) -> Resu
     maintenance::backup_verified(db, &dest)?;
     println!("Backup written and verified: {}", dest.display());
     println!(
-        "To use it, point ContextFlow at it with --db, or copy it over {}",
-        paths.db.display()
+        "To go back to it: contextflow restore-backup \"{}\" --yes",
+        dest.display()
     );
+    Ok(())
+}
+
+pub(crate) fn restore_backup(paths: &Paths, file: &Path, yes: bool) -> Result<()> {
+    if !yes {
+        println!(
+            "This would replace everything in {}\nwith {}. A copy of what is there now is kept.",
+            paths.db.display(),
+            file.display()
+        );
+        bail!("nothing changed; re-run with --yes to go ahead");
+    }
+    let done =
+        maintenance::restore_backup(file, &paths.db, &paths.backups, &mut |m| println!("{m}"))?;
+    println!("Restored {} workspace(s).", done.workspaces);
+    if let Some(previous) = done.previous {
+        println!("Your data from before is in {}", previous.display());
+    }
+    if done.needs_approval {
+        println!(
+            "The backup is not from ContextFlow's own backups folder, so each workspace must be\n\
+             approved before it can be restored: contextflow workspace trust \"<name>\""
+        );
+    }
     Ok(())
 }
 

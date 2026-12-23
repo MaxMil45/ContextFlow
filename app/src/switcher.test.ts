@@ -21,6 +21,10 @@ it("leaves Enter and Escape to an input method while it is composing", async () 
     document.getElementById("q")!.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing, bubbles: true }));
   const called = () => invoke.mock.calls.map((c) => c[0]).filter((c) => c !== "list_workspaces");
 
+  // The focus stays in the box, so this is what a screen reader reads out.
+  const picked = document.getElementById("q")!.getAttribute("aria-activedescendant");
+  expect(document.getElementById(picked!)).toBe(document.querySelector(".row"));
+
   press("Enter", true);
   press("Escape", true);
   expect(called()).toEqual([]);

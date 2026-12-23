@@ -165,6 +165,10 @@ $s.Save()
     Ok(PathBuf::from(stdout.trim()))
 }
 
+// The scripts below look at every shortcut on the Desktop. One that points to no
+// file (a Store app's, or a Control Panel item) has an empty `TargetPath`, which
+// `Split-Path` refuses, so that is checked first.
+
 /// Shortcuts that restore workspace `workspace_id`: `.lnk` files in `folder`
 /// (default: the Desktop) that run the ContextFlow launcher with that id.
 ///
@@ -180,7 +184,7 @@ $sh = New-Object -ComObject WScript.Shell
 Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
   try {
     $s = $sh.CreateShortcut($_.FullName)
-    if ((Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
+    if ($s.TargetPath -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
       [Console]::Out.WriteLine($_.FullName)
     }
   } catch { }
@@ -283,7 +287,7 @@ Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
   $path = $_.FullName
   $s = $null
   try { $s = $sh.CreateShortcut($path) } catch { }
-  if ($s -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
+  if ($s -and $s.TargetPath -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path, 'OnlyErrorDialogs', 'SendToRecycleBin')
     [Console]::Out.WriteLine($path)
   }
@@ -330,7 +334,7 @@ Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
   $path = $_.FullName
   $s = $null
   try { $s = $sh.CreateShortcut($path) } catch { }
-  if ($s -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
+  if ($s -and $s.TargetPath -and (Split-Path -Leaf $s.TargetPath) -ieq 'contextflow-launch.exe' -and $s.Arguments.Contains($env:CF_ID)) {
     $s.IconLocation = $(if ($env:CF_ICON) { $env:CF_ICON } else { $s.TargetPath }) + ',0'
     $s.Save()
     [Console]::Out.WriteLine($path)
@@ -444,6 +448,46 @@ mod tests {
         let real = |p: &Path| std::fs::canonicalize(p).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(real(&found[0]), real(&accented));
+    }
+
+    /// One shortcut to a Store app or a Control Panel item used to stop every
+    /// icon change and removal with an error.
+    #[test]
+    fn a_shortcut_that_points_to_no_file_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = powershell(
+            "$sh = New-Object -ComObject WScript.Shell; \
+             $s = $sh.CreateShortcut((Join-Path $env:CF_FOLDER 'a.lnk')); $s.Save(); \
+             $s = $sh.CreateShortcut((Join-Path $env:CF_FOLDER 'b.lnk')); \
+             $s.TargetPath = 'C:\\nowhere\\contextflow-launch.exe'; \
+             $s.Arguments = 'some-id'; $s.Save()",
+        )
+        .env("CF_FOLDER", dir.path())
+        .output()
+        .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(dir.path().join("a.lnk").exists());
+
+        let folder = Some(dir.path());
+        let names = |paths: Vec<PathBuf>| -> Vec<String> {
+            paths
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(find_for_workspace("some-id", folder).unwrap()),
+            ["b.lnk"]
+        );
+        let icon = Path::new(r"C:\nowhere\icon.ico");
+        assert_eq!(
+            names(update_icon("some-id", folder, Some(icon)).unwrap()),
+            ["b.lnk"]
+        );
+        // Looks at every shortcut too; none is this workspace's.
+        assert!(recycle_for_workspace("other-id", folder)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

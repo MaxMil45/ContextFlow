@@ -98,13 +98,15 @@ pub struct CaptureConfig {
     pub include_windows: bool,
     /// Process names (with or without `.exe`, case-insensitive) never captured.
     pub excluded_processes: Vec<String>,
-    /// Windows whose title contains any of these (case-insensitive) are skipped.
+    /// Windows whose title contains any of these (case-insensitive) are skipped,
+    /// and so are browser tabs with such a title.
     pub excluded_title_patterns: Vec<String>,
     /// Programs that belong to every workspace (music, chat): never saved into
     /// one, so a restore never moves them, and never closed by Focus rules.
     pub always_on: Vec<String>,
     /// Windows whose title contains one of these are saved and restored, but
     /// their title is stored as "(hidden)": for private documents and pages.
+    /// Browser tabs with such a title are not saved.
     pub hidden_title_patterns: Vec<String>,
 }
 
@@ -385,13 +387,15 @@ pub const TEMPLATE: &str = r#"# ContextFlow configuration
 include_windows = true
 # Process names to never capture (".exe" optional, case-insensitive).
 excluded_processes = []
-# Skip windows whose title contains any of these (case-insensitive).
+# Skip windows and browser tabs whose title contains any of these
+# (case-insensitive).
 excluded_title_patterns = []
 # Programs that belong to every workspace (music, chat): never saved into one,
 # so never moved by a restore, and never closed by a workspace's rules.
 always_on = []
 # Windows whose title contains any of these are saved and restored, but their
-# title is stored as "(hidden)" (case-insensitive).
+# title is stored as "(hidden)" (case-insensitive). Browser tabs with such a
+# title are not saved.
 hidden_title_patterns = []
 
 [retention]

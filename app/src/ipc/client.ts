@@ -47,6 +47,7 @@ import type { RestoreRunEntry } from "../bindings/RestoreRunEntry";
 import type { WorkspaceUpdate } from "../bindings/WorkspaceUpdate";
 import type { IconUpdate } from "../bindings/IconUpdate";
 import type { RestoreProgress } from "../bindings/RestoreProgress";
+import type { RestoredBackup } from "../bindings/RestoredBackup";
 import type { RestoreReport } from "../bindings/RestoreReport";
 import type { RestoreRequest } from "../bindings/RestoreRequest";
 import type { ShortcutCreated } from "../bindings/ShortcutCreated";
@@ -60,8 +61,6 @@ import type { WorkspaceSummary } from "../bindings/WorkspaceSummary";
 export const RESTORE_PROGRESS_EVENT = "restore://progress";
 export const UI_PENDING_EVENT = "ui://pending";
 export const CAPTURE_SAVED_EVENT = "capture://saved";
-
-/** What the on-screen confirmation card shows (sent by the Rust side). */
 
 /** Every rejected command is normalised to a `CommandError`. */
 export function toCommandError(e: unknown): CommandError {
@@ -147,9 +146,6 @@ export const api = {
     call<EnvEntryDto[]>("set_workspace_env_var", { workspace, name, value }),
   removeWorkspaceEnvVar: (workspace: string, name: string) =>
     call<EnvEntryDto[]>("remove_workspace_env_var", { workspace, name }),
-  /** Park the workspace you're in, to come back to with Resume. */
-  parkCurrent: (note?: string, expected?: string) =>
-    call<string>("park_current", { note: note?.trim() || null, expected: expected ?? null }),
   /** The workspace to come back to (taken off the stack); `null` when nothing is parked. */
   takeResume: () => call<ParkedWorkspace | null>("take_resume"),
   listParked: () => call<ParkedWorkspace[]>("list_parked"),
@@ -221,12 +217,14 @@ export const api = {
 
   /** Leave the active workspace, running its "when leaving" cleanup. With
    * `expected`, refuses if the active workspace is no longer that one; with
-   * `confirmed` (what the dialog listed), closes only those programs, that way. */
-  leaveWorkspace: (note?: string, expected?: string, confirmed?: CleanupTarget[]) =>
+   * `confirmed` (what the dialog listed), closes only those programs, that way;
+   * with `park`, puts it aside for Resume once it has been left. */
+  leaveWorkspace: (note?: string, expected?: string, confirmed?: CleanupTarget[], park = false) =>
     call<LeaveReport>("leave_workspace", {
       note: note?.trim() || null,
       expected: expected ?? null,
       confirmed: confirmed ?? null,
+      park,
     }),
 
   // --- capture review and compare
@@ -247,6 +245,8 @@ export const api = {
   openFolder: (which: "extension" | "data" | "logs" | "backups") => call<void>("open_folder", { which }),
   /** Each of these opens a Windows file dialog; `null` = the user cancelled it. */
   backupNow: () => call<FileResult | null>("backup_now"),
+  /** Replaces all data with the backup chosen; the data from before is kept. */
+  restoreBackup: () => call<RestoredBackup | null>("restore_backup"),
   /** Optionally protected with a passphrase; `null` = cancelled. */
   exportWorkspaces: (workspaces?: string[], passphrase?: string) =>
     call<FileResult | null>("export_workspaces", { workspaces: workspaces ?? null, passphrase: passphrase ?? null }),

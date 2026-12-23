@@ -46,11 +46,13 @@ function render() {
     none.className = "none";
     none.textContent = all.length ? "No workspace matches." : "No workspaces yet. Create one in ContextFlow.";
     list.append(none);
+    announce();
     return;
   }
   shown.forEach((w, i) => {
     const row = document.createElement("button");
     row.className = "row";
+    row.id = `option-${i}`;
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(i === index));
     row.disabled = !switchable(w);
@@ -87,10 +89,18 @@ function render() {
     row.addEventListener("click", () => choose(w));
     list.append(row);
   });
+  announce();
+}
+
+/** Tell a screen reader which row is picked: the focus itself stays in the box. */
+function announce() {
+  if (shown.length) q.setAttribute("aria-activedescendant", `option-${index}`);
+  else q.removeAttribute("aria-activedescendant");
 }
 
 function mark() {
   [...list.children].forEach((el, i) => el.setAttribute("aria-selected", String(i === index)));
+  announce();
   list.children[index]?.scrollIntoView({ block: "nearest" });
 }
 

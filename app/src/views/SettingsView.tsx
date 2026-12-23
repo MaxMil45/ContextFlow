@@ -56,11 +56,14 @@ export function SettingsView({
   edit,
   setEdit,
   onWorkspacesChanged,
+  onDataReplaced,
 }: {
   info: AppInfo | undefined;
   edit: SettingsEdit;
   setEdit: Dispatch<SetStateAction<SettingsEdit>>;
   onWorkspacesChanged?: () => void;
+  /** A backup took the place of all data. */
+  onDataReplaced?: () => void;
 }) {
   const [theme, setTheme] = useTheme();
   const loaded = useCommand(() => api.getSettings(), []);
@@ -72,7 +75,7 @@ export function SettingsView({
   const [verify, setVerify] = useState<VerifyResult>();
   const [busy, setBusy] = useState<string>();
   const [health, setHealth] = useState<HealthCheck[]>();
-  const [dataDialog, setDataDialog] = useState<"export" | "import">();
+  const [dataDialog, setDataDialog] = useState<"export" | "import" | "restore">();
   const [tab, setTab] = useState<SettingsTab>("general");
 
   useEffect(() => {
@@ -218,6 +221,39 @@ export function SettingsView({
                 onDone={(r) => setNotice(`${r.message} ${r.path}`)}
                 onClose={() => setDataDialog(undefined)}
               />
+            )}
+            {dataDialog === "restore" && (
+              <ConfirmDialog
+                title="Restore a backup?"
+                confirmLabel="Choose a backup…"
+                danger
+                action={async () => {
+                  const done = await api.restoreBackup();
+                  if (!done) return;
+                  onDataReplaced?.();
+                  setVerify(undefined);
+                  setNotice(
+                    [
+                      `Restored ${plural(done.workspaces, "workspace")}.`,
+                      done.previous && `Your data from before is in ${done.previous}`,
+                      done.needsApproval &&
+                        "This backup came from outside ContextFlow's backups folder, so approve each workspace before you restore it.",
+                    ]
+                      .filter(Boolean)
+                      .join(" "),
+                  );
+                }}
+                onClose={() => setDataDialog(undefined)}
+              >
+                <p>
+                  Every workspace, saved version and history entry is replaced by what is in the backup. A copy of what
+                  you have now is kept in the backups folder first.
+                </p>
+                <p className="muted small">
+                  Your settings stay as they are. Environment variables are not in backups: workspaces that are in both
+                  keep the ones they have now.
+                </p>
+              </ConfirmDialog>
             )}
             {dataDialog === "import" && (
               <ImportFlow

@@ -48,8 +48,12 @@ pub(crate) fn detail(s: &Snapshot) -> SnapshotDetail {
                 .filter(|(_, w)| w.path.is_some() || !w.tabs.is_empty())
                 .map(|(i, w)| FolderEntry {
                     window: i as u32,
-                    name: w.name.or_else(|| w.path.clone()).unwrap_or_default(),
+                    name: (w.name.filter(|n| !n.trim().is_empty()))
+                        .or_else(|| w.path.clone())
+                        .or_else(|| w.tabs.first().cloned())
+                        .unwrap_or_else(|| format!("window {}", i + 1)),
                     path: w.path,
+                    more: w.tabs,
                 })
                 .collect();
             ApplicationEntry {

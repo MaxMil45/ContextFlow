@@ -7,8 +7,8 @@
   </head>
   <body>
     <div id="panel" role="dialog" aria-label="Switch workspace">
-      <input id="q" placeholder="Switch to…" aria-label="Search workspaces" autocomplete="off" spellcheck="false" />
-      <div id="list" role="listbox"></div>
+      <input id="q" placeholder="Switch to…" aria-label="Search workspaces" role="combobox" aria-expanded="true" aria-controls="list" aria-autocomplete="list" autocomplete="off" spellcheck="false" />
+      <div id="list" role="listbox" aria-label="Workspaces"></div>
       <label id="note-row" hidden>
         <span id="note-label">Note for where you are</span>
         <input id="note" placeholder="What were you doing? (optional, Tab to reach)" autocomplete="off" spellcheck="true" maxlength="500" />

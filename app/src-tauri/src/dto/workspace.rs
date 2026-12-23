@@ -138,8 +138,11 @@ pub struct TabEntry {
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct FolderEntry {
     pub window: u32,
+    /// What it is called where there is room for one line; never empty.
     pub name: String,
     pub path: Option<String>,
+    /// The folders of its further tabs (a terminal's). They go with it.
+    pub more: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -280,11 +283,11 @@ pub struct RestoreRequest {
     #[serde(default)]
     #[ts(optional)]
     pub leave_note: Option<String>,
-    /// The workspace that must still be active when the switch starts (Park
-    /// and switch); otherwise nothing happens.
+    /// Park and switch: the workspace to put aside for Resume. It must still be
+    /// active when the switch starts, otherwise nothing happens.
     #[serde(default)]
     #[ts(optional)]
-    pub expected_from: Option<String>,
+    pub park: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -358,6 +361,8 @@ pub struct RestoreReport {
     pub auto_save_problem: bool,
     /// Set when the layout saved for the current screens was used instead of the newest.
     pub layout_note: Option<String>,
+    /// The workspace that was put aside for Resume, when that was asked for.
+    pub parked: Option<String>,
     /// Start and stop commands that ran.
     pub commands: Vec<CommandRun>,
 }
@@ -624,20 +629,24 @@ pub struct TrustReview {
     pub network_paths: Vec<String>,
 }
 
+/// Only for showing: all of it came from a file, so anything in it that could
+/// disguise a line is spelled out (see `cf_app::trust::shown`).
 impl From<cf_app::trust::TrustReview> for TrustReview {
     fn from(r: cf_app::trust::TrustReview) -> Self {
+        use cf_app::trust::shown;
+        let shown_opt = |v: Option<String>| v.map(|s| shown(&s));
         TrustReview {
-            workspace: r.workspace,
+            workspace: shown(&r.workspace),
             programs: r
                 .programs
                 .into_iter()
                 .map(|p| ProgramEntry {
-                    application_id: p.application_id,
-                    executable_path: p.executable_path,
-                    starts_instead: p.starts_instead,
-                    arguments: p.arguments,
-                    working_directory: p.working_directory,
-                    aumid: p.aumid,
+                    application_id: shown(&p.application_id),
+                    executable_path: shown(&p.executable_path),
+                    starts_instead: shown_opt(p.starts_instead),
+                    arguments: shown(&p.arguments),
+                    working_directory: shown_opt(p.working_directory),
+                    aumid: shown_opt(p.aumid),
                     versions: p.versions,
                 })
                 .collect(),
@@ -645,8 +654,8 @@ impl From<cf_app::trust::TrustReview> for TrustReview {
                 .opened
                 .into_iter()
                 .map(|o| OpenedEntry {
-                    application_id: o.application_id,
-                    target: o.path,
+                    application_id: shown(&o.application_id),
+                    target: shown(&o.path),
                     network: o.network,
                     versions: o.versions,
                 })
@@ -655,8 +664,8 @@ impl From<cf_app::trust::TrustReview> for TrustReview {
                 .addresses
                 .into_iter()
                 .map(|a| OpenedEntry {
-                    application_id: a.application_id,
-                    target: a.url,
+                    application_id: shown(&a.application_id),
+                    target: shown(&a.url),
                     network: false,
                     versions: a.versions,
                 })
@@ -666,12 +675,12 @@ impl From<cf_app::trust::TrustReview> for TrustReview {
                 .into_iter()
                 .map(|g| OpenedEntry {
                     application_id: String::new(),
-                    target: g.path,
+                    target: shown(&g.path),
                     network: g.network,
                     versions: g.versions,
                 })
                 .collect(),
-            network_paths: r.network_paths,
+            network_paths: r.network_paths.iter().map(|p| shown(p)).collect(),
         }
     }
 }
@@ -808,6 +817,7 @@ mod attention_tests {
             auto_save_note: None,
             auto_save_problem: false,
             layout_note: None,
+            parked: None,
             commands: Vec::new(),
         };
         assert_eq!(report.needs_attention(), 0);

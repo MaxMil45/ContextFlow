@@ -124,6 +124,17 @@ pub struct BrowserStatus {
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
+pub struct RestoredBackup {
+    pub workspaces: u32,
+    /// Where the data from before is kept, if there was any.
+    pub previous: Option<String>,
+    /// The workspaces must be approved before they can be restored.
+    pub needs_approval: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
 pub struct FileResult {
     /// What was written or read.
     pub path: String,

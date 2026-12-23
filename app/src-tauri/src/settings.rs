@@ -350,6 +350,39 @@ pub async fn backup_now(
     .await
 }
 
+/// Replace all data with a backup you choose. The data from before is kept.
+/// `null` when no file was chosen.
+#[tauri::command]
+pub async fn restore_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<RestoredBackup>> {
+    let db_path = state.paths.db.clone();
+    let dir = state.paths.backups.clone();
+    blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("Choose a ContextFlow backup")
+            .set_directory(&dir)
+            .add_filter("ContextFlow database", &["db", "bak"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let done = maintenance::restore_backup(&picked(file)?, &db_path, &dir, &mut |m| {
+            tracing::info!("restoring a backup: {m}")
+        })?;
+        crate::shell::refresh_tray(&app);
+        Ok(Some(RestoredBackup {
+            workspaces: done.workspaces as u32,
+            previous: done.previous.map(|p| p.display().to_string()),
+            needs_approval: done.needs_approval,
+        }))
+    })
+    .await
+}
+
 /// Write workspaces (all, or the named ones) to a file you choose.
 #[tauri::command]
 pub async fn export_workspaces(

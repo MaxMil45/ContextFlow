@@ -143,41 +143,6 @@ pub async fn remove_workspace_env_var(
     .await
 }
 
-/// Park the workspace you're in, to come back to with Resume. The window then
-/// switches to another workspace or leaves, which saves it (with the note).
-#[tauri::command]
-pub async fn park_current(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    note: Option<String>,
-    expected: Option<String>,
-) -> CmdResult<String> {
-    let path = state.paths.db.clone();
-    let name = blocking(move || {
-        let db = open(&path)?;
-        let active = db.active_context()?.ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::Conflict,
-                "you aren't in a workspace, so there is nothing to park",
-            )
-        })?;
-        let ctx = db.find_context(&active.to_string())?;
-        if let Some(w) = expected {
-            if crate::error::parse_workspace_id(&w)? != ctx.id {
-                return Err(CommandError::new(
-                    ErrorCode::Conflict,
-                    format!("you are now in “{}”, so nothing was parked", ctx.name),
-                ));
-            }
-        }
-        cf_app::park::park(&db, ctx.id, note.as_deref()).map_err(CommandError::from)?;
-        Ok(ctx.name)
-    })
-    .await?;
-    crate::shell::refresh_tray(&app);
-    Ok(name)
-}
-
 /// The workspace to come back to; the window then switches to it. It stays
 /// parked until that switch succeeds.
 #[tauri::command]

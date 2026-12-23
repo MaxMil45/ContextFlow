@@ -13,6 +13,7 @@ mod export;
 mod history;
 mod migrations;
 mod repo;
+mod restore_backup;
 #[cfg(windows)]
 mod secrets;
 mod timeline;
@@ -26,4 +27,5 @@ pub use repo::{
     check_file, ContextOverview, Database, IntegrityReport, RetentionPolicy, SaveMode,
     SnapshotOrigin, AUTO_SAVES_KEPT,
 };
+pub use restore_backup::{move_database, PreparedBackup};
 pub use timeline::{EventKind, EventRecord};

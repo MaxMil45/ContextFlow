@@ -22,8 +22,8 @@ fn cf(dir: &Path, args: &[&str]) -> Output {
     // The Windows desktop locks are shared even across separate test databases.
     // Let captures contend normally, but keep real restores separate from them.
     static DESKTOP: std::sync::RwLock<()> = std::sync::RwLock::new(());
-    let _restore = (args.first() == Some(&"restore") && !args.contains(&"--dry-run"))
-        .then(|| DESKTOP.write().unwrap());
+    let restores = matches!(args.first(), Some(&"restore" | &"restore-backup"));
+    let _restore = (restores && !args.contains(&"--dry-run")).then(|| DESKTOP.write().unwrap());
     let _capture = (args.first() == Some(&"capture")).then(|| DESKTOP.read().unwrap());
     cmd(dir).args(args).output().expect("run contextflow")
 }
@@ -328,4 +328,33 @@ fn doctor_reports_a_database_that_cannot_be_opened() {
     let o = cf(dir.path(), &["doctor"]);
     assert!(!o.status.success());
     assert!(stdout(&o).contains("BAD  Database"), "{}", stdout(&o));
+}
+
+#[test]
+fn a_backup_can_be_restored_and_what_was_there_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    ok(d.path(), &["workspace", "create", "Old"]);
+    let file = d.path().join("copy.db");
+    let file = file.to_str().unwrap();
+    ok(d.path(), &["backup", "--out", file]);
+    ok(d.path(), &["workspace", "create", "New"]);
+
+    // Without --yes nothing changes.
+    fails(d.path(), &["restore-backup", file]);
+    assert!(ok(d.path(), &["workspace", "list"]).contains("New"));
+
+    let out = ok(d.path(), &["restore-backup", file, "--yes"]);
+    assert!(out.contains("Restored 1 workspace"), "{out}");
+    assert!(out.contains("contextflow-before-restore"), "{out}");
+    let list = ok(d.path(), &["workspace", "list"]);
+    assert!(list.contains("Old") && !list.contains("New"), "{list}");
+
+    // Something that is no backup is refused, and the data stays.
+    let junk = d.path().join("junk.db");
+    std::fs::write(&junk, "not a database").unwrap();
+    fails(
+        d.path(),
+        &["restore-backup", junk.to_str().unwrap(), "--yes"],
+    );
+    assert!(ok(d.path(), &["workspace", "list"]).contains("Old"));
 }

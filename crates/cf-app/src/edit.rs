@@ -115,6 +115,7 @@ pub fn remove(payload: &SnapshotPayload, what: &[Removal]) -> Result<SnapshotPay
             .path
             .clone()
             .or_else(|| w.name.clone())
+            .or_else(|| w.tabs.first().cloned())
             .unwrap_or_default();
         w.name = None;
         w.path = None;
@@ -184,8 +185,54 @@ fn label<'a>(title: &'a str, url: &'a str) -> &'a str {
     }
 }
 
+/// The layouts a restore would pick with other screens than `base` was saved
+/// with (see [`crate::display`]) that still have one of `apps`, oldest first,
+/// each without them.
+///
+/// Without these, an app taken out while docked came back on the laptop screen.
+fn other_layouts_without(
+    db: &Database,
+    base: &cf_core::Snapshot,
+    apps: &[Removal],
+) -> Result<Vec<SnapshotPayload>> {
+    let mut seen = vec![base.payload.monitors.clone()];
+    let mut out = Vec::new();
+    let recent = db.list_snapshots(base.context_id)?;
+    for s in recent.iter().take(crate::display::LOOKBACK) {
+        // One that can't be read is never restored either.
+        let Ok(s) = db.get_snapshot(base.context_id, Some(s.version)) else {
+            continue;
+        };
+        let monitors = &s.payload.monitors;
+        // Only the newest layout of each setup is ever picked.
+        if monitors.is_empty() || (seen.iter()).any(|m| crate::display::same_setup(m, monitors)) {
+            continue;
+        }
+        seen.push(monitors.clone());
+        let there: Vec<Removal> = apps
+            .iter()
+            .filter(|r| match r {
+                Removal::App(id) => {
+                    (s.payload.applications.iter()).any(|a| a.application_id == *id)
+                        || (s.payload.windows.iter()).any(|w| w.application_id == *id)
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        if !there.is_empty() {
+            out.push(remove(&s.payload, &there)?);
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
 /// Save `what` taken out of `version` (default: the newest) of a workspace as a
 /// new version. Refuses an archived or untrusted workspace.
+///
+/// An app is also taken out of the layouts saved with other screens, each as a
+/// new version of its own. The one edited is saved last, so it is the newest.
 pub fn remove_from_workspace(
     db: &mut Database,
     context: ContextId,
@@ -202,6 +249,14 @@ pub fn remove_from_workspace(
         .get(base.payload.notes.len()..)
         .unwrap_or_default()
         .join("; ");
+    for layout in other_layouts_without(db, &base, what)? {
+        db.create_snapshot_as(
+            context,
+            layout,
+            CaptureStatus::Complete,
+            SnapshotOrigin::Manual,
+        )?;
+    }
     let saved = db.create_snapshot_as(
         context,
         payload,
@@ -491,6 +546,58 @@ mod tests {
         let new = db.get_snapshot(ctx.id, Some(2)).unwrap();
         assert_eq!(new.payload.applications.len(), 2);
         assert!(db.auto_versions(ctx.id).unwrap().is_empty(), "made by hand");
+    }
+
+    /// Taken out while docked, it used to come back with the laptop's screen.
+    #[test]
+    fn an_app_is_taken_out_of_the_layouts_of_other_screens_too() {
+        let screen = |id: &str| cf_core::MonitorInfo {
+            id: id.into(),
+            primary: true,
+            rect: window("x").rect,
+            work_area: window("x").rect,
+            dpi: None,
+        };
+        let on = |id: &str, note: &str| SnapshotPayload {
+            monitors: vec![screen(id)],
+            notes: vec![note.into()],
+            ..payload()
+        };
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Chess", None).unwrap();
+        let mut save = |p| {
+            db.create_snapshot(ctx.id, p, CaptureStatus::Complete)
+                .unwrap()
+        };
+        save(on("LAPTOP", "old laptop"));
+        save(on("LAPTOP", "laptop"));
+        // A setup that doesn't have the app stays as it is.
+        save(remove(&on("TV", "tv"), &[Removal::App("chess".into())]).unwrap());
+        save(on("DOCK", "docked"));
+
+        let what = [
+            Removal::App("chess".into()),
+            Removal::Repo("C:\\proj".into()),
+        ];
+        let done = remove_from_workspace(&mut db, ctx.id, None, &what).unwrap();
+        assert_eq!((done.version, done.from_version), (6, 4));
+        let get = |v| db.get_snapshot(ctx.id, Some(v)).unwrap().payload;
+        let (laptop, docked) = (get(5), get(6));
+        assert_eq!(laptop.own_note(), Some("laptop"), "the newest of its setup");
+        assert_eq!(laptop.monitors[0].id, "LAPTOP");
+        assert_eq!(docked.monitors[0].id, "DOCK");
+        for p in [&laptop, &docked] {
+            assert!(p.applications.iter().all(|a| a.application_id != "chess"));
+        }
+        assert_eq!(laptop.git.len(), 1, "only apps go from the others");
+
+        // Nothing left to take out elsewhere: just the one new version.
+        let done =
+            remove_from_workspace(&mut db, ctx.id, None, &[Removal::App("code".into())]).unwrap();
+        assert_eq!(done.version, 9, "the laptop's and the TV's still had it");
+        let done = remove_from_workspace(&mut db, ctx.id, Some(4), &[Removal::App("code".into())])
+            .unwrap();
+        assert_eq!(done.version, 10);
     }
 
     #[test]

@@ -286,8 +286,8 @@ pub(crate) async fn run_restore(
                 },
             );
         };
-        let expected_from = request
-            .expected_from
+        let park = request
+            .park
             .as_deref()
             .map(crate::error::parse_workspace_id)
             .transpose()?;
@@ -297,7 +297,7 @@ pub(crate) async fn run_restore(
             dry_run,
             cancel: Some(cancel.clone()),
             leave_note: request.leave_note.clone(),
-            expected_from,
+            park,
             ..RestoreArgs::new(&cfg, None)
         };
         let outcome =
@@ -344,6 +344,7 @@ pub(crate) async fn run_restore(
             auto_save_note: left.note,
             auto_save_problem: left.problem,
             layout_note: outcome.layout_note,
+            parked: outcome.parked,
             commands: outcome.commands.into_iter().map(Into::into).collect(),
         })
     })

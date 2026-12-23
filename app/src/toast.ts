@@ -1,5 +1,5 @@
-// The quick-capture confirmation card. Its own page with no framework: this
-// window exists for the whole life of the app, so it stays tiny.
+// The quick-capture confirmation card. Its own page with no framework: the
+// window is created when a card is shown, so it has to load at once.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 

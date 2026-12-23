@@ -295,7 +295,7 @@ pub async fn quick_switch(
             only: None,
             dry_run: Some(false),
             leave_note: note,
-            expected_from: None,
+            park: None,
         };
         let state = app.state::<AppState>();
         let result = run_restore(app.clone(), &state, request, Feedback::Card).await;

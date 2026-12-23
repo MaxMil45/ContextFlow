@@ -199,26 +199,22 @@ pub fn run_limited(
     if let Some(folder) = folder {
         cmd.current_dir(folder);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        cmd.creation_flags(if spec.wait {
-            CREATE_NO_WINDOW
-        } else {
-            CREATE_NEW_CONSOLE
-        });
-    }
-    // Only redirect stdio when waiting in a hidden process; leaving all three
-    // handles unconfigured for `!spec.wait` lets `CREATE_NEW_CONSOLE` attach
-    // fresh console handles instead of inheriting redirected parent pipes or NUL stdin.
-    if spec.wait {
+    // One that is waited for runs hidden; any other gets its own window.
+    let spawned = if spec.wait {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-    }
-    let mut child = match cmd.spawn() {
+            .stderr(Stdio::null())
+            .spawn()
+    } else {
+        cf_windows::spawn_in_new_console(&mut cmd)
+    };
+    let mut child = match spawned {
         Ok(c) => c,
         Err(e) if e.raw_os_error() == Some(740) => {
             return result(

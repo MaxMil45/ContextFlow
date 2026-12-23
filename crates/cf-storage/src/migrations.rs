@@ -27,12 +27,7 @@ pub fn run(conn: &mut Connection, initial: i64) -> Result<()> {
             "negative database schema version: {initial}"
         )));
     }
-    if initial > supported {
-        return Err(StorageError::UnsupportedSchema {
-            found: initial,
-            supported,
-        });
-    }
+    check_supported(initial)?;
     if initial == supported {
         return Ok(());
     }
@@ -46,12 +41,7 @@ pub fn run(conn: &mut Connection, initial: i64) -> Result<()> {
             "negative database schema version: {current}"
         )));
     }
-    if current > supported {
-        return Err(StorageError::UnsupportedSchema {
-            found: current,
-            supported,
-        });
-    }
+    check_supported(current)?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let target = index as i64 + 1;
         tracing::info!(target, "applying database migration");
@@ -63,6 +53,18 @@ pub fn run(conn: &mut Connection, initial: i64) -> Result<()> {
         tx.pragma_update(None, "user_version", target)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// Refuse a database a newer ContextFlow has written.
+pub fn check_supported(version: i64) -> Result<()> {
+    let supported = latest_version();
+    if version > supported {
+        return Err(StorageError::UnsupportedSchema {
+            found: version,
+            supported,
+        });
+    }
     Ok(())
 }
 

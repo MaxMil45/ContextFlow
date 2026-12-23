@@ -48,7 +48,7 @@ type Props = {
   pending?: Pending;
   onPendingHandled: () => void;
   /** Go to another workspace (a switch), leaving `note` with this one. */
-  onSwitchTo: (workspaceId: string, note?: string, expectedFrom?: string) => void;
+  onSwitchTo: (workspaceId: string, note?: string, park?: string) => void;
   /** Workspaces you could switch to from here. */
   others: WorkspaceSummary[];
   captureHotkey?: string;
@@ -166,7 +166,7 @@ export function WorkspaceView({
         mode,
         key: pending.key,
         leaveNote: pending.note,
-        expectedFrom: pending.expectedFrom,
+        park: pending.park,
       });
     }
     onPendingHandled();

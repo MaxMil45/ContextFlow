@@ -33,7 +33,7 @@ export function DataTab({
   verify: VerifyResult | undefined;
   setVerify: (v: VerifyResult) => void;
   setRetention: (r: RetentionResult) => void;
-  setDataDialog: (d: "export" | "import") => void;
+  setDataDialog: (d: "export" | "import" | "restore") => void;
   clearNotice: () => void;
   action: SettingsAction;
   onError: (e: CommandError) => void;
@@ -108,6 +108,7 @@ export function DataTab({
           >
             Back up now…
           </button>
+          <button onClick={() => setDataDialog("restore")}>Restore a backup…</button>
           <button
             disabled={busy === "verify"}
             onClick={() =>

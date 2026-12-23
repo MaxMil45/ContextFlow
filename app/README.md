@@ -7,7 +7,7 @@ one config and database (`CONTEXTFLOW_DB` / `CONTEXTFLOW_CONFIG` work for all).
 
 ## Run
 
-Requires Node 20+ and the Rust toolchain from the repo root README.
+Requires Node 22+ and the Rust toolchain from the repo root README.
 
 ```bash
 cd app
@@ -60,7 +60,8 @@ than 20.18.
   Your data, Advanced (About, logging).
 
 Two small extra pages, each without React so they stay light:
-`toast.html` (the corner card, created hidden at start-up) and
+`toast.html` (the corner card, created when one is shown and closed a while
+after) and
 `switcher.html` (the Ctrl+Alt+W picker, created on first use).
 
 ## Layout

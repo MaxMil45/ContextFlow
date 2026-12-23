@@ -302,6 +302,8 @@ pub struct LeaveReport {
     /// It should have been saved and wasn't (the save failed). Other reasons
     /// for not saving are expected and aren't shown.
     pub save_problem: bool,
+    /// It was put aside for Resume (only when that was asked for).
+    pub parked: bool,
     /// Its stop commands that ran.
     pub commands: Vec<super::CommandRun>,
 }

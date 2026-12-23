@@ -373,9 +373,15 @@ pub(super) fn leave_after_save(
     // Its stop commands run before anything is closed (they may need the programs).
     let commands = if may_close && trusted {
         let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_leave;
-        let env = db.workspace_env(ctx.id)?;
-        let limit = crate::commands::Limit::new(crate::commands::PHASE_LIMIT, None);
-        crate::commands::run_all(&specs, &env, &ctx.name, "stop", &limit, log)
+        if specs.is_empty() {
+            Vec::new()
+        } else {
+            // Only the stop commands need these: without any, variables that
+            // can't be read must not keep you from leaving.
+            let env = db.workspace_env(ctx.id)?;
+            let limit = crate::commands::Limit::new(crate::commands::PHASE_LIMIT, None);
+            crate::commands::run_all(&specs, &env, &ctx.name, "stop", &limit, log)
+        }
     } else {
         Vec::new()
     };

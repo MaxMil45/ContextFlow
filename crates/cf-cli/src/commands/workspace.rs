@@ -118,19 +118,6 @@ pub(crate) fn workspace(db: &mut Database, paths: &Paths, cmd: WorkspaceCmd) -> 
     Ok(())
 }
 
-/// Text from a workspace file as it is safe to print. A control character (or
-/// one that reverses the reading order) in an imported path or argument could
-/// otherwise rewrite the lines of the review the person is about to approve.
-fn shown(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => c.escape_unicode().to_string(),
-            c if c.is_control() => c.escape_unicode().to_string(),
-            c => c.to_string(),
-        })
-        .collect()
-}
-
 /// Show every program, working directory, package id, folder, web address and
 /// repository a workspace could start or open, then (with `--yes`) approve it.
 ///
@@ -143,6 +130,7 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
         println!("'{}' is already approved.", ctx.name);
         return Ok(());
     }
+    use cf_app::trust::shown;
     let review = cf_app::trust::review(db, name)?;
 
     println!(
@@ -291,16 +279,4 @@ fn remove(
         println!("Version {p} is still the pinned one; the new version is not.");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_from_a_file_cannot_move_the_cursor_or_reverse_the_line() {
-        assert_eq!(shown("a\u{1b}[2K\rb\nc"), r"a\u{1b}[2K\u{d}b\u{a}c");
-        assert_eq!(shown("x\u{202e}exe.txt"), r"x\u{202e}exe.txt");
-        assert_eq!(shown(r"C:\Zoë\app.exe"), r"C:\Zoë\app.exe");
-    }
 }

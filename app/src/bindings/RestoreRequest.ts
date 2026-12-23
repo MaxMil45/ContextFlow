@@ -14,7 +14,7 @@ only?: Array<string>,
  */
 leaveNote?: string, 
 /**
- * The workspace that must still be active when the switch starts (Park
- * and switch); otherwise nothing happens.
+ * Park and switch: the workspace to put aside for Resume. It must still be
+ * active when the switch starts, otherwise nothing happens.
  */
-expectedFrom?: string, };
+park?: string, };

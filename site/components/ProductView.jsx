@@ -27,7 +27,7 @@ export default function ProductView() {
           <img
             src="/assets/app.png"
             width="1400"
-            height="900"
+            height="880"
             alt="ContextFlow workspace screen showing a saved note, five apps, six windows, two monitors, browser tabs, folders, and repository status."
           />
           <figcaption>From the app · a saved workspace ready to restore</figcaption>

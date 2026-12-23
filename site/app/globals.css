@@ -1667,7 +1667,92 @@ details[open] .toggle-icon::after {
   color: var(--terminal-text);
 }
 
-/* ---------- 04 / Under the Hood ---------- */
+/* ---------- 03 / Inside ContextFlow ---------- */
+
+.product-view {
+  display: grid;
+  gap: 40px;
+}
+
+.product-view-intro > p:not(.product-view-kicker) {
+  max-width: 44em;
+  margin: 14px 0 18px;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.product-view-kicker {
+  font-family: var(--font-mono), monospace;
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+
+.text-link {
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 5px;
+}
+
+.product-screen {
+  margin: 0;
+}
+
+.product-screen-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  font-family: var(--font-mono), monospace;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.product-screen-bar > :first-child {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.product-screen-bar i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.screen-live {
+  color: var(--emerald);
+  background: var(--emerald-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.product-screen img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.product-screen figcaption {
+  margin-top: 16px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* ---------- 05 / Practical details ---------- */
 
 .details {
   display: grid;
@@ -1686,94 +1771,42 @@ details[open] .toggle-icon::after {
   font-size: 16px;
 }
 
-.arch-card {
-  background-color: var(--surface);
-  background-image: radial-gradient(var(--dot-grid-soft) 1px, transparent 1px);
-  background-size: 18px 18px;
+.details-arch > .product-view-kicker {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+}
+
+.details-arch > .data-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 20px 12px 12px;
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 20px;
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
-  overflow-x: auto;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 
-.arch-svg {
-  width: 100%;
-  min-width: 580px;
-  height: auto;
-  display: block;
+.data-stamp strong {
+  color: var(--ink);
+  font-weight: 600;
 }
 
-.arch-node rect {
-  fill: var(--surface-recessed);
-  stroke: var(--border-strong);
-  stroke-width: 1.2;
-}
-
-.arch-core rect {
-  fill: var(--terminal-bg);
-  stroke: var(--accent);
-  stroke-width: 1.8;
-}
-
-.arch-target rect {
-  fill: var(--accent-soft);
-  stroke: var(--accent-border);
-  stroke-width: 1.4;
-}
-
-.arch-store rect {
-  fill: var(--bg);
-  stroke: var(--border-strong);
-  stroke-dasharray: 4 3;
-}
-
-.arch-title {
-  font-family: var(--font-sans), sans-serif;
+.stamp-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono), monospace;
   font-size: 13px;
-  font-weight: 600;
-  fill: var(--ink);
-}
-
-.arch-sub {
-  font-family: var(--font-mono), monospace;
-  font-size: 11px;
-  fill: var(--muted);
-}
-
-.arch-core-kicker {
-  font-family: var(--font-mono), monospace;
-  font-size: 9.5px;
   font-weight: 500;
-  letter-spacing: 0.08em;
-  fill: #8faef8;
-}
-
-.arch-core-title {
-  font-family: var(--font-sans), sans-serif;
-  font-size: 14.5px;
-  font-weight: 600;
-  fill: #fff;
-}
-
-.arch-core-sub {
-  font-family: var(--font-mono), monospace;
-  font-size: 10.5px;
-  fill: var(--terminal-muted);
-}
-
-.arch-line {
-  fill: none;
-  stroke: var(--border-strong);
-  stroke-width: 1.6;
-}
-
-.arch-line-accent {
-  stroke: var(--accent);
-}
-
-.arch-arrow {
-  fill: var(--accent);
 }
 
 .details-panel {
@@ -1792,6 +1825,15 @@ details[open] .toggle-icon::after {
   letter-spacing: 0.08em;
   color: var(--muted);
   margin-bottom: 16px;
+}
+
+.details .limits-heading {
+  margin-top: 30px;
+}
+
+/* Filled for what works today; an outline for what doesn't yet. */
+.details .support-list li::before {
+  background: var(--accent);
 }
 
 .details dl {
@@ -2055,7 +2097,8 @@ details[open] .toggle-icon::after {
     padding: 6px 10px;
   }
 
-  .stage-title {
+  .stage-title,
+  .screen-live {
     display: none;
   }
 

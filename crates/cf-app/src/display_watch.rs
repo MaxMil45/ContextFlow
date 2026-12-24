@@ -19,16 +19,29 @@ pub const BASELINE_DELAY: Duration = Duration::from_millis(500);
 /// before open windows are put back.
 pub const SETTLE_DELAY: Duration = Duration::from_secs(3);
 
+/// Extra quiet period to wait after windows move on their own without user input.
+pub const WINDOW_QUIET_DELAY: Duration = Duration::from_secs(1);
+
+/// Maximum wait after the last display-change event when windows keep moving
+/// without user input, after which recovery proceeds anyway.
+pub const MAX_SETTLE_WAIT: Duration = Duration::from_secs(10);
+
 /// How long after a run finishes a trailing display event for the same monitor
 /// setup is ignored, so a run can never trigger itself or loop.
 pub const COOLDOWN: Duration = Duration::from_secs(2);
 
-/// Upper bound for the database autosave-pause lease during settling/recovery;
-/// cleared immediately once settling or recovery ends.
+/// How often to refresh the in-memory steady picture of window positions while
+/// idle and enabled (nothing written to disk).
+pub const STEADY_REFRESH: Duration = Duration::from_secs(60);
+
+/// Upper bound for the database background-checkpoint pause lease during
+/// settling/recovery; kept well above [`MAX_SETTLE_WAIT`] and cleared
+/// immediately once settling or recovery ends.
 pub const AUTOSAVE_PAUSE_LEASE: Duration = Duration::from_secs(30);
 
 /// One open window's identity, position and state, used to detect whether the
-/// user moved windows while waiting for the screens to settle.
+/// user moved windows while waiting for the screens to settle or whether a
+/// brief display blink left everything unscrambled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowSnapshot {
     pub hwnd: isize,
@@ -54,6 +67,24 @@ pub fn windows_moved(before: &[WindowSnapshot], after: &[WindowSnapshot]) -> boo
     false
 }
 
+/// True when `picture` has at least one window still open in `current`, and
+/// every window present in both is still at its pictured rectangle and state.
+pub fn unchanged_from_picture(picture: &[WindowSnapshot], current: &[WindowSnapshot]) -> bool {
+    let mut matched_any = false;
+    for p in picture {
+        if let Some(c) = current
+            .iter()
+            .find(|c| c.hwnd == p.hwnd && c.process_id == p.process_id)
+        {
+            matched_any = true;
+            if c.rect != p.rect || c.display_state != p.display_state {
+                return false;
+            }
+        }
+    }
+    matched_any
+}
+
 /// Everything [`DisplayWatcher::poll`] needs about the desktop and workspace.
 #[derive(Debug, Clone)]
 pub struct Environment {
@@ -75,6 +106,9 @@ pub struct Environment {
     pub remote_session: bool,
     /// Whether the user is currently dragging/resizing a window or holding a mouse button.
     pub user_dragging: bool,
+    /// Tick count (ms) of the last keyboard or mouse input (`GetLastInputInfo`),
+    /// or `None` if unavailable.
+    pub last_input_ms: Option<u32>,
     /// Monitors connected right now.
     pub monitors: Vec<MonitorInfo>,
     /// Top-level windows open right now (excluding ContextFlow itself).
@@ -93,10 +127,12 @@ pub enum Action {
     Restore { workspace: String, version: u32 },
 }
 
-/// Why a settled display change did not run a restore.
+/// Why a display event did not run a restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
     Disabled,
+    UnchangedOnWake,
+    NothingScrambled,
     ScreenLocked,
     RemoteSession,
     RestoreInProgress,
@@ -111,11 +147,20 @@ pub enum SkipReason {
 }
 
 #[derive(Debug, Clone)]
+struct SteadyPicture {
+    captured_at: Instant,
+    monitors: Vec<MonitorInfo>,
+    windows: Vec<WindowSnapshot>,
+}
+
+#[derive(Debug, Clone)]
 struct Baseline {
     captured_at: Instant,
     monitors: Vec<MonitorInfo>,
     windows: Vec<WindowSnapshot>,
     workspace: Option<String>,
+    last_input_ms: Option<u32>,
+    next_poll_at: Instant,
 }
 
 #[derive(Debug)]
@@ -137,7 +182,11 @@ enum State {
 pub struct DisplayWatcher {
     baseline_delay: Duration,
     settle_delay: Duration,
+    window_quiet_delay: Duration,
+    max_settle_wait: Duration,
     cooldown: Duration,
+    steady_refresh: Duration,
+    steady: Option<SteadyPicture>,
     state: State,
     last_skip: Option<SkipReason>,
 }
@@ -158,17 +207,22 @@ impl DisplayWatcher {
         settle_delay: Duration,
         cooldown: Duration,
     ) -> Self {
+        let settle_delay = settle_delay.max(baseline_delay);
         Self {
             baseline_delay,
-            settle_delay: settle_delay.max(baseline_delay),
+            settle_delay,
+            window_quiet_delay: WINDOW_QUIET_DELAY,
+            max_settle_wait: MAX_SETTLE_WAIT.max(settle_delay),
             cooldown,
+            steady_refresh: STEADY_REFRESH,
+            steady: None,
             state: State::Idle { cooldown: None },
             last_skip: None,
         }
     }
 
     /// True while a display change is settling or a layout recovery is running:
-    /// automatic saves must not record the scrambled desktop during this window.
+    /// background checkpoints must not record the scrambled desktop during this window.
     pub fn is_autosave_paused(&self) -> bool {
         matches!(
             self.state,
@@ -184,22 +238,54 @@ impl DisplayWatcher {
                 baseline: None,
             } => Some(*last_event + self.baseline_delay),
             State::Settling {
-                last_event,
                 baseline: Some(base),
-            } => {
-                let quiet = self.settle_delay.saturating_sub(self.baseline_delay);
-                Some((*last_event + self.settle_delay).max(base.captured_at + quiet))
-            }
+                ..
+            } => Some(base.next_poll_at),
             _ => None,
         }
     }
 
-    /// Reason the most recent settled display change was skipped, if any.
+    /// When to next refresh the in-memory steady picture while idle and enabled.
+    pub fn next_steady_refresh(&self, enabled: bool, now: Instant) -> Option<Instant> {
+        if !enabled || !matches!(self.state, State::Idle { .. }) {
+            return None;
+        }
+        Some(
+            self.steady
+                .as_ref()
+                .map_or(now, |p| p.captured_at + self.steady_refresh),
+        )
+    }
+
+    /// Record an in-memory picture of the current steady desktop (monitors and
+    /// open window positions) while idle and enabled. Ignored while a change is
+    /// pending or recovering so a scrambled desk never replaces the steady picture.
+    pub fn record_steady(
+        &mut self,
+        now: Instant,
+        enabled: bool,
+        monitors: Vec<MonitorInfo>,
+        windows: Vec<WindowSnapshot>,
+    ) {
+        if !enabled {
+            self.steady = None;
+            return;
+        }
+        if matches!(self.state, State::Idle { .. }) && !monitors.is_empty() {
+            self.steady = Some(SteadyPicture {
+                captured_at: now,
+                monitors,
+                windows,
+            });
+        }
+    }
+
+    /// Reason the most recent display event was skipped, if any.
     pub fn last_skip(&self) -> Option<SkipReason> {
         self.last_skip
     }
 
-    /// Record a display-change or wake-from-sleep event at `now`.
+    /// Record a `WM_DISPLAYCHANGE` event at `now`.
     /// Bursts of events collapse into a single settle window.
     pub fn on_display_change(
         &mut self,
@@ -228,11 +314,54 @@ impl DisplayWatcher {
         Action::WaitUntil(now + self.baseline_delay)
     }
 
+    /// Record a `WM_POWERBROADCAST` resume-from-sleep event at `now`.
+    ///
+    /// Wake from sleep alone does not start a recovery when the connected
+    /// monitors still match the last steady setup (or no steady setup is known),
+    /// avoiding overwriting recent unsaved window arrangements on a clean wake.
+    /// If monitors actually differ from the last steady setup (or a separate
+    /// `WM_DISPLAYCHANGE` also arrives), settling begins as usual.
+    pub fn on_power_resume(
+        &mut self,
+        now: Instant,
+        enabled: bool,
+        current_monitors: &[MonitorInfo],
+    ) -> Action {
+        if !enabled {
+            self.last_skip = Some(SkipReason::Disabled);
+            return Action::None;
+        }
+        if matches!(self.state, State::Recovering { .. }) {
+            return Action::None;
+        }
+        let monitors_differ = self.steady.as_ref().is_some_and(|p| {
+            !current_monitors.is_empty() && !same_setup(&p.monitors, current_monitors)
+        });
+        if !monitors_differ {
+            // If already settling from a WM_DISPLAYCHANGE, leave that settle intact.
+            if matches!(self.state, State::Idle { .. }) {
+                self.last_skip = Some(SkipReason::UnchangedOnWake);
+            }
+            return self.next_deadline().map_or(Action::None, Action::WaitUntil);
+        }
+        self.on_display_change(now, enabled, current_monitors)
+    }
+
     /// Call when the user turns the setting off so any pending settle ends at once.
     pub fn on_disabled(&mut self) {
+        self.steady = None;
         if matches!(self.state, State::Settling { .. }) {
             self.state = State::Idle { cooldown: None };
             self.last_skip = Some(SkipReason::Disabled);
+        }
+    }
+
+    /// Cancel any pending settle when the user deliberately switches or leaves
+    /// the active workspace.
+    pub fn cancel_pending(&mut self) {
+        if matches!(self.state, State::Settling { .. }) {
+            self.state = State::Idle { cooldown: None };
+            self.last_skip = Some(SkipReason::WorkspaceChanged);
         }
     }
 
@@ -247,13 +376,15 @@ impl DisplayWatcher {
         };
 
         if !env.enabled {
+            self.steady = None;
             return self.skip(SkipReason::Disabled);
         }
 
         let quiet_window = self.settle_delay.saturating_sub(self.baseline_delay);
+        let hard_limit = *last_event + self.max_settle_wait;
 
         // Phase 1: wait for `baseline_delay` after the last event, then snapshot
-        // the post-change monitor and window positions.
+        // the post-change monitor and window positions and last user input time.
         if baseline.is_none() {
             let baseline_at = *last_event + self.baseline_delay;
             if now < baseline_at {
@@ -262,19 +393,22 @@ impl DisplayWatcher {
             if env.user_dragging {
                 return self.skip(SkipReason::UserDragging);
             }
-            let captured = Baseline {
+            let settle_at = (*last_event + self.settle_delay)
+                .max(now + quiet_window)
+                .min(hard_limit);
+            *baseline = Some(Baseline {
                 captured_at: now,
                 monitors: env.monitors.clone(),
                 windows: env.windows.clone(),
                 workspace: env.active_workspace.clone(),
-            };
-            let settle_at = (*last_event + self.settle_delay).max(now + quiet_window);
-            *baseline = Some(captured);
+                last_input_ms: env.last_input_ms,
+                next_poll_at: settle_at,
+            });
             return Action::WaitUntil(settle_at);
         }
 
-        // Phase 2: wait for screens and windows to remain steady until `settle_at`.
-        let base = baseline.as_ref().expect("checked above");
+        // Phase 2: wait for screens and windows to settle.
+        let base = baseline.as_mut().expect("checked above");
         if env.user_dragging {
             return self.skip(SkipReason::UserDragging);
         }
@@ -285,12 +419,34 @@ impl DisplayWatcher {
             return Action::WaitUntil(now + self.baseline_delay);
         }
 
-        let settle_at = (*last_event + self.settle_delay).max(base.captured_at + quiet_window);
-        if now < settle_at {
-            return Action::WaitUntil(settle_at);
+        if windows_moved(&base.windows, &env.windows) {
+            let had_input = match (base.last_input_ms, env.last_input_ms) {
+                (Some(before), Some(after)) => before != after,
+                // If last-input time cannot be read, treat movement as user input.
+                _ => true,
+            };
+            if had_input {
+                return self.skip(SkipReason::UserMovedWindows);
+            }
+            // Windows moved on their own without keyboard/mouse input (e.g. Windows
+            // or an app still reacting to the dock): wait for them to stop, up to
+            // `max_settle_wait` after the last display event, then go ahead.
+            base.windows = env.windows.clone();
+            if now < hard_limit {
+                let next = (now + self.window_quiet_delay)
+                    .max(base.next_poll_at)
+                    .min(hard_limit);
+                base.next_poll_at = next;
+                return Action::WaitUntil(next);
+            }
+        } else if now < base.next_poll_at {
+            return Action::WaitUntil(base.next_poll_at);
         }
 
-        // Settled: check every safety condition before touching any window.
+        // Settled: check every remaining safety condition before touching any window.
+        let base_workspace = base.workspace.clone();
+        let _ = base.captured_at;
+
         if env.screen_locked {
             return self.skip(SkipReason::ScreenLocked);
         }
@@ -303,16 +459,13 @@ impl DisplayWatcher {
         if env.save_running {
             return self.skip(SkipReason::SaveInProgress);
         }
-        if windows_moved(&base.windows, &env.windows) {
-            return self.skip(SkipReason::UserMovedWindows);
-        }
         if env.monitors.is_empty() {
             return self.skip(SkipReason::EmptyMonitors);
         }
         let Some(workspace) = env.active_workspace.clone() else {
             return self.skip(SkipReason::NoActiveWorkspace);
         };
-        if base.workspace.as_deref() != Some(workspace.as_str()) {
+        if base_workspace.as_deref() != Some(workspace.as_str()) {
             return self.skip(SkipReason::WorkspaceChanged);
         }
         if !env.workspace_trusted {
@@ -321,6 +474,17 @@ impl DisplayWatcher {
         let Some(version) = env.matching_version else {
             return self.skip(SkipReason::NoMatchingLayout);
         };
+
+        // Brief A -> B -> A blink or resolution toggle: if we ended back on the
+        // steady setup and every still-open window is where the steady picture
+        // saw it, nothing was scrambled, so leave recent unsaved positions alone.
+        if let Some(pic) = &self.steady {
+            if same_setup(&pic.monitors, &env.monitors)
+                && unchanged_from_picture(&pic.windows, &env.windows)
+            {
+                return self.skip(SkipReason::NothingScrambled);
+            }
+        }
 
         self.last_skip = None;
         self.state = State::Recovering {
@@ -454,6 +618,7 @@ mod tests {
             screen_locked: false,
             remote_session: false,
             user_dragging: false,
+            last_input_ms: Some(1_000),
             monitors: docked(),
             windows: vec![win(1, 50), win(2, 100)],
         }
@@ -475,7 +640,6 @@ mod tests {
         let t0 = Instant::now();
         let env = ready_env();
 
-        // Dock reports several rapid changes over 1.2 s.
         assert_eq!(
             w.on_display_change(t0, true, &laptop()),
             Action::WaitUntil(t0 + BASELINE_DELAY)
@@ -491,26 +655,19 @@ mod tests {
             Action::WaitUntil(t_last + BASELINE_DELAY)
         );
 
-        // Before baseline delay: still waiting.
         assert_eq!(
             w.poll(t_last + Duration::from_millis(200), &env),
             Action::WaitUntil(t_last + BASELINE_DELAY)
         );
-
-        // At baseline delay: captures baseline, waits until full settle.
         assert_eq!(
             w.poll(t_last + BASELINE_DELAY, &env),
             Action::WaitUntil(t_last + SETTLE_DELAY)
         );
         assert!(w.is_autosave_paused());
-
-        // Still before settle: does not fire early.
         assert_eq!(
             w.poll(t_last + SETTLE_DELAY - Duration::from_millis(1), &env),
             Action::WaitUntil(t_last + SETTLE_DELAY)
         );
-
-        // At settle deadline: fires once.
         assert_eq!(
             w.poll(t_last + SETTLE_DELAY, &env),
             Action::Restore {
@@ -518,18 +675,12 @@ mod tests {
                 version: 8,
             }
         );
-        assert!(
-            w.is_autosave_paused(),
-            "autosave stays paused while recovery runs"
-        );
-
-        // Another poll while recovering does not loop or re-fire.
+        assert!(w.is_autosave_paused());
         assert_eq!(
             w.poll(t_last + SETTLE_DELAY + Duration::from_secs(1), &env),
             Action::None
         );
 
-        // Finish restore: autosave pause ends, and no further run fires on its own.
         let t_done = t_last + SETTLE_DELAY + Duration::from_millis(200);
         w.finish_restore(t_done);
         assert!(!w.is_autosave_paused());
@@ -549,7 +700,6 @@ mod tests {
             Action::Restore { .. }
         ));
 
-        // Event arriving while recovery is running is ignored.
         assert_eq!(
             w.on_display_change(
                 t0 + SETTLE_DELAY + Duration::from_millis(50),
@@ -562,13 +712,11 @@ mod tests {
         let t_done = t0 + SETTLE_DELAY + Duration::from_millis(100);
         w.finish_restore(t_done);
 
-        // Trailing event for the same monitor setup within cooldown is ignored.
         assert_eq!(
             w.on_display_change(t_done + Duration::from_millis(500), true, &docked()),
             Action::None
         );
 
-        // A genuinely different monitor setup (immediate undock) is accepted right away.
         assert!(matches!(
             w.on_display_change(t_done + Duration::from_millis(600), true, &laptop()),
             Action::WaitUntil(_)
@@ -634,38 +782,162 @@ mod tests {
     }
 
     #[test]
-    fn skips_when_user_is_dragging_or_moved_windows_since_change() {
-        // User moves window 1 between baseline and settle.
+    fn power_resume_alone_only_recovers_if_monitors_changed() {
+        let mut w = DisplayWatcher::new();
+        let t0 = Instant::now();
+        // No steady picture yet: wake alone must not start recovery.
+        assert_eq!(w.on_power_resume(t0, true, &docked()), Action::None);
+        assert_eq!(w.last_skip(), Some(SkipReason::UnchangedOnWake));
+        assert!(!w.is_autosave_paused());
+
+        // Steady picture recorded on docked setup.
+        w.record_steady(t0, true, docked(), vec![win(1, 2000), win(2, 100)]);
+        // Wake with the same docked setup: stay quiet so recent unsaved moves stay put.
+        let t1 = t0 + Duration::from_secs(30);
+        assert_eq!(w.on_power_resume(t1, true, &docked()), Action::None);
+        assert_eq!(w.last_skip(), Some(SkipReason::UnchangedOnWake));
+        assert!(!w.is_autosave_paused());
+
+        // Wake after undocking (laptop only, different from steady docked setup): recover.
+        let t2 = t1 + Duration::from_secs(30);
+        assert_eq!(
+            w.on_power_resume(t2, true, &laptop()),
+            Action::WaitUntil(t2 + BASELINE_DELAY)
+        );
+        let mut env = ready_env();
+        env.monitors = laptop();
+        env.matching_version = Some(9);
+        w.poll(t2 + BASELINE_DELAY, &env);
+        assert_eq!(
+            w.poll(t2 + SETTLE_DELAY, &env),
+            Action::Restore {
+                workspace: "ws-1".into(),
+                version: 9,
+            }
+        );
+    }
+
+    #[test]
+    fn brief_a_to_b_to_a_stays_quiet_when_nothing_was_scrambled_and_recovers_when_scrambled() {
+        let mut w = DisplayWatcher::new();
+        let t0 = Instant::now();
+        let steady_windows = vec![win(1, 2000), win(2, 100)];
+        w.record_steady(t0, true, docked(), steady_windows.clone());
+
+        // Brief blink docked -> laptop -> docked; windows stayed where the steady picture saw them.
+        let t1 = t0 + Duration::from_secs(10);
+        w.on_display_change(t1, true, &laptop());
+        let t2 = t1 + Duration::from_millis(300);
+        w.on_display_change(t2, true, &docked());
+        let mut env = ready_env();
+        env.windows = steady_windows;
+        w.poll(t2 + BASELINE_DELAY, &env);
+        assert_eq!(w.poll(t2 + SETTLE_DELAY, &env), Action::None);
+        assert_eq!(w.last_skip(), Some(SkipReason::NothingScrambled));
+        assert!(!w.is_autosave_paused());
+
+        // Now Windows actually scrambled window 1 from x=2000 onto x=50 during the blink.
+        let t3 = t2 + Duration::from_secs(10);
+        w.on_display_change(t3, true, &docked());
+        let mut scrambled = ready_env();
+        scrambled.windows = vec![win(1, 50), win(2, 100)];
+        w.poll(t3 + BASELINE_DELAY, &scrambled);
+        assert_eq!(
+            w.poll(t3 + SETTLE_DELAY, &scrambled),
+            Action::Restore {
+                workspace: "ws-1".into(),
+                version: 8,
+            }
+        );
+    }
+
+    #[test]
+    fn windows_moved_with_user_input_skips_but_without_input_waits_then_runs() {
+        // Case 1: window moved AND keyboard/mouse input occurred since baseline -> stay quiet.
         let mut w = DisplayWatcher::new();
         let t0 = Instant::now();
         let env_before = ready_env();
         w.on_display_change(t0, true, &env_before.monitors);
         w.poll(t0 + BASELINE_DELAY, &env_before);
 
-        let mut env_after = env_before.clone();
-        env_after.windows = vec![win(1, 420), win(2, 100)];
-        assert_eq!(w.poll(t0 + SETTLE_DELAY, &env_after), Action::None);
+        let mut env_user = env_before.clone();
+        env_user.windows = vec![win(1, 420), win(2, 100)];
+        env_user.last_input_ms = Some(2_500);
+        assert_eq!(w.poll(t0 + SETTLE_DELAY, &env_user), Action::None);
         assert_eq!(w.last_skip(), Some(SkipReason::UserMovedWindows));
         assert!(!w.is_autosave_paused());
 
-        // A transient toast appearing or disappearing does not count as moving windows.
+        // Case 2: window moved WITHOUT user input (OS/app still adjusting) -> wait, then run.
         let mut w2 = DisplayWatcher::new();
         w2.on_display_change(t0, true, &env_before.monitors);
         w2.poll(t0 + BASELINE_DELAY, &env_before);
-        let mut env_toast = env_before.clone();
-        env_toast.windows.push(win(99, 1500));
-        assert!(matches!(
-            w2.poll(t0 + SETTLE_DELAY, &env_toast),
-            Action::Restore { .. }
-        ));
 
-        // User actively dragging at baseline or settle aborts immediately.
+        let mut env_os_move = env_before.clone();
+        env_os_move.windows = vec![win(1, 75), win(2, 100)];
+        // Same last_input_ms as baseline: no user input.
+        let t_settle = t0 + SETTLE_DELAY;
+        assert_eq!(
+            w2.poll(t_settle, &env_os_move),
+            Action::WaitUntil(t_settle + WINDOW_QUIET_DELAY)
+        );
+        assert!(w2.is_autosave_paused());
+
+        // Once windows stop moving, recovery runs.
+        assert_eq!(
+            w2.poll(t_settle + WINDOW_QUIET_DELAY, &env_os_move),
+            Action::Restore {
+                workspace: "ws-1".into(),
+                version: 8,
+            }
+        );
+
+        // User dragging still aborts immediately.
         let mut w3 = DisplayWatcher::new();
         let mut env_drag = ready_env();
         env_drag.user_dragging = true;
         w3.on_display_change(t0, true, &env_drag.monitors);
         assert_eq!(w3.poll(t0 + BASELINE_DELAY, &env_drag), Action::None);
         assert_eq!(w3.last_skip(), Some(SkipReason::UserDragging));
+    }
+
+    #[test]
+    fn windows_moving_continuously_without_input_goes_ahead_at_limit() {
+        assert!(
+            AUTOSAVE_PAUSE_LEASE > MAX_SETTLE_WAIT,
+            "autosave pause lease must outlast the maximum settle wait"
+        );
+        let mut w = DisplayWatcher::new();
+        let t0 = Instant::now();
+        let mut env = ready_env();
+        w.on_display_change(t0, true, &env.monitors);
+        w.poll(t0 + BASELINE_DELAY, &env);
+
+        // Window 1 drifts every second without any keyboard or mouse input.
+        let mut now = t0 + SETTLE_DELAY;
+        let mut x = 60;
+        while now < t0 + MAX_SETTLE_WAIT {
+            x += 10;
+            env.windows = vec![win(1, x), win(2, 100)];
+            let act = w.poll(now, &env);
+            let Action::WaitUntil(next) = act else {
+                panic!(
+                    "expected WaitUntil before limit at {:?}, got {act:?}",
+                    now - t0
+                );
+            };
+            assert!(next <= t0 + MAX_SETTLE_WAIT);
+            now = next;
+        }
+
+        // At the 10s limit, even if still drifting without input, go ahead.
+        env.windows = vec![win(1, x + 10), win(2, 100)];
+        assert_eq!(
+            w.poll(t0 + MAX_SETTLE_WAIT, &env),
+            Action::Restore {
+                workspace: "ws-1".into(),
+                version: 8,
+            }
+        );
     }
 
     #[test]
@@ -677,7 +949,6 @@ mod tests {
         w.on_display_change(t0, true, &laptop());
         w.poll(t0 + BASELINE_DELAY, &env);
 
-        // Monitors finish switching to docked right before settle ends.
         let t1 = t0 + SETTLE_DELAY - Duration::from_millis(200);
         env.monitors = docked();
         assert_eq!(w.poll(t1, &env), Action::WaitUntil(t1 + BASELINE_DELAY));
@@ -711,7 +982,6 @@ mod tests {
             .unwrap()
             .version;
 
-        // No active workspace.
         assert_eq!(active_workspace_layout(&db, &docked()), None);
 
         db.set_active_context(Some(ws.id)).unwrap();
@@ -726,7 +996,6 @@ mod tests {
         let on_tv = active_workspace_layout(&db, &other).unwrap();
         assert_eq!(on_tv.matching_version, None);
 
-        // Pinned version wins: v1 (docked) pinned -> laptop no longer matches.
         db.set_pinned_version(ws.id, Some(v1)).unwrap();
         assert_eq!(
             active_workspace_layout(&db, &laptop())
@@ -741,7 +1010,6 @@ mod tests {
             Some(v1)
         );
 
-        // Untrusted workspace reports trusted = false and no matching version.
         db.set_trusted(ws.id, false).unwrap();
         let untrusted = active_workspace_layout(&db, &docked()).unwrap();
         assert!(!untrusted.trusted);

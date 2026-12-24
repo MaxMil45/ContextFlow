@@ -138,6 +138,7 @@ pub async fn leave_workspace(
         let confirmed: Option<Vec<cf_core::CleanupTarget>> =
             confirmed.map(|v| v.into_iter().map(Into::into).collect());
         let active = db.active_context()?;
+        crate::display_watch::cancel_pending();
         let out = cf_app::session::leave_active_workspace(
             &mut db,
             Some(&cfg),

@@ -19,7 +19,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_RBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetGUIThreadInfo,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, PostMessageW, PostQuitMessage,
@@ -273,6 +275,16 @@ pub fn is_user_dragging() -> bool {
         }
         let down = |vk: u16| (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0;
         down(VK_LBUTTON) || down(VK_RBUTTON)
+    }
+}
+
+/// Tick count (`LASTINPUTINFO::dwTime`, in milliseconds) of the most recent
+/// keyboard or mouse input event in this session, or `None` if unavailable.
+pub fn last_input_tick_ms() -> Option<u32> {
+    unsafe {
+        let mut info: LASTINPUTINFO = zeroed();
+        info.cbSize = size_of::<LASTINPUTINFO>() as u32;
+        (GetLastInputInfo(&mut info) != 0).then_some(info.dwTime)
     }
 }
 

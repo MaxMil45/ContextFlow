@@ -388,9 +388,17 @@ pub fn save_active(
     save_active_with(db, cfg, target, leave_note, chrono::Utc::now(), None, log)
 }
 
+/// Background checkpoint save for the active workspace: skips while screens are
+/// settling after a display change so a scrambled desk is never recorded over
+/// the good layout.
+pub fn save_checkpoint(db: &mut Database, cfg: &Config, log: &mut dyn FnMut(&str)) -> AutoSave {
+    save_checkpoint_with(db, cfg, chrono::Utc::now(), None, log)
+}
+
 /// [`save_active`] with an injected timestamp and optional pre-captured result,
-/// so tests can exercise display-change autosave protection deterministically
-/// without touching real desktop windows.
+/// for deterministic tests. Deliberate switches and leaves always save (keeping
+/// tabs, folders and any leave note) and end any pending display-change pause
+/// for the workspace being left.
 pub fn save_active_with(
     db: &mut Database,
     cfg: &Config,
@@ -398,6 +406,41 @@ pub fn save_active_with(
     leave_note: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
     captured_override: Option<capture::CaptureResult>,
+    log: &mut dyn FnMut(&str),
+) -> AutoSave {
+    save_inner(
+        db,
+        cfg,
+        target,
+        leave_note,
+        now,
+        captured_override,
+        false,
+        log,
+    )
+}
+
+/// [`save_checkpoint`] with an injected timestamp and optional pre-captured
+/// result, for deterministic tests.
+pub fn save_checkpoint_with(
+    db: &mut Database,
+    cfg: &Config,
+    now: chrono::DateTime<chrono::Utc>,
+    captured_override: Option<capture::CaptureResult>,
+    log: &mut dyn FnMut(&str),
+) -> AutoSave {
+    save_inner(db, cfg, None, None, now, captured_override, true, log)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_inner(
+    db: &mut Database,
+    cfg: &Config,
+    target: Option<ContextId>,
+    leave_note: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    captured_override: Option<capture::CaptureResult>,
+    is_checkpoint: bool,
     log: &mut dyn FnMut(&str),
 ) -> AutoSave {
     let mut out = AutoSave::default();
@@ -419,6 +462,11 @@ pub fn save_active_with(
     if target == Some(active) {
         return out;
     }
+    if !is_checkpoint && is_display_change_paused(db, now) {
+        // Deliberate switch or leave: end any pending display-change recovery
+        // for the workspace being left and proceed with the normal save.
+        clear_display_change_pause(db);
+    }
     let prev = match db.find_context(&active.to_string()) {
         Ok(prev) => prev,
         Err(StorageError::NotFound(_)) => return out,
@@ -433,7 +481,7 @@ pub fn save_active_with(
         out.note = Some("It is archived, so it was not saved.".into());
         return out;
     }
-    if is_display_change_paused(db, now) {
+    if is_checkpoint && is_display_change_paused(db, now) {
         out.note =
             Some("Screens are still settling after a display change, so it was not saved.".into());
         return out;
@@ -527,16 +575,20 @@ pub fn save_active_with(
         }
         Decision::Save => {
             // Re-check right before writing: a display change that arrived while
-            // capture was reading the desktop must not record a scrambled layout.
-            let check_now = if injected_now {
-                now
-            } else {
-                chrono::Utc::now()
-            };
-            if is_display_change_paused(db, check_now) {
-                out.note =
-                    Some("Screens changed while saving, so the layout was not overwritten.".into());
-                return out;
+            // a background checkpoint was reading the desktop must not record a
+            // scrambled layout.
+            if is_checkpoint {
+                let check_now = if injected_now {
+                    now
+                } else {
+                    chrono::Utc::now()
+                };
+                if is_display_change_paused(db, check_now) {
+                    out.note = Some(
+                        "Screens changed while saving, so the layout was not overwritten.".into(),
+                    );
+                    return out;
+                }
             }
             match db.create_snapshot_as(
                 prev.id,
@@ -956,12 +1008,10 @@ mod tests {
         let t0 = chrono::Utc::now();
         pause_for_display_change(&db, t0 + chrono::Duration::seconds(30));
 
-        // Automatic save during the settle window must skip without error and keep v1.
-        let skipped = save_active_with(
+        // Background checkpoint during the settle window must skip without error and keep v1.
+        let skipped = save_checkpoint_with(
             &mut db,
             &Config::default(),
-            None,
-            None,
             t0 + chrono::Duration::seconds(2),
             Some(fake_capture()),
             &mut |_| {},
@@ -975,18 +1025,70 @@ mod tests {
         );
         assert_eq!(db.get_snapshot(ws.id, None).unwrap().payload, good);
 
-        // Once the pause expires (or is cleared), automatic saves work again.
+        // Once the pause expires (or is cleared), checkpoints work again.
         clear_display_change_pause(&db);
-        let saved = save_active_with(
+        let saved = save_checkpoint_with(
             &mut db,
             &Config::default(),
-            None,
-            None,
             t0 + chrono::Duration::seconds(5),
             Some(fake_capture()),
             &mut |_| {},
         );
         assert_eq!(saved.saved_version, Some(2));
         assert_eq!(db.list_snapshots(ws.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn switch_and_leave_during_display_settling_still_save_note_and_content() {
+        for is_switch in [true, false] {
+            let mut db = Database::open_in_memory().unwrap();
+            let ws = db.create_context("Work", None).unwrap();
+            let other = db.create_context("Other", None).unwrap();
+            db.set_active_context(Some(ws.id)).unwrap();
+            let good = payload(&["code"], vec![window("code", 1920, "editor")]);
+            db.create_snapshot(ws.id, good, cf_core::CaptureStatus::Complete)
+                .unwrap();
+
+            let mut current = payload(&["code"], vec![window("code", 0, "editor")]);
+            current.notes = vec!["wrap up PR".into()];
+            let fake_capture = capture::CaptureResult {
+                payload: current,
+                status: cf_core::CaptureStatus::Complete,
+                warnings: Vec::new(),
+                browser_tabs: Vec::new(),
+                excluded_windows: 0,
+                minimized_windows: 0,
+                windows_failed: false,
+                window_ids: vec![(1, 100)],
+                failed_repos: Vec::new(),
+                unread_browsers: Vec::new(),
+            };
+
+            let t0 = chrono::Utc::now();
+            pause_for_display_change(&db, t0 + chrono::Duration::seconds(30));
+
+            let target = is_switch.then_some(other.id);
+            let out = save_active_with(
+                &mut db,
+                &Config::default(),
+                target,
+                Some("wrap up PR"),
+                t0 + chrono::Duration::seconds(1),
+                Some(fake_capture),
+                &mut |_| {},
+            );
+            assert_eq!(
+                out.saved_version,
+                Some(2),
+                "is_switch={is_switch}: deliberate switch/leave must save instead of letting cleanup close unsaved apps"
+            );
+            assert!(!out.problem);
+            let snap = db.get_snapshot(ws.id, Some(2)).unwrap();
+            assert_eq!(snap.payload.own_note(), Some("wrap up PR"));
+            assert!(
+                !is_display_change_paused(&db, t0 + chrono::Duration::seconds(2)),
+                "is_switch={is_switch}: leaving/switching clears the pending display-change pause"
+            );
+        }
     }
 }

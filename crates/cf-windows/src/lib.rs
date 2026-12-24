@@ -107,6 +107,19 @@ pub fn is_user_dragging() -> bool {
     }
 }
 
+/// Tick count (in milliseconds) of the most recent keyboard or mouse input
+/// event in this session (`GetLastInputInfo`), or `None` off Windows / on error.
+pub fn last_input_tick_ms() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        display_events::last_input_tick_ms()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// The program that owns window `hwnd`, and the folder each shell running in it
 /// is in, first tab first (see the `shells` module for what that means for
 /// PowerShell). `None` when the window is gone or this isn't Windows.

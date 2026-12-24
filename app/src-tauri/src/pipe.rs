@@ -69,6 +69,9 @@ pub fn serve(app: &AppHandle, paths: &Paths) {
             });
             server.run(move |request: RequestBody| {
                 let restore = matches!(request, RequestBody::Restore(_));
+                if matches!(request, RequestBody::Restore(_) | RequestBody::Leave(_)) {
+                    crate::display_watch::cancel_pending();
+                }
                 let _guard = restore.then(|| {
                     active_restores.fetch_add(1, Ordering::SeqCst);
                     RestoreCounterGuard(active_restores.clone())

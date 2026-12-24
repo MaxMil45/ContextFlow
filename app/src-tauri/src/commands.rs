@@ -316,6 +316,7 @@ pub(crate) async fn run_restore(
     let _guard = if dry_run {
         None
     } else {
+        crate::display_watch::cancel_pending();
         let mut slot = state
             .restore_cancel
             .lock()

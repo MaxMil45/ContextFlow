@@ -187,7 +187,7 @@ fn checkpoint(app: &AppHandle) {
     if db.active_context().ok().flatten().is_none() {
         return;
     }
-    let out = cf_app::autosave::save_active(&mut db, &cfg, None, None, &mut |_| {});
+    let out = cf_app::autosave::save_checkpoint(&mut db, &cfg, &mut |_| {});
     if let Some(v) = out.saved_version {
         tracing::info!(version = v, "checkpoint saved");
         let _ = tauri::Emitter::emit(app, crate::hotkey::EVENT_CAPTURE_SAVED, out.from);

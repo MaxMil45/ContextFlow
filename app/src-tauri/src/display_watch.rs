@@ -2,8 +2,8 @@
 //! the connected screens settle into a display setup with a saved layout.
 //!
 //! All decision logic lives in `cf_app::display_watch::DisplayWatcher`. This
-//! module only bridges Windows display/power/lock events, the database autosave
-//! pause, `cf_app::service::handle`, and the quiet corner notice (`overlay`).
+//! module only bridges Windows display/power/lock events, the database
+//! checkpoint pause, `cf_app::service::handle`, and the quiet corner notice.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -21,6 +21,7 @@ use crate::state::AppState;
 enum Control {
     Display(DisplayEvent),
     ConfigChanged,
+    CancelPending,
     Quit,
 }
 
@@ -28,8 +29,8 @@ static SETTLING: AtomicBool = AtomicBool::new(false);
 static CONTROL_TX: Mutex<Option<mpsc::Sender<Control>>> = Mutex::new(None);
 
 /// True while screens are settling after a display change or layout recovery is
-/// running. Checkpoints skip immediately so they never race or capture a
-/// scrambled desk.
+/// running. Background checkpoints skip immediately so they never race or
+/// capture a scrambled desk.
 pub fn is_settling() -> bool {
     SETTLING.load(Ordering::SeqCst)
 }
@@ -75,16 +76,25 @@ pub fn start(app: &AppHandle) {
 
 /// Wake the watcher when Settings are saved (e.g. toggling the feature on/off).
 pub fn notify_config_changed() {
+    send_control(Control::ConfigChanged);
+}
+
+/// Cancel any pending display-change recovery (called on deliberate switch or leave).
+pub fn cancel_pending() {
+    send_control(Control::CancelPending);
+}
+
+fn send_control(msg: Control) {
     if let Some(tx) = CONTROL_TX
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
     {
-        let _ = tx.send(Control::ConfigChanged);
+        let _ = tx.send(msg);
     }
 }
 
-/// Stop the watcher cleanly on exit and clear any active autosave pause.
+/// Stop the watcher cleanly on exit and clear any active checkpoint pause.
 pub fn stop(app: &AppHandle) {
     if let Some(tx) = CONTROL_TX.lock().unwrap_or_else(|p| p.into_inner()).take() {
         let _ = tx.send(Control::Quit);
@@ -116,6 +126,38 @@ fn clear_db_pause(app: &AppHandle) {
     }
 }
 
+fn capture_windows() -> Vec<WindowSnapshot> {
+    let own_pid = std::process::id();
+    cf_windows::enumerate_windows()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| w.process_id != own_pid)
+        .map(|w| WindowSnapshot {
+            hwnd: w.hwnd,
+            process_id: w.process_id,
+            rect: w.rect,
+            display_state: w.display_state,
+        })
+        .collect()
+}
+
+fn capture_steady(machine: &mut DisplayWatcher, enabled: bool) {
+    if !enabled {
+        machine.record_steady(Instant::now(), false, Vec::new(), Vec::new());
+        return;
+    }
+    let monitors = cf_windows::enumerate_monitors().unwrap_or_default();
+    let windows = capture_windows();
+    machine.record_steady(Instant::now(), true, monitors, windows);
+}
+
+fn is_enabled(app: &AppHandle) -> bool {
+    app.state::<AppState>()
+        .config()
+        .app
+        .restore_layout_on_display_change
+}
+
 fn run_loop(
     app: &AppHandle,
     win_watcher: cf_windows::DisplayEventWatcher,
@@ -123,10 +165,16 @@ fn run_loop(
 ) {
     let mut machine = DisplayWatcher::new();
     let mut paused = false;
+    capture_steady(&mut machine, is_enabled(app));
 
     loop {
-        let msg = if let Some(deadline) = machine.next_deadline() {
-            let wait = deadline.saturating_duration_since(Instant::now());
+        let enabled = is_enabled(app);
+        let now = Instant::now();
+        let wake_at = machine
+            .next_deadline()
+            .or_else(|| machine.next_steady_refresh(enabled, now));
+        let msg = if let Some(deadline) = wake_at {
+            let wait = deadline.saturating_duration_since(now);
             match rx.recv_timeout(wait) {
                 Ok(c) => Some(c),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -142,22 +190,20 @@ fn run_loop(
         match msg {
             Some(Control::Quit) => break,
             Some(Control::ConfigChanged) => {
-                if !app
-                    .state::<AppState>()
-                    .config()
-                    .app
-                    .restore_layout_on_display_change
-                {
+                let enabled = is_enabled(app);
+                if enabled {
+                    capture_steady(&mut machine, true);
+                } else {
                     machine.on_disabled();
                     sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), false);
                 }
             }
-            Some(Control::Display(DisplayEvent::DisplayChanged | DisplayEvent::PowerResumed)) => {
-                let enabled = app
-                    .state::<AppState>()
-                    .config()
-                    .app
-                    .restore_layout_on_display_change;
+            Some(Control::CancelPending) => {
+                machine.cancel_pending();
+                sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), false);
+            }
+            Some(Control::Display(DisplayEvent::DisplayChanged)) => {
+                let enabled = is_enabled(app);
                 let monitors = if enabled {
                     cf_windows::enumerate_monitors().unwrap_or_default()
                 } else {
@@ -166,8 +212,23 @@ fn run_loop(
                 machine.on_display_change(Instant::now(), enabled, &monitors);
                 sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), true);
             }
+            Some(Control::Display(DisplayEvent::PowerResumed)) => {
+                let enabled = is_enabled(app);
+                let monitors = if enabled {
+                    cf_windows::enumerate_monitors().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                machine.on_power_resume(Instant::now(), enabled, &monitors);
+                sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), true);
+            }
             Some(Control::Display(DisplayEvent::SessionLocked(_))) => {}
             None => {
+                if machine.next_deadline().is_none() {
+                    // Periodic idle steady-picture refresh (in memory only, no disk writes).
+                    capture_steady(&mut machine, is_enabled(app));
+                    continue;
+                }
                 let env = probe_environment(app, &win_watcher);
                 let action = machine.poll(Instant::now(), &env);
                 match action {
@@ -176,6 +237,7 @@ fn run_loop(
                         run_layout_recovery(app, &workspace, version);
                         machine.finish_restore(Instant::now());
                         sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), false);
+                        capture_steady(&mut machine, is_enabled(app));
                     }
                     Action::None => {
                         if let Some(reason) = machine.last_skip() {
@@ -184,7 +246,7 @@ fn run_loop(
                         sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), false);
                     }
                     Action::WaitUntil(_) => {
-                        sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), false);
+                        sync_autosave_pause(app, &mut paused, machine.is_autosave_paused(), true);
                     }
                 }
             }
@@ -202,18 +264,7 @@ fn probe_environment(
     let state = app.state::<AppState>();
     let enabled = state.config().app.restore_layout_on_display_change;
     let monitors = cf_windows::enumerate_monitors().unwrap_or_default();
-    let own_pid = std::process::id();
-    let windows = cf_windows::enumerate_windows()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|w| w.process_id != own_pid)
-        .map(|w| WindowSnapshot {
-            hwnd: w.hwnd,
-            process_id: w.process_id,
-            rect: w.rect,
-            display_state: w.display_state,
-        })
-        .collect();
+    let windows = capture_windows();
     let active = crate::state::open_db(&state.paths.db)
         .ok()
         .and_then(|db| active_workspace_layout(&db, &monitors));
@@ -234,6 +285,7 @@ fn probe_environment(
         screen_locked: win_watcher.is_session_locked(),
         remote_session: cf_windows::is_remote_session(),
         user_dragging: cf_windows::is_user_dragging(),
+        last_input_ms: cf_windows::last_input_tick_ms(),
         monitors,
         windows,
     }

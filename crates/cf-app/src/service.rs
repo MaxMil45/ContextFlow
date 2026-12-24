@@ -163,6 +163,7 @@ pub fn restore_args(cfg: &Config, req: &RestoreRequest) -> RestoreArgs {
     args.only = req.only.clone();
     args.skip_cleanup = req.no_cleanup;
     args.layout_only = req.layout_only;
+    args.no_focus = req.no_focus;
     if req.no_save {
         args.save_before_leaving = None;
     }
@@ -267,6 +268,7 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
         note: outcome.snapshot.payload.own_note().map(str::to_owned),
         cleanup_wait_ms: outcome.cleanup_wait_ms,
         log: Vec::new(),
+        moved_windows: outcome.run.moved_windows.len() as u32,
     }
 }
 

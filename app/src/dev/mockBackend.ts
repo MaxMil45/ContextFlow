@@ -15,6 +15,7 @@ import type {
   CleanupReport,
   CleanupTarget,
   CommandError,
+  LayoutRestoreReport,
   LeaveReport,
   ParkedWorkspace,
   PlanItem,
@@ -150,6 +151,7 @@ const settings: Settings = {
     offerResume: true,
     checkpointMinutes: 20,
     matchDisplaySetup: true,
+    restoreLayoutOnDisplayChange: false,
   },
   logLevel: "info",
 };
@@ -504,6 +506,18 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       } satisfies RestoredBackup;
     case "delete_old_snapshots":
       return [1, 2];
+    case "put_windows_back": {
+      const active = workspaces.find((w) => w.id === activeWorkspaceId);
+      if (!active) throw mockErr("conflict", "There is no active workspace right now.");
+      const report: LayoutRestoreReport = {
+        workspace: active.name,
+        version: history[active.id]?.[0]?.version ?? 1,
+        movedWindows: 3,
+        layoutNote: null,
+        problems: [],
+      };
+      return report;
+    }
     case "restore_workspace":
     case "switch_workspace": {
       const request = args.request as { workspace: string; dryRun?: boolean; park?: string };

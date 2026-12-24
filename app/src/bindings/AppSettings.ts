@@ -36,4 +36,8 @@ checkpointMinutes: number,
 /**
  * Restore the layout saved for the screens connected now.
  */
-matchDisplaySetup: boolean, };
+matchDisplaySetup: boolean, 
+/**
+ * Put open windows of the active workspace back when screens change.
+ */
+restoreLayoutOnDisplayChange: boolean, };

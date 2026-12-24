@@ -102,6 +102,9 @@ pub struct RestoreRequest {
     /// folders, saving, cleanup, commands, or active-workspace change).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layout_only: bool,
+    /// Keep keyboard focus and stacking order untouched while placing windows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_focus: bool,
 }
 
 impl RestoreRequest {
@@ -115,6 +118,7 @@ impl RestoreRequest {
             no_cleanup: false,
             no_save: false,
             layout_only: false,
+            no_focus: false,
         }
     }
 }
@@ -209,6 +213,10 @@ pub struct RestoreSummary {
     /// shown live instead).
     #[serde(default)]
     pub log: Vec<String>,
+    /// How many windows were actually moved or changed state (0 when all
+    /// matched windows were already in place).
+    #[serde(default)]
+    pub moved_windows: u32,
 }
 
 /// Outcome of one workspace start or stop command.
@@ -488,6 +496,7 @@ mod tests {
                 no_cleanup: true,
                 no_save: true,
                 layout_only: true,
+                no_focus: true,
                 ..RestoreRequest::switch_to("Client A")
             }),
             RequestBody::Leave(LeaveRequest {
@@ -568,6 +577,7 @@ mod tests {
                     message: "started".into(),
                 }],
                 log: vec!["saving".into()],
+                moved_windows: 2,
             }),
             ResponseBody::Left(LeaveSummary::default()),
             ResponseBody::Busy,

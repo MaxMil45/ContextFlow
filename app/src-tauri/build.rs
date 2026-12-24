@@ -11,6 +11,7 @@ fn main() {
         "get_snapshot",
         "capture_workspace",
         "restore_workspace",
+        "put_windows_back",
         "switch_workspace",
         "quick_switch",
         "hide_switcher",

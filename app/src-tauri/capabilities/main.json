@@ -15,6 +15,7 @@
     "allow-get-snapshot",
     "allow-capture-workspace",
     "allow-restore-workspace",
+    "allow-put-windows-back",
     "allow-switch-workspace",
     "allow-cancel-restore",
     "allow-create-shortcut",

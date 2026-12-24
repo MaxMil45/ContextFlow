@@ -217,6 +217,65 @@ pub async fn restore_workspace(
     run_restore(app, &state, request, Feedback::Window).await
 }
 
+/// Reposition open windows of the active workspace back to their saved layout
+/// through the same `cf_app::service::handle` path as `contextflow restore --layout-only`.
+#[tauri::command]
+pub async fn put_windows_back(state: State<'_, AppState>) -> CmdResult<LayoutRestoreReport> {
+    let db_path = state.paths.db.clone();
+    let config_path = state.paths.config.clone();
+    blocking(move || do_put_windows_back(&db_path, &config_path)).await
+}
+
+pub(crate) fn do_put_windows_back(
+    db_path: &Path,
+    config_path: &Path,
+) -> CmdResult<LayoutRestoreReport> {
+    let mut db = open(db_path)?;
+    let Some(active_id) = db.active_context()? else {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "There is no active workspace right now.",
+        ));
+    };
+    let ctx = db.find_context(&active_id.to_string())?;
+    if ctx.is_archived {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "The active workspace is archived.",
+        ));
+    }
+    let request = cf_ipc::RequestBody::Restore(cf_ipc::RestoreRequest {
+        layout_only: true,
+        no_focus: true,
+        ..cf_ipc::RestoreRequest::switch_to(ctx.id.to_string())
+    });
+    let reply = cf_app::service::handle(&mut db, config_path, request, &mut |m| {
+        tracing::info!(source = "put-windows-back", "{m}");
+    });
+    match reply {
+        cf_ipc::ResponseBody::Restored(summary) => Ok(LayoutRestoreReport {
+            workspace: summary.workspace,
+            version: summary.version,
+            moved_windows: summary.moved_windows,
+            layout_note: summary.layout_note,
+            problems: summary
+                .problems
+                .into_iter()
+                .map(|p| format!("{}: {}", p.subject, p.message))
+                .collect(),
+        }),
+        cf_ipc::ResponseBody::Busy => Err(CommandError::new(
+            ErrorCode::RestoreBusy,
+            "another ContextFlow restore is already running",
+        )),
+        cf_ipc::ResponseBody::Error(e) => Err(CommandError::new(ErrorCode::Conflict, e.message)),
+        _ => Err(CommandError::new(
+            ErrorCode::Internal,
+            "unexpected service response",
+        )),
+    }
+}
+
 /// Switch to a workspace: save the one you are in (unless turned off), leave it,
 /// then restore the target. Every real restore does this now (the desktop icon
 /// and the CLI too); the separate command keeps the UI's intent explicit.
@@ -676,5 +735,41 @@ mod tests {
             "no program was chosen"
         );
         assert_eq!(snap.payload.git.len(), 1);
+    }
+
+    #[test]
+    fn put_windows_back_uses_service_path_for_active_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cf.db");
+        let cfg_path = dir.path().join("config.toml");
+        let mut db = cf_storage::Database::open(&db_path).unwrap();
+
+        // No active workspace -> conflict.
+        let err = super::do_put_windows_back(&db_path, &cfg_path).unwrap_err();
+        assert_eq!(err.code, crate::error::ErrorCode::Conflict);
+
+        let ws = db.create_context("Desk", None).unwrap();
+        db.create_snapshot(
+            ws.id,
+            cf_core::SnapshotPayload::default(),
+            cf_core::CaptureStatus::Complete,
+        )
+        .unwrap();
+        db.set_active_context(Some(ws.id)).unwrap();
+
+        // Untrusted active workspace -> refused by service path.
+        db.set_trusted(ws.id, false).unwrap();
+        assert!(super::do_put_windows_back(&db_path, &cfg_path).is_err());
+
+        // Approved active workspace -> succeeds with 0 moved windows and leaves
+        // active workspace and snapshot history untouched.
+        db.set_trusted(ws.id, true).unwrap();
+        let report = super::do_put_windows_back(&db_path, &cfg_path).unwrap();
+        assert_eq!(report.workspace, "Desk");
+        assert_eq!(report.version, 1);
+        assert_eq!(report.moved_windows, 0);
+        assert!(report.problems.is_empty());
+        assert_eq!(db.active_context().unwrap(), Some(ws.id));
+        assert_eq!(db.list_snapshots(ws.id).unwrap().len(), 1);
     }
 }

@@ -26,8 +26,8 @@ pub use cleanup::{
 };
 pub(crate) use locks::wait_for_background_capture;
 pub use locks::{
-    acquire_capture_lock, background_capture, restore_running, RestoreBusy, CAPTURE_LOCK,
-    RESTORE_LOCK,
+    acquire_capture_lock, background_capture, capture_running, restore_running, RestoreBusy,
+    CAPTURE_LOCK, RESTORE_LOCK,
 };
 pub use restore::{describe_phases, restore_workspace};
 pub use sampling::{running_apps_cached, running_apps_sampled};
@@ -110,6 +110,8 @@ pub struct RestoreArgs {
     /// nothing is saved, closed, launched, or added, and the active workspace
     /// stays as it is.
     pub layout_only: bool,
+    /// Never steal focus or restack windows above what the user is working in.
+    pub no_focus: bool,
 }
 
 impl RestoreArgs {
@@ -135,6 +137,7 @@ impl RestoreArgs {
             save_before_leaving: Some(cfg.clone()),
             park: None,
             layout_only: false,
+            no_focus: false,
         }
     }
 }

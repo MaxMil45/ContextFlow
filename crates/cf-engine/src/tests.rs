@@ -1676,4 +1676,71 @@ fn layout_only_dry_run_and_other_desktop_behavior() {
     assert_eq!(d.disk_probes.get(), 0);
 }
 
+#[test]
+fn layout_only_with_no_focus_never_steals_focus_and_tracks_moved_windows() {
+    let p = SnapshotPayload {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        applications: vec![app("chrome"), app("code")],
+        windows: vec![
+            saved_window("chrome", "Docs", r(0, 0, 960, 1080), "M1"),
+            saved_window("code", "Editor", r(960, 0, 960, 1080), "M1"),
+        ],
+        ..Default::default()
+    };
+
+    // Window 1 is already in place; window 2 is scrambled.
+    let mut w1 = open_window(1, "chrome", "Docs");
+    w1.rect = r(0, 0, 960, 1080);
+    w1.monitor_id = Some("M1".into());
+    let mut w2 = open_window(2, "code", "Editor");
+    w2.rect = r(10, 10, 400, 400);
+    w2.monitor_id = Some("M1".into());
+
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![w1.clone(), w2]),
+        ..Default::default()
+    };
+    let report = run(
+        &d,
+        &p,
+        &RestoreOptions {
+            layout_only: true,
+            no_focus: true,
+            ..fast()
+        },
+    );
+    assert_eq!(report.overall, RestoreStatus::Success);
+    assert!(d.focused.borrow().is_empty(), "must never steal focus");
+    assert!(d.raised.borrow().is_empty(), "must never restack windows");
+    assert_eq!(
+        *d.placed.borrow(),
+        vec![(2, r(960, 0, 960, 1080), DisplayState::Normal)],
+        "only the scrambled window should be placed"
+    );
+    assert_eq!(report.moved_windows, vec![2]);
+
+    // When every window is already in place, nothing is moved.
+    let mut w2_ok = open_window(2, "code", "Editor");
+    w2_ok.rect = r(960, 0, 960, 1080);
+    w2_ok.monitor_id = Some("M1".into());
+    let d_still = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![w1, w2_ok]),
+        ..Default::default()
+    };
+    let still = run(
+        &d_still,
+        &p,
+        &RestoreOptions {
+            layout_only: true,
+            no_focus: true,
+            ..fast()
+        },
+    );
+    assert_eq!(still.overall, RestoreStatus::Success);
+    assert!(d_still.placed.borrow().is_empty());
+    assert!(still.moved_windows.is_empty());
+}
+
 include!("tests_terminal.rs");

@@ -16,6 +16,8 @@ mod ancestry;
 #[cfg(windows)]
 mod control;
 #[cfg(windows)]
+mod display_events;
+#[cfg(windows)]
 mod imp;
 #[cfg(windows)]
 mod lock;
@@ -29,7 +31,81 @@ mod text;
 mod vdesktop;
 
 #[cfg(windows)]
+pub use display_events::DisplayEventWatcher;
+#[cfg(windows)]
 pub use lock::InstanceLock;
+
+/// A display, power-resume, or lock-state notification from Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayEvent {
+    DisplayChanged,
+    PowerResumed,
+    SessionLocked(bool),
+}
+
+/// Placeholder so callers compile off Windows.
+#[cfg(not(windows))]
+pub struct DisplayEventWatcher;
+
+#[cfg(not(windows))]
+impl DisplayEventWatcher {
+    pub fn is_session_locked(&self) -> bool {
+        false
+    }
+    pub fn stop(self) {}
+}
+
+/// Start listening for Windows display-change, wake-from-sleep, and session
+/// lock/unlock events. Off Windows this returns `PlatformError::Unsupported`.
+pub fn watch_display_events(
+    tx: std::sync::mpsc::Sender<DisplayEvent>,
+) -> Result<DisplayEventWatcher> {
+    #[cfg(windows)]
+    {
+        display_events::watch(tx).map_err(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tx;
+        Err(PlatformError::Unsupported)
+    }
+}
+
+/// Whether this session is a Remote Desktop (RDP) or shadowed session.
+pub fn is_remote_session() -> bool {
+    #[cfg(windows)]
+    {
+        display_events::is_remote_session()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether the workstation screen is locked or on a secure desktop.
+pub fn is_workstation_locked() -> bool {
+    #[cfg(windows)]
+    {
+        display_events::is_workstation_locked()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether the user is currently dragging/resizing a window or holding a mouse button.
+pub fn is_user_dragging() -> bool {
+    #[cfg(windows)]
+    {
+        display_events::is_user_dragging()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 /// The program that owns window `hwnd`, and the folder each shell running in it
 /// is in, first tab first (see the `shells` module for what that means for
@@ -349,6 +425,20 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> Result<()> 
     #[cfg(windows)]
     {
         control::place_window(hwnd, rect, state).map_err(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, rect, state);
+        Err(PlatformError::Unsupported)
+    }
+}
+
+/// Like [`place_window`], without activating normal/minimized windows and
+/// reporting whether the window actually moved (`Ok(false)` when already placed).
+pub fn place_window_quiet(hwnd: isize, rect: Rect, state: DisplayState) -> Result<bool> {
+    #[cfg(windows)]
+    {
+        control::place_window_quiet(hwnd, rect, state).map_err(Into::into)
     }
     #[cfg(not(windows))]
     {

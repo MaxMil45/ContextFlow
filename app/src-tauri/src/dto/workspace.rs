@@ -367,6 +367,18 @@ pub struct RestoreReport {
     pub commands: Vec<CommandRun>,
 }
 
+/// Result of a layout-only "Put windows back" run for the active workspace.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct LayoutRestoreReport {
+    pub workspace: String,
+    pub version: u32,
+    pub moved_windows: u32,
+    pub layout_note: Option<String>,
+    pub problems: Vec<String>,
+}
+
 impl RestoreReport {
     /// How many things need the user's attention: programs that didn't come
     /// back, programs the cleanup couldn't close, commands that failed, and a

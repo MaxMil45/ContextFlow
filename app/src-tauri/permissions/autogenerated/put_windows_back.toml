@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-put-windows-back"
+description = "Enables the put_windows_back command without any pre-configured scope."
+commands.allow = ["put_windows_back"]
+
+[[permission]]
+identifier = "deny-put-windows-back"
+description = "Denies the put_windows_back command without any pre-configured scope."
+commands.deny = ["put_windows_back"]

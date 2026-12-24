@@ -195,7 +195,7 @@ fn restore_request_options_reach_the_restore() {
     assert_eq!(plain.version, None);
     assert!(plain.only.is_empty());
     assert_eq!(plain.timeout, Duration::from_secs(30));
-    assert!(!plain.skip_cleanup && !plain.dry_run && !plain.layout_only);
+    assert!(!plain.skip_cleanup && !plain.dry_run && !plain.layout_only && !plain.no_focus);
     assert!(plain.save_before_leaving.is_some(), "a switch saves first");
 
     let custom = restore_args(
@@ -207,6 +207,7 @@ fn restore_request_options_reach_the_restore() {
             no_cleanup: true,
             no_save: true,
             layout_only: true,
+            no_focus: true,
             ..RestoreRequest::switch_to("A")
         },
     );
@@ -215,6 +216,7 @@ fn restore_request_options_reach_the_restore() {
     assert_eq!(custom.timeout, Duration::from_secs(5));
     assert!(custom.skip_cleanup);
     assert!(custom.layout_only);
+    assert!(custom.no_focus);
     assert!(custom.save_before_leaving.is_none());
 }
 

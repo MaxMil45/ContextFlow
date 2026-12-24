@@ -161,6 +161,9 @@ pub fn start_checkpoints(app: &AppHandle) {
 }
 
 fn checkpoint(app: &AppHandle) {
+    if crate::display_watch::is_settling() {
+        return;
+    }
     let state = app.state::<AppState>();
     // Never capture a desktop that is half way through a restore, whoever
     // started it: the window and switcher here, or the desktop icon or CLI

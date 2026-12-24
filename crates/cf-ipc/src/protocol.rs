@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 /// * v1: `hello`, `restore` (workspace, version), `shutdown`.
 /// * v2: `restore` options an older agent must not ignore (`only`,
 ///   `timeout_secs`, `no_cleanup`, `no_save`), `leave`, and fuller summaries.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// * v3: `restore` `layout_only` (reposition open windows without launching
+///   apps, reopening tabs/folders, saving, or running cleanup/commands).
+pub const PROTOCOL_VERSION: u32 = 3;
 /// The oldest client version the agent still answers.
 pub const MIN_SUPPORTED: u32 = 1;
 /// Largest frame either side accepts.
@@ -96,6 +98,10 @@ pub struct RestoreRequest {
     /// Don't save the workspace being left first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_save: bool,
+    /// Only reposition windows of already-running apps (no launches, tabs,
+    /// folders, saving, cleanup, commands, or active-workspace change).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout_only: bool,
 }
 
 impl RestoreRequest {
@@ -108,6 +114,7 @@ impl RestoreRequest {
             timeout_secs: None,
             no_cleanup: false,
             no_save: false,
+            layout_only: false,
         }
     }
 }
@@ -480,6 +487,7 @@ mod tests {
                 timeout_secs: Some(10),
                 no_cleanup: true,
                 no_save: true,
+                layout_only: true,
                 ..RestoreRequest::switch_to("Client A")
             }),
             RequestBody::Leave(LeaveRequest {
@@ -500,17 +508,17 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&req).unwrap(),
-            r#"{"v":2,"id":7,"op":"restore","workspace":"Client A"}"#
+            r#"{"v":3,"id":7,"op":"restore","workspace":"Client A"}"#
         );
         let resp = Response::new(7, ResponseBody::Busy);
         assert_eq!(
             serde_json::to_string(&resp).unwrap(),
-            r#"{"v":2,"id":7,"status":"busy"}"#
+            r#"{"v":3,"id":7,"status":"busy"}"#
         );
         let err = Response::new(1, ResponseBody::error(ErrorCode::UnknownOperation, "nope"));
         assert_eq!(
             serde_json::to_string(&err).unwrap(),
-            r#"{"v":2,"id":1,"status":"error","code":"unknown_operation","message":"nope"}"#
+            r#"{"v":3,"id":1,"status":"error","code":"unknown_operation","message":"nope"}"#
         );
     }
 
@@ -681,12 +689,27 @@ mod v2_tests {
         assert!(s.steps.is_empty() && s.left.is_none() && s.overall.is_empty());
     }
 
+    /// A v2 client's restore without `layout_only` still decodes with `layout_only = false`.
+    #[test]
+    fn v2_restore_is_still_understood() {
+        let req =
+            decode_request(br#"{"v":2,"id":2,"op":"restore","workspace":"A","no_save":true}"#)
+                .unwrap();
+        assert_eq!(
+            req.body,
+            RequestBody::Restore(RestoreRequest {
+                no_save: true,
+                ..RestoreRequest::switch_to("A")
+            })
+        );
+    }
+
     #[test]
     fn leave_wire_format() {
         let req = Request::new(3, RequestBody::Leave(LeaveRequest::default()));
         assert_eq!(
             serde_json::to_string(&req).unwrap(),
-            r#"{"v":2,"id":3,"op":"leave"}"#
+            r#"{"v":3,"id":3,"op":"leave"}"#
         );
         assert!(RequestBody::Leave(LeaveRequest::default()).has_side_effects());
         let outcome: CleanupOutcome = serde_json::from_str(r#""vaporised""#).unwrap();

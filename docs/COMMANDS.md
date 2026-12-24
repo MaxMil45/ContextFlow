@@ -68,6 +68,7 @@ where it was.
 | `--timeout <seconds>` | How long to wait for each application's window (default 30). |
 | `--no-cleanup` | Close nothing, whatever the cleanup rules say. |
 | `--no-save` | Don't save the workspace you are leaving first. |
+| `--layout-only` | Only put windows of already-running apps back in place: don't launch apps, reopen tabs or folders, save the current workspace, or run Focus rules or commands. |
 
 ```bash
 contextflow restore cli

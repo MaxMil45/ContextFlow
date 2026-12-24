@@ -96,8 +96,9 @@ that older peers cannot ignore bumps `PROTOCOL_VERSION`.
 | --- | --- |
 | v1 | `hello`, `restore` (workspace, version), `shutdown` |
 | v2 | `restore` options `only`, `timeout_secs`, `no_cleanup`, `no_save` (an app that ignored them would do the wrong restore, hence the bump); `leave`; fuller summaries |
+| v3 | `restore` option `layout_only` (reposition open windows without launching apps, adding tabs/folders, saving, or running commands/cleanup) |
 
-The app answers v1 and v2.
+The app answers v1, v2 and v3.
 
 ## Clients and fallback
 

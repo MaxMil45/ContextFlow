@@ -210,7 +210,7 @@ pub fn restore_workspace(
         }
     }
     let was_in = active.filter(|p| *p != ctx.id);
-    let switching = !args.dry_run && args.only.is_empty();
+    let switching = !args.dry_run && !args.layout_only && args.only.is_empty();
     let mut commands = Vec::new();
 
     // Already cancelled before any side effect: skip saving, cleanup, restore,
@@ -230,16 +230,17 @@ pub fn restore_workspace(
     }
 
     // Check the destination's secrets before stopping the current workspace.
-    let target_env = if !args.dry_run && db.is_trusted(ctx.id)? {
+    // A layout-only restore never launches apps or commands, so secrets aren't needed.
+    let target_env = if !args.dry_run && !args.layout_only && db.is_trusted(ctx.id)? {
         db.workspace_env(ctx.id)?
     } else {
         cf_core::WorkspaceEnv::default()
     };
 
     // Save the workspace we're leaving before its leave rules close anything. A
-    // dry run or a retry of a few programs isn't a switch.
+    // dry run, layout-only pass, or retry of a few programs isn't a switch.
     let mut left = match &args.save_before_leaving {
-        Some(cfg) if !args.dry_run && args.only.is_empty() => {
+        Some(cfg) if !args.dry_run && !args.layout_only && args.only.is_empty() => {
             crate::autosave::save_active(db, cfg, Some(ctx.id), args.leave_note.as_deref(), log)
         }
         _ => Default::default(),
@@ -315,7 +316,8 @@ pub fn restore_workspace(
     // close must not delay it.
     let mut jobs: Vec<CleanupJob> = Vec::new();
     let mut keep = HashSet::new();
-    if !args.dry_run && !args.skip_cleanup && args.only.is_empty() && may_close {
+    if !args.dry_run && !args.skip_cleanup && !args.layout_only && args.only.is_empty() && may_close
+    {
         (jobs, keep) = switch_cleanup(db, &ctx, &snapshot, &args.always_on)?;
         for job in &jobs {
             log(cleanup_intro(job.phase));
@@ -342,6 +344,7 @@ pub fn restore_workspace(
         overall_timeout: args.overall_timeout,
         cancel: args.cancel.clone(),
         env: target_env.clone(),
+        layout_only: args.layout_only,
         ..Default::default()
     };
     // What is open before the new desk comes up: whatever of it the restore

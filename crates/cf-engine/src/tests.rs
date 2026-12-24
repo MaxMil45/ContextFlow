@@ -1511,4 +1511,169 @@ fn already_running_editor_does_not_receive_workspace_env_for_extra_folders() {
     assert_eq!(d_cold.launched_envs.borrow()[0].0, "code");
 }
 
+#[test]
+fn layout_only_repositions_running_apps_without_launching_or_adding_tabs_and_folders() {
+    let mut chrome = app("chrome");
+    chrome.adapter_id = Some(cf_browser::ADAPTER_ID.into());
+    chrome.adapter_state = serde_json::json!({
+        "schema_version": 1,
+        "windows": [{
+            "window_title": "Docs - Google Chrome",
+            "tabs": [
+                { "url": "https://example.com/a", "title": "Docs", "active": true, "pinned": true },
+                { "url": "https://example.com/b", "title": "Other", "active": false, "pinned": false }
+            ]
+        }]
+    });
+    let mut code = app("code");
+    code.adapter_id = Some(cf_detect::VSCODE.into());
+    code.adapter_state = serde_json::json!({
+        "schema_version": 1,
+        "windows": [
+            { "window_title": "a - Visual Studio Code", "name": "a", "path": "file:///C:/work/a" },
+            { "window_title": "b - Visual Studio Code", "name": "b", "path": "file:///C:/work/b" }
+        ]
+    });
+    let closed = app("notes");
+    let p = SnapshotPayload {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        applications: vec![chrome, code, closed],
+        windows: vec![
+            saved_window("chrome", "Docs - Google Chrome", r(0, 0, 960, 1080), "M1"),
+            saved_window("code", "a - Visual Studio Code", r(960, 0, 960, 1080), "M1"),
+            saved_window("notes", "Notes", r(100, 100, 600, 500), "M1"),
+        ],
+        ..Default::default()
+    };
+
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![
+            open_window(1, "chrome", "Docs - Google Chrome"),
+            open_window(2, "code", "a - Visual Studio Code"),
+        ]),
+        missing_exes: HashSet::from(["notes".into()]),
+        live_urls: Some(vec!["https://example.com/a".into()]),
+        ..Default::default()
+    };
+
+    let report = run(
+        &d,
+        &p,
+        &RestoreOptions {
+            layout_only: true,
+            ..fast()
+        },
+    );
+
+    assert_eq!(report.overall, RestoreStatus::Success);
+    assert!(d.launched.borrow().is_empty(), "must never launch apps");
+    assert!(
+        d.browser_opens.borrow().is_empty(),
+        "must never open missing browser tabs"
+    );
+    assert!(
+        d.app_window_opens.borrow().is_empty(),
+        "must never open missing editor folders"
+    );
+    assert!(
+        d.pin_requests.borrow().is_empty(),
+        "must never send pin requests"
+    );
+    assert_eq!(
+        d.disk_probes.get(),
+        0,
+        "layout-only must not probe disk for non-running apps"
+    );
+    assert_eq!(
+        *d.placed.borrow(),
+        vec![
+            (1, r(0, 0, 960, 1080), DisplayState::Normal),
+            (2, r(960, 0, 960, 1080), DisplayState::Normal),
+        ]
+    );
+    // Saved stacking order puts window 1 on top (raised last) and focused.
+    assert_eq!(*d.focused.borrow(), vec![1]);
+
+    let notes_step = report
+        .steps
+        .iter()
+        .find(|s| s.application_id == "notes")
+        .unwrap();
+    assert_eq!(notes_step.status, RestoreStatus::Skipped);
+    assert_eq!(notes_step.code, Some("NOT_RUNNING"));
+}
+
+#[test]
+fn layout_only_dry_run_and_other_desktop_behavior() {
+    let mut chrome = app("chrome");
+    chrome.adapter_id = Some(cf_browser::ADAPTER_ID.into());
+    chrome.adapter_state = serde_json::json!({
+        "schema_version": 1,
+        "windows": [{
+            "window_title": "Docs - Google Chrome",
+            "tabs": [{ "url": "https://example.com/a", "title": "Docs", "active": true }]
+        }]
+    });
+    let p = SnapshotPayload {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        applications: vec![chrome, app("other"), app("closed")],
+        windows: vec![
+            saved_window("chrome", "Docs - Google Chrome", r(0, 0, 960, 1080), "M1"),
+            saved_window("other", "Other", r(0, 0, 600, 500), "M1"),
+            saved_window("closed", "Closed", r(0, 0, 600, 500), "M1"),
+        ],
+        ..Default::default()
+    };
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(1, "chrome", "Docs - Google Chrome")]),
+        other_desktop: vec![open_window(2, "other", "Other")],
+        ..Default::default()
+    };
+
+    let dry = run(
+        &d,
+        &p,
+        &RestoreOptions {
+            dry_run: true,
+            layout_only: true,
+            ..fast()
+        },
+    );
+    assert_eq!(dry.overall, RestoreStatus::Success);
+    assert!(d.placed.borrow().is_empty());
+    let by_id = |id: &str| dry.steps.iter().find(|s| s.application_id == id).unwrap();
+    assert_eq!(
+        by_id("chrome").message,
+        "already running; its windows would be repositioned"
+    );
+    assert_eq!(by_id("other").code, Some("OTHER_DESKTOP"));
+    assert_eq!(
+        by_id("other").message,
+        "already open on another virtual desktop (1 window(s)); would be left there"
+    );
+    assert_eq!(by_id("closed").code, Some("NOT_RUNNING"));
+    assert!(by_id("closed").message.contains("would be skipped"));
+
+    // Unapproved describe_only dry run also respects layout_only without disk probes.
+    let unapproved = run(
+        &d,
+        &p,
+        &RestoreOptions {
+            dry_run: true,
+            describe_only: true,
+            layout_only: true,
+            ..fast()
+        },
+    );
+    let closed_unapproved = unapproved
+        .steps
+        .iter()
+        .find(|s| s.application_id == "closed")
+        .unwrap();
+    assert!(closed_unapproved.message.contains("layout-only"));
+    assert_eq!(d.disk_probes.get(), 0);
+}
+
 include!("tests_terminal.rs");

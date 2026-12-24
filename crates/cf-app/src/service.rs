@@ -162,6 +162,7 @@ pub fn restore_args(cfg: &Config, req: &RestoreRequest) -> RestoreArgs {
     args.version = req.version;
     args.only = req.only.clone();
     args.skip_cleanup = req.no_cleanup;
+    args.layout_only = req.layout_only;
     if req.no_save {
         args.save_before_leaving = None;
     }

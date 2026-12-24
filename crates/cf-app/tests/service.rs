@@ -195,7 +195,7 @@ fn restore_request_options_reach_the_restore() {
     assert_eq!(plain.version, None);
     assert!(plain.only.is_empty());
     assert_eq!(plain.timeout, Duration::from_secs(30));
-    assert!(!plain.skip_cleanup && !plain.dry_run);
+    assert!(!plain.skip_cleanup && !plain.dry_run && !plain.layout_only);
     assert!(plain.save_before_leaving.is_some(), "a switch saves first");
 
     let custom = restore_args(
@@ -206,6 +206,7 @@ fn restore_request_options_reach_the_restore() {
             timeout_secs: Some(5),
             no_cleanup: true,
             no_save: true,
+            layout_only: true,
             ..RestoreRequest::switch_to("A")
         },
     );
@@ -213,6 +214,7 @@ fn restore_request_options_reach_the_restore() {
     assert_eq!(custom.only, ["code"]);
     assert_eq!(custom.timeout, Duration::from_secs(5));
     assert!(custom.skip_cleanup);
+    assert!(custom.layout_only);
     assert!(custom.save_before_leaving.is_none());
 }
 
@@ -245,4 +247,100 @@ fn leave_with_no_active_workspace() {
     };
     assert_eq!(out.workspace, None);
     assert!(out.cleanup.is_none());
+}
+
+#[test]
+fn layout_only_restore_skips_save_commands_cleanup_env_and_active_change() {
+    use cf_core::{
+        CaptureStatus, CleanupConfig, CleanupTarget, CloseMode, CommandSpec, SnapshotPayload,
+        WorkspaceCommands,
+    };
+
+    let mut db = cf_storage::Database::open_in_memory().unwrap();
+    let here = db.create_context("Here", None).unwrap();
+    let there = db.create_context("There", None).unwrap();
+    db.set_active_context(Some(here.id)).unwrap();
+    let cmd = |program: &str| CommandSpec {
+        program: program.into(),
+        args: Vec::new(),
+        folder: None,
+        wait: false,
+    };
+    db.set_workspace_commands(
+        here.id,
+        WorkspaceCommands {
+            on_enter: Vec::new(),
+            on_leave: vec![cmd("cf_never_run_stop_cmd")],
+        },
+    )
+    .unwrap();
+    db.set_cleanup_config(
+        here.id,
+        CleanupConfig {
+            on_enter: Vec::new(),
+            on_exit: vec![CleanupTarget {
+                process: "cf_never_close_exit_xyz".into(),
+                mode: CloseMode::Force,
+            }],
+        },
+    )
+    .unwrap();
+    db.set_workspace_commands(
+        there.id,
+        WorkspaceCommands {
+            on_enter: vec![cmd("cf_never_run_start_cmd")],
+            on_leave: Vec::new(),
+        },
+    )
+    .unwrap();
+    db.set_cleanup_config(
+        there.id,
+        CleanupConfig {
+            on_enter: vec![CleanupTarget {
+                process: "cf_never_close_enter_xyz".into(),
+                mode: CloseMode::Force,
+            }],
+            on_exit: Vec::new(),
+        },
+    )
+    .unwrap();
+    // Corrupt env_json: layout-only never launches anything, so it must not fail reading secrets.
+    db.raw_connection()
+        .execute(
+            "UPDATE contexts SET env_json = 'not-valid-env' WHERE id = ?1",
+            [there.id.to_string()],
+        )
+        .unwrap();
+    // Empty snapshot: touches no windows on the real desktop.
+    db.create_snapshot(
+        there.id,
+        SnapshotPayload::default(),
+        CaptureStatus::Complete,
+    )
+    .unwrap();
+
+    let args = cf_app::session::RestoreArgs {
+        layout_only: true,
+        ..cf_app::session::RestoreArgs::new(&Config::default(), None)
+    };
+    let out = match cf_app::session::restore_workspace(&mut db, "There", &args, &mut |_| {}) {
+        Ok(out) => out,
+        Err(e) if e.is::<cf_app::session::RestoreBusy>() => return,
+        Err(e) => panic!("layout-only restore failed: {e:#}"),
+    };
+    assert!(out.commands.is_empty(), "must not run start/stop commands");
+    assert!(out.cleanups.is_empty(), "must not run Focus rules");
+    assert!(
+        out.left.from.is_none(),
+        "must not auto-save leaving workspace"
+    );
+    assert_eq!(
+        db.active_context().unwrap(),
+        Some(here.id),
+        "must keep the active workspace unchanged"
+    );
+    assert!(
+        db.recent_events(10).unwrap().is_empty(),
+        "must not record a Switch/Restore timeline event"
+    );
 }

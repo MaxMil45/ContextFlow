@@ -8,6 +8,11 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- **Layout-only restore** (`contextflow restore <workspace> --layout-only`):
+  reposition windows of already-running apps back to their saved layout
+  (including the layout matching your current screens) without launching closed
+  apps, reopening tabs or folders, auto-saving, running Focus rules or commands,
+  or changing the active workspace.
 - **Restore a backup**: Settings → Your data → **Restore a backup…**, or
   `contextflow restore-backup FILE --yes`, replaces your data with a backup.
   A copy of what you have now is kept first, and it also works when the

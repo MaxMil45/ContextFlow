@@ -44,6 +44,7 @@ describe("Approving a workspace from a file", () => {
         { onLeave: false, program: "powershell", arguments: "-File C:\\x\\a.ps1", folder: null },
         { onLeave: true, program: "docker", arguments: "stop db", folder: "C:\\work" },
       ],
+      cleanup: [],
       opened: [],
       addresses: [],
       repos: [],
@@ -54,6 +55,31 @@ describe("Approving a workspace from a file", () => {
     expect(screen.getByText("arguments: -File C:\\x\\a.ps1")).toBeInTheDocument();
     expect(screen.getByText("Commands it would run when you leave it")).toBeInTheDocument();
     expect(screen.getByText("working folder: C:\\work")).toBeInTheDocument();
+    expect(screen.queryByText("It doesn't start any programs.")).not.toBeInTheDocument();
+  });
+
+  it("shows Focus rules and warns about force close", async () => {
+    vi.spyOn(api, "getTrustReview").mockResolvedValue({
+      workspace: "Work",
+      programs: [],
+      commands: [],
+      cleanup: [
+        { onLeave: false, process: "discord", force: true },
+        { onLeave: true, process: "docker", force: false },
+      ],
+      opened: [],
+      addresses: [],
+      repos: [],
+      networkPaths: [],
+    });
+    render(<TrustDialog workspace="1" name="Work" onApproved={() => {}} onClose={() => {}} />);
+    expect(await screen.findByText("Focus rules when you enter it")).toBeInTheDocument();
+    expect(screen.getByText("discord")).toBeInTheDocument();
+    expect(screen.getByText("force close")).toBeInTheDocument();
+    expect(screen.getByText("This workspace has Focus rules that force-close programs.")).toBeInTheDocument();
+    expect(screen.getByText("Focus rules when you leave it")).toBeInTheDocument();
+    expect(screen.getByText("docker")).toBeInTheDocument();
+    expect(screen.getByText("Close nicely")).toBeInTheDocument();
     expect(screen.queryByText("It doesn't start any programs.")).not.toBeInTheDocument();
   });
 });

@@ -555,6 +555,42 @@ mod tests {
         assert!(!db.is_trusted(work.id).unwrap());
     }
 
+    /// Unlike an export, a backup carries Focus rules (cleanup targets),
+    /// including force-close rules. Approving its workspaces lets them run,
+    /// so the review must show them.
+    #[test]
+    fn the_review_shows_the_focus_rules_a_backup_from_elsewhere_brings() {
+        let desk = Desk::new();
+        let work = desk.add("Work", 1);
+        Database::open(&desk.live)
+            .unwrap()
+            .set_cleanup_config(
+                work.id,
+                cf_core::CleanupConfig {
+                    on_enter: vec![cf_core::CleanupTarget {
+                        process: "discord".into(),
+                        mode: cf_core::CloseMode::Force,
+                    }],
+                    on_exit: vec![cf_core::CleanupTarget {
+                        process: "docker".into(),
+                        mode: cf_core::CloseMode::Graceful,
+                    }],
+                },
+            )
+            .unwrap();
+        let elsewhere = desk.live.with_file_name("from-usb-focus.db");
+        desk.back_up(&elsewhere);
+        desk.restore(&elsewhere).unwrap();
+
+        let db = Database::open(&desk.live).unwrap();
+        let review = crate::trust::review(&db, "Work").unwrap();
+        let shown = format!("{review:?}");
+        assert!(
+            shown.contains("discord") && shown.contains("docker"),
+            "Focus rules from a backup must appear in the approval review: {shown}"
+        );
+    }
+
     #[test]
     fn a_missing_or_damaged_database_is_replaced_and_the_damaged_one_kept() {
         let desk = Desk::new();

@@ -7,7 +7,7 @@ import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { DeleteWorkspaceDialog } from "./components/dialogs";
+import { DeleteWorkspaceDialog, TrustDialog } from "./components/dialogs";
 import { KeepDialog } from "./components/KeepDialog";
 import { ResumeDialog } from "./components/ResumeDialog";
 import { api, type RestoreReport, type Settings } from "./ipc/client";
@@ -34,6 +34,29 @@ async function archive(name: string) {
     all.map((w) => (w.name === name ? { ...w, isArchived: true } : w)).filter((w) => includeArchived || !w.isArchived),
   );
 }
+
+describe("Approving a workspace from a file", () => {
+  it("shows the start and stop commands it would run", async () => {
+    vi.spyOn(api, "getTrustReview").mockResolvedValue({
+      workspace: "Work",
+      programs: [],
+      commands: [
+        { onLeave: false, program: "powershell", arguments: "-File C:\\x\\a.ps1", folder: null },
+        { onLeave: true, program: "docker", arguments: "stop db", folder: "C:\\work" },
+      ],
+      opened: [],
+      addresses: [],
+      repos: [],
+      networkPaths: [],
+    });
+    render(<TrustDialog workspace="1" name="Work" onApproved={() => {}} onClose={() => {}} />);
+    expect(await screen.findByText("powershell")).toBeInTheDocument();
+    expect(screen.getByText("arguments: -File C:\\x\\a.ps1")).toBeInTheDocument();
+    expect(screen.getByText("Commands it would run when you leave it")).toBeInTheDocument();
+    expect(screen.getByText("working folder: C:\\work")).toBeInTheDocument();
+    expect(screen.queryByText("It doesn't start any programs.")).not.toBeInTheDocument();
+  });
+});
 
 describe("Archive", () => {
   it("says so when Undo fails", async () => {

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import {
   api,
   toCommandError,
+  type CommandEntry,
   type CommandError,
   type DeleteOutcome,
   type OpenedEntry,
@@ -232,6 +233,23 @@ function TrustGroup({ title, items }: { title: string; items: OpenedEntry[] }) {
   );
 }
 
+/** The start or stop commands of a workspace from a backup (nothing is shown when there are none). */
+function TrustCommands({ title, items }: { title: string; items: CommandEntry[] }) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      <div className="trust-heading muted small">{title}</div>
+      {items.map((c, i) => (
+        <div className="program" key={i}>
+          <div className="mono">{c.program}</div>
+          {c.arguments && <div className="muted small mono">arguments: {c.arguments}</div>}
+          {c.folder && <div className="muted small mono">working folder: {c.folder}</div>}
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * Review and approve an imported workspace. Approval lets it start every
  * program listed here (from any of its snapshots), so they are all shown.
@@ -288,7 +306,7 @@ export function TrustDialog({
       )}
       {review && (
         <div className="program-list">
-          {review.programs.length === 0 && <p className="muted">It doesn't start any programs.</p>}
+          {review.programs.length === 0 && review.commands.length === 0 && <p className="muted">It doesn't start any programs.</p>}
           {review.programs.map((p) => (
             <div
               className="program"
@@ -304,6 +322,8 @@ export function TrustDialog({
               <div className="muted small">in {p.versions.map((v) => `v${v}`).join(", ")}</div>
             </div>
           ))}
+          <TrustCommands title="Commands it would run when you enter it" items={review.commands.filter((c) => !c.onLeave)} />
+          <TrustCommands title="Commands it would run when you leave it" items={review.commands.filter((c) => c.onLeave)} />
           <TrustGroup title="Folders, projects and files it would open" items={review.opened} />
           <TrustGroup title="Web addresses it would open" items={review.addresses} />
           <TrustGroup title="Git repositories it would look at" items={review.repos} />

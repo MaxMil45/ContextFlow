@@ -14,6 +14,12 @@ All notable changes to ContextFlow are recorded here. The format follows
   database is damaged. Workspaces from a file outside ContextFlow's backups
   folder must be approved before they can be restored.
 
+### Security
+
+- Approving a workspace that came from a backup file shows the start and stop
+  commands it would run. They ran after approval without ever being listed, and
+  one on a network share did not ask for the extra confirmation.
+
 ### Fixed
 
 - After Windows restarts or signs you out, ContextFlow offers to bring back the

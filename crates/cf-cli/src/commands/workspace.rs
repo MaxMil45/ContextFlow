@@ -160,6 +160,25 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
         }
         println!("  {:<20} in {}", "", fmt_versions(&p.versions));
     }
+    for (on_leave, title) in [
+        (false, "Commands it would run when you enter it:"),
+        (true, "Commands it would run when you leave it:"),
+    ] {
+        let mut commands = review
+            .commands
+            .iter()
+            .filter(|c| c.on_leave == on_leave)
+            .peekable();
+        if commands.peek().is_some() {
+            println!("\n{title}");
+        }
+        for c in commands {
+            println!("  {} {}", shown(&c.program), shown(&c.arguments));
+            if let Some(folder) = &c.folder {
+                println!("    in folder: {}", shown(folder));
+            }
+        }
+    }
     if !review.opened.is_empty() {
         println!("\nFolders / projects / files it would open:");
         for o in &review.opened {

@@ -34,6 +34,7 @@ import type { LeaveReport } from "../bindings/LeaveReport";
 import type { SaveMode } from "../bindings/SaveMode";
 import type { UiAction } from "../bindings/UiAction";
 import type { HealthCheck } from "../bindings/HealthCheck";
+import type { CommandEntry } from "../bindings/CommandEntry";
 import type { CommandSpecDto } from "../bindings/CommandSpecDto";
 import type { EnvEntryDto } from "../bindings/EnvEntryDto";
 import type { WorkspaceCommandsDto } from "../bindings/WorkspaceCommandsDto";
@@ -302,6 +303,7 @@ export type {
   CleanupReport,
   CleanupTarget,
   CloseMode,
+  CommandEntry,
   CommandError,
   CompareResult,
   PlanItem,

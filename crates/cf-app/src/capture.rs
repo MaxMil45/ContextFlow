@@ -66,6 +66,9 @@ pub struct CaptureResult {
     pub windows_failed: bool,
     /// Repositories asked for that could not be inspected, as given.
     pub failed_repos: Vec<PathBuf>,
+    /// Open browsers (application ids) whose tabs are unknown because the
+    /// extension isn't connected. They are not browsers without tabs.
+    pub unread_browsers: Vec<String>,
 }
 
 impl<'a> CaptureOptions<'a> {
@@ -104,6 +107,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     let mut component_failed = false;
     let mut windows_failed = false;
     let mut failed_repos = Vec::new();
+    let mut unread_browsers = Vec::new();
     // The system's handle of each window of `payload.windows`, same order.
     // Handles are only good while the windows live, so they are not saved.
     let mut handles: Vec<isize> = Vec::new();
@@ -228,7 +232,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
 
             if opts.include_windows && opts.browser.capture_tabs {
                 if let Some(dir) = &opts.browser_state_dir {
-                    attach_browser_tabs(
+                    unread_browsers = attach_browser_tabs(
                         &mut payload,
                         opts.browser,
                         opts.rules,
@@ -333,6 +337,85 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         window_ids: handles.into_iter().zip(processes).collect(),
         windows_failed,
         failed_repos,
+        unread_browsers,
+    }
+}
+
+/// Browsers whose tabs could not be read this time (`result.unread_browsers`)
+/// keep the tabs `previous` has for them. Otherwise an automatic save made
+/// while the extension is disconnected becomes the newest version, has no tabs,
+/// and restore opens an empty browser. Tabs the settings have since made
+/// private are not carried over.
+pub fn keep_unread_tabs(
+    result: &mut CaptureResult,
+    previous: Option<&SnapshotPayload>,
+    cfg: &BrowserConfig,
+    rules: &CaptureConfig,
+) {
+    let Some(previous) = previous else { return };
+    let excluded: Vec<String> = cfg
+        .excluded_url_patterns
+        .iter()
+        .map(|s| s.to_lowercase())
+        .collect();
+    let private = |title: &str| rules.title_is_hidden(title) || rules.title_is_excluded(title);
+    for app in &mut result.payload.applications {
+        if !result.unread_browsers.contains(&app.application_id) {
+            continue;
+        }
+        let Some(mut state) = previous
+            .applications
+            .iter()
+            .find(|a| a.application_id == app.application_id)
+            .filter(|a| a.adapter_id.as_deref() == Some(cf_browser::ADAPTER_ID))
+            .and_then(|a| cf_browser::BrowserAppState::from_value(&a.adapter_state))
+        else {
+            continue;
+        };
+        for w in &mut state.windows {
+            if rules.title_is_excluded(&w.window_title) {
+                w.tabs.clear();
+            }
+            if rules.title_is_hidden(&w.window_title) {
+                w.window_title = HIDDEN_TITLE.into();
+            }
+            let front = w.active_tab.take();
+            let tabs = std::mem::take(&mut w.tabs);
+            for (i, tab) in tabs.into_iter().enumerate() {
+                let url = tab.url.to_lowercase();
+                if private(&tab.title) || excluded.iter().any(|s| url.contains(s)) {
+                    continue;
+                }
+                if front == Some(i) {
+                    w.active_tab = Some(w.tabs.len());
+                }
+                w.tabs.push(tab);
+            }
+        }
+        state.windows.retain(|w| !w.tabs.is_empty());
+        // Restore finds the place of a window by its title, which has often
+        // changed since: those whose title is gone take the titles left over.
+        let mut titles: Vec<&str> = result
+            .payload
+            .windows
+            .iter()
+            .filter(|w| w.application_id == app.application_id)
+            .map(|w| w.title.as_str())
+            .collect();
+        let mut renamed = Vec::new();
+        for w in &mut state.windows {
+            match titles.iter().position(|t| *t == w.window_title) {
+                Some(i) => drop(titles.remove(i)),
+                None => renamed.push(w),
+            }
+        }
+        for (w, title) in renamed.into_iter().zip(titles) {
+            w.window_title = title.into();
+        }
+        if state.tab_count() > 0 {
+            app.adapter_id = Some(cf_browser::ADAPTER_ID.to_string());
+            app.adapter_state = state.to_value();
+        }
     }
 }
 
@@ -476,7 +559,8 @@ pub fn filter_live_tabs(
 }
 
 /// Attach the tabs open in each captured browser to its windows. Uses the live
-/// state kept by the browser extension; without it only the windows are saved.
+/// state kept by the browser extension; without it only the windows are saved,
+/// and the browser is returned as one whose tabs are unknown.
 fn attach_browser_tabs(
     payload: &mut SnapshotPayload,
     cfg: &BrowserConfig,
@@ -484,7 +568,8 @@ fn attach_browser_tabs(
     dir: &std::path::Path,
     warnings: &mut Vec<String>,
     summary: &mut Vec<(String, usize, usize)>,
-) {
+) -> Vec<String> {
+    let mut unread = Vec::new();
     for i in 0..payload.applications.len() {
         let id = payload.applications[i].application_id.clone();
         if !cf_browser::is_browser(&id) {
@@ -503,6 +588,7 @@ fn attach_browser_tabs(
             warnings.push(format!(
                 "{name}: tabs were not saved because the ContextFlow extension isn't connected (check Settings in the app, or run `contextflow browser status`)"
             ));
+            unread.push(id);
             continue;
         }
         let desktop = desktop_windows(payload, &id);
@@ -542,6 +628,7 @@ fn attach_browser_tabs(
             app.adapter_state = result.state.to_value();
         }
     }
+    unread
 }
 
 #[cfg(test)]
@@ -619,6 +706,106 @@ mod tests {
         let mut excluded = cf_config::Config::default();
         excluded.capture.excluded_title_patterns = vec!["inbox".into()];
         assert!(saved_tabs(&excluded).is_empty());
+    }
+
+    /// Chrome open with the extension disconnected, after a save with tabs.
+    #[test]
+    fn a_disconnected_extension_does_not_lose_the_saved_tabs() {
+        let tab = |url: &str| cf_browser::SavedTab {
+            url: url.into(),
+            title: url.into(),
+            pinned: false,
+            group: None,
+        };
+        let chrome = |state: serde_json::Value| ApplicationState {
+            application_id: "chrome".into(),
+            executable_path: r"C:\chrome.exe".into(),
+            launch_arguments: vec![],
+            working_directory: None,
+            adapter_id: state
+                .is_object()
+                .then(|| cf_browser::ADAPTER_ID.to_string()),
+            adapter_state: state,
+        };
+        let saved = cf_browser::BrowserAppState {
+            schema_version: 1,
+            browser: "chrome".into(),
+            windows: vec![cf_browser::SavedWindow {
+                window_title: "Docs - Google Chrome".into(),
+                tabs: vec![tab("https://bank.example/"), tab("https://docs.rs/")],
+                active_tab: Some(1),
+                profile: None,
+            }],
+        };
+        let previous = SnapshotPayload {
+            applications: vec![chrome(saved.to_value())],
+            ..Default::default()
+        };
+        // What the last save's tabs are after a capture with these live files.
+        let tabs_after = |cfg: &cf_config::Config, live: &std::path::Path| {
+            let mut payload = SnapshotPayload {
+                applications: vec![chrome(serde_json::Value::Null)],
+                windows: vec![WindowState {
+                    application_id: "chrome".into(),
+                    title: "News - Google Chrome".into(),
+                    window_class: None,
+                    monitor_id: None,
+                    rect: cf_core::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 800,
+                        height: 600,
+                    },
+                    display_state: DisplayState::Normal,
+                }],
+                ..Default::default()
+            };
+            let unread_browsers = attach_browser_tabs(
+                &mut payload,
+                &cfg.browser,
+                &cfg.capture,
+                live,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            let mut result = CaptureResult {
+                payload,
+                status: CaptureStatus::Complete,
+                warnings: vec![],
+                browser_tabs: vec![],
+                excluded_windows: 0,
+                minimized_windows: 0,
+                window_ids: vec![],
+                windows_failed: false,
+                failed_repos: vec![],
+                unread_browsers,
+            };
+            keep_unread_tabs(&mut result, Some(&previous), &cfg.browser, &cfg.capture);
+            cf_browser::BrowserAppState::from_value(&result.payload.applications[0].adapter_state)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = cf_config::Config::default();
+        // Under the title the window has now, or restore can't place it.
+        let mut expected = saved.clone();
+        expected.windows[0].window_title = "News - Google Chrome".into();
+        assert_eq!(tabs_after(&cfg, dir.path()), Some(expected));
+
+        // A page made private since is not saved again.
+        cfg.browser.excluded_url_patterns = vec!["bank.example".into()];
+        let kept = tabs_after(&cfg, dir.path()).unwrap();
+        assert_eq!(kept.windows[0].tabs, [tab("https://docs.rs/")]);
+        assert_eq!(kept.windows[0].active_tab, Some(0));
+
+        // Connected, with no tabs to save: that is known, so nothing is kept.
+        let live = cf_browser::LiveState {
+            browser: "chrome".into(),
+            profile_id: "p1".into(),
+            updated_at: chrono::Utc::now(),
+            host_id: None,
+            windows: vec![],
+        };
+        cf_browser::state::write_state(dir.path(), &live).unwrap();
+        assert_eq!(tabs_after(&cfg, dir.path()), None);
     }
 
     #[test]

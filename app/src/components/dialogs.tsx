@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import {
   api,
   toCommandError,
+  type CleanupRuleEntry,
   type CommandEntry,
   type CommandError,
   type DeleteOutcome,
@@ -250,6 +251,29 @@ function TrustCommands({ title, items }: { title: string; items: CommandEntry[] 
   );
 }
 
+/** The Focus rules (programs closed on entering or leaving) of a workspace from a backup. */
+function TrustCleanup({ title, items }: { title: string; items: CleanupRuleEntry[] }) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      <div className="trust-heading muted small">{title}</div>
+      {items.map((r, i) => (
+        <div className="program" key={i}>
+          <div className="mono">
+            {r.process}
+            {r.force && <span className="trust-unc"> force close</span>}
+          </div>
+          <div className="muted small">
+            {r.force
+              ? "Force close (ends the program if it stays open; unsaved work can be lost)"
+              : "Close nicely"}
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * Review and approve an imported workspace. Approval lets it start every
  * program listed here (from any of its snapshots), so they are all shown.
@@ -304,9 +328,19 @@ export function TrustDialog({
           </div>
         </div>
       )}
+      {review && review.cleanup.some((r) => r.force) && (
+        <div className="banner banner-warn" role="alert">
+          <div>
+            <strong>This workspace has Focus rules that force-close programs.</strong> Force close ends a
+            program if it doesn't close when asked, and unsaved work in it can be lost.
+          </div>
+        </div>
+      )}
       {review && (
         <div className="program-list">
-          {review.programs.length === 0 && review.commands.length === 0 && <p className="muted">It doesn't start any programs.</p>}
+          {review.programs.length === 0 && review.commands.length === 0 && review.cleanup.length === 0 && (
+            <p className="muted">It doesn't start any programs.</p>
+          )}
           {review.programs.map((p) => (
             <div
               className="program"
@@ -324,6 +358,8 @@ export function TrustDialog({
           ))}
           <TrustCommands title="Commands it would run when you enter it" items={review.commands.filter((c) => !c.onLeave)} />
           <TrustCommands title="Commands it would run when you leave it" items={review.commands.filter((c) => c.onLeave)} />
+          <TrustCleanup title="Focus rules when you enter it" items={review.cleanup.filter((r) => !r.onLeave)} />
+          <TrustCleanup title="Focus rules when you leave it" items={review.cleanup.filter((r) => r.onLeave)} />
           <TrustGroup title="Folders, projects and files it would open" items={review.opened} />
           <TrustGroup title="Web addresses it would open" items={review.addresses} />
           <TrustGroup title="Git repositories it would look at" items={review.repos} />

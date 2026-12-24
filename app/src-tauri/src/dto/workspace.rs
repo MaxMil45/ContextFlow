@@ -611,6 +611,18 @@ pub struct CommandEntry {
     pub folder: Option<String>,
 }
 
+/// A Focus rule (program closed on entering or leaving) a workspace would run.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct CleanupRuleEntry {
+    /// Runs on leaving the workspace, not on entering it.
+    pub on_leave: bool,
+    pub process: String,
+    /// Ask first, then end the process if it stays open (unsaved work can be lost).
+    pub force: bool,
+}
+
 /// A folder, project, file or web address a program would open.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -633,6 +645,8 @@ pub struct TrustReview {
     pub programs: Vec<ProgramEntry>,
     /// Start commands, then stop commands, in the order they run.
     pub commands: Vec<CommandEntry>,
+    /// Focus rules: programs closed on entering, then on leaving, in order.
+    pub cleanup: Vec<CleanupRuleEntry>,
     /// Folders, projects and files editors, terminals and Explorer would open.
     pub opened: Vec<OpenedEntry>,
     /// Web addresses browsers would open.
@@ -672,6 +686,15 @@ impl From<cf_app::trust::TrustReview> for TrustReview {
                     program: shown(&c.program),
                     arguments: shown(&c.arguments),
                     folder: shown_opt(c.folder),
+                })
+                .collect(),
+            cleanup: r
+                .cleanup
+                .into_iter()
+                .map(|rule| CleanupRuleEntry {
+                    on_leave: rule.on_leave,
+                    process: shown(&rule.process),
+                    force: rule.force,
                 })
                 .collect(),
             opened: r

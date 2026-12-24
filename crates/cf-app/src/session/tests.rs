@@ -589,3 +589,42 @@ fn a_workspace_is_parked_only_once_it_has_been_left() {
     assert!(restore_workspace(&mut db, "Here", &args, &mut |_| {}).is_err());
     assert_eq!(db.active_context().unwrap(), Some(there.id));
 }
+
+/// Leaving an untrusted workspace during a switch must not queue its Focus
+/// rules (including force-close), matching `leave_after_save` and stop commands.
+#[test]
+fn switch_cleanup_skips_untrusted_previous_workspace() {
+    use cf_core::{CleanupConfig, CloseMode};
+    let mut db = cf_storage::Database::open_in_memory().unwrap();
+    let prev = db.create_context("UntrustedPrev", None).unwrap();
+    let next = db.create_context("TrustedNext", None).unwrap();
+    db.set_cleanup_config(
+        prev.id,
+        CleanupConfig {
+            on_enter: Vec::new(),
+            on_exit: vec![CleanupTarget {
+                process: "cf_probe_untrusted_force_xyz".into(),
+                mode: CloseMode::Force,
+            }],
+        },
+    )
+    .unwrap();
+    db.set_trusted(prev.id, false).unwrap();
+    db.set_active_context(Some(prev.id)).unwrap();
+    let snap = db
+        .create_snapshot(
+            next.id,
+            cf_core::SnapshotPayload::default(),
+            cf_core::CaptureStatus::Complete,
+        )
+        .unwrap();
+
+    let (jobs, _) = super::cleanup::switch_cleanup(&db, &next, &snap, &[]).unwrap();
+    assert!(
+        jobs.is_empty(),
+        "untrusted leaving workspace's Focus rules must not be queued: {:?}",
+        jobs.iter()
+            .map(|j| (&j.workspace, &j.targets))
+            .collect::<Vec<_>>()
+    );
+}

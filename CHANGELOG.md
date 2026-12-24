@@ -21,6 +21,9 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Security
 
+- Approving a workspace that came from a backup file shows its Focus rules
+  (programs closed on entering or leaving, including force-close warnings), and
+  switching away from an unapproved workspace skips its leaving Focus rules.
 - Approving a workspace that came from a backup file shows the start and stop
   commands it would run. They ran after approval without ever being listed, and
   one on a network share did not ask for the extra confirmation.

@@ -698,6 +698,11 @@ The workspace you leave is captured, then saved **only if it is worth it**:
 | You wrote a new leaving note | Saved even if unchanged | The note is new information. |
 | Otherwise | Saved as an `auto` snapshot, then retention runs | |
 
+**Unknown is not empty.** If a browser is open but its extension isn't
+connected, its tabs are unknown. The auto-save then keeps the tabs of the
+newest snapshot for that browser, as it does for a repository that could not be
+inspected.
+
 **Only a failure is reported.** Every "not saved" case above is expected, so
 leaving a workspace says nothing about it: no warning in the switch report, no
 message after Leave. Only a save that should have happened and failed is shown

@@ -449,6 +449,13 @@ pub fn save_active(
         &result.window_ids,
         open_on_entry(db, prev.id),
     );
+    // After that, because these are the workspace's own tabs.
+    capture::keep_unread_tabs(
+        &mut result,
+        previous.as_ref().map(|s| &s.payload),
+        &cfg.browser,
+        &cfg.capture,
+    );
 
     let decision = match decide(previous.as_ref().map(|s| &s.payload), &result.payload) {
         Decision::Unchanged if note_changed => Decision::Save,

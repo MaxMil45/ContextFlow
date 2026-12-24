@@ -18,6 +18,9 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 - After Windows restarts or signs you out, ContextFlow offers to bring back the
   workspace you were in. It used to take the shutdown for a normal Quit.
+- Leaving a workspace while the browser extension is disconnected keeps the tabs
+  saved before. The automatic save used to replace them with none, so the
+  browser came back empty.
 - Windows snapped to a side or filling a corner come back exactly where they
   were, instead of a few pixels in from the edge.
 - Windows you moved to the front during a restore are no longer covered by one

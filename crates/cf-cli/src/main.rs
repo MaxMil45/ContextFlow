@@ -108,6 +108,11 @@ pub(crate) enum Command {
         /// Don't save the workspace you are leaving first.
         #[arg(long)]
         no_save: bool,
+        /// Only reposition windows of apps that are already running (don't
+        /// launch apps, add tabs or folders, save, or run Focus rules or
+        /// commands).
+        #[arg(long)]
+        layout_only: bool,
     },
 
     /// Create a desktop icon that restores a workspace with a double-click.
@@ -566,6 +571,7 @@ fn run(
             timeout,
             no_cleanup,
             no_save,
+            layout_only,
         } => commands::restore::restore_cmd(
             db,
             paths,
@@ -578,6 +584,7 @@ fn run(
                 timeout,
                 no_cleanup,
                 no_save,
+                layout_only,
             },
             cfg,
         ),

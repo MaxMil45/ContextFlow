@@ -106,6 +106,10 @@ pub struct RestoreArgs {
     /// once it has really been left. If another one is active by the time the
     /// switch starts, it stops before saving or closing anything.
     pub park: Option<ContextId>,
+    /// Reposition windows of already-running applications only: not a switch, so
+    /// nothing is saved, closed, launched, or added, and the active workspace
+    /// stays as it is.
+    pub layout_only: bool,
 }
 
 impl RestoreArgs {
@@ -130,6 +134,7 @@ impl RestoreArgs {
             // A switch saves where you are first, however it was started.
             save_before_leaving: Some(cfg.clone()),
             park: None,
+            layout_only: false,
         }
     }
 }

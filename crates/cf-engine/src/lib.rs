@@ -81,6 +81,10 @@ pub struct RestoreOptions {
     /// Per-workspace environment variables passed only to freshly started
     /// terminals and editors (never to browsers, Explorer, or already-running apps).
     pub env: WorkspaceEnv,
+    /// Reposition windows of already-running applications only: never launch
+    /// missing apps, never open additional browser tabs or editor/Explorer/terminal
+    /// windows, and skip non-running apps (`NOT_RUNNING`).
+    pub layout_only: bool,
 }
 
 impl Default for RestoreOptions {
@@ -96,6 +100,7 @@ impl Default for RestoreOptions {
             overall_timeout: Duration::from_secs(120),
             cancel: None,
             env: WorkspaceEnv::default(),
+            layout_only: false,
         }
     }
 }
@@ -256,10 +261,14 @@ pub fn restore(
 
         if opts.dry_run && opts.describe_only {
             let msg = if existing.is_empty() {
-                format!(
-                    "would be started ({} window(s)) once the workspace is approved",
-                    saved.len()
-                )
+                if opts.layout_only {
+                    "not running; would be skipped in layout-only restore".to_string()
+                } else {
+                    format!(
+                        "would be started ({} window(s)) once the workspace is approved",
+                        saved.len()
+                    )
+                }
             } else {
                 "already running; its windows would be repositioned once the workspace is approved"
                     .to_string()
@@ -294,15 +303,20 @@ pub fn restore(
                     .count()
             };
             if other_count > 0 {
-                let extra = match (&tabs, &folders) {
-                    (Some(_), _) => " (saved tabs weren't added)".to_string(),
-                    (None, Some(f)) => format!(" (saved {} weren't added)", f.wording.noun),
-                    (None, None) => String::new(),
-                };
-                let action = if opts.dry_run {
-                    "would be left there instead of starting a second copy"
+                let extra = if opts.layout_only {
+                    String::new()
                 } else {
-                    "left there instead of starting a second copy"
+                    match (&tabs, &folders) {
+                        (Some(_), _) => " (saved tabs weren't added)".to_string(),
+                        (None, Some(f)) => format!(" (saved {} weren't added)", f.wording.noun),
+                        (None, None) => String::new(),
+                    }
+                };
+                let action = match (opts.dry_run, opts.layout_only) {
+                    (true, true) => "would be left there",
+                    (false, true) => "left there",
+                    (true, false) => "would be left there instead of starting a second copy",
+                    (false, false) => "left there instead of starting a second copy",
                 };
                 results.push(
                     step(
@@ -312,6 +326,18 @@ pub fn restore(
                             "already open on another virtual desktop ({other_count} window(s)); {action}{extra}"
                         ),
                     ),
+                    log,
+                );
+                continue;
+            }
+            if opts.layout_only {
+                let msg = if opts.dry_run {
+                    "not running; would be skipped in layout-only restore"
+                } else {
+                    "not running; skipped in layout-only restore"
+                };
+                results.push(
+                    step(RestoreStatus::Skipped, Some("NOT_RUNNING"), msg.into()),
                     log,
                 );
                 continue;
@@ -328,28 +354,39 @@ pub fn restore(
         };
 
         if opts.dry_run {
-            let msg = match (&plan, &tabs, &folders) {
-                (Some(_), Some(t), _) => format!(
-                    "would be started with {} tab(s) in {} window(s)",
-                    t.tab_count(),
-                    t.windows.len()
-                ),
-                (None, Some(t), _) => format!(
-                    "already running; its windows would be repositioned and any of its {} saved tab(s) that aren't open would be added",
-                    t.tab_count()
-                ),
-                (Some(_), None, Some(f)) => {
-                    format!("would be started with {} {}", f.count(), f.wording.noun)
+            let msg = if opts.layout_only {
+                "already running; its windows would be repositioned".to_string()
+            } else {
+                match (&plan, &tabs, &folders) {
+                    (Some(_), Some(t), _) => format!(
+                        "would be started with {} tab(s) in {} window(s)",
+                        t.tab_count(),
+                        t.windows.len()
+                    ),
+                    (None, Some(t), _) => format!(
+                        "already running; its windows would be repositioned and any of its {} saved tab(s) that aren't open would be added",
+                        t.tab_count()
+                    ),
+                    (Some(_), None, Some(f)) => {
+                        format!("would be started with {} {}", f.count(), f.wording.noun)
+                    }
+                    (None, None, Some(f)) => format!(
+                        "already running; its windows would be repositioned and any of its {} saved {} that aren't open would be added",
+                        f.count(),
+                        f.wording.noun
+                    ),
+                    (Some(_), None, None) => "would be started".to_string(),
+                    (None, None, None) => {
+                        "already running; its windows would be repositioned".to_string()
+                    }
                 }
-                (None, None, Some(f)) => format!(
-                    "already running; its windows would be repositioned and any of its {} saved {} that aren't open would be added",
-                    f.count(),
-                    f.wording.noun
-                ),
-                (Some(_), None, None) => "would be started".to_string(),
-                (None, None, None) => "already running; its windows would be repositioned".to_string(),
             };
             results.push(step(RestoreStatus::Skipped, Some("DRY_RUN"), msg), log);
+            continue;
+        }
+
+        if opts.layout_only {
+            waiting.apps.push(Pending::new(app, saved, existing, false));
             continue;
         }
 

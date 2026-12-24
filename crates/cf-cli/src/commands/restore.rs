@@ -19,6 +19,7 @@ pub(crate) struct RestoreOpts {
     pub timeout: u64,
     pub no_cleanup: bool,
     pub no_save: bool,
+    pub layout_only: bool,
 }
 
 /// Restore a workspace. A real restore goes to the running ContextFlow app when there
@@ -34,13 +35,14 @@ pub(crate) fn restore_cmd(
 ) -> Result<()> {
     let only = normalize_app_names(opts.only);
     if opts.dry_run {
-        // A partial restore (--only) runs no cleanup, so none is previewed.
-        let preview_cleanup = !opts.no_cleanup && only.is_empty();
+        // A partial (--only) or layout-only restore runs no cleanup, so none is previewed.
+        let preview_cleanup = !opts.no_cleanup && !opts.layout_only && only.is_empty();
         let args = RestoreArgs {
             version: opts.version,
             only,
             dry_run: true,
             skip_cleanup: opts.no_cleanup,
+            layout_only: opts.layout_only,
             ..RestoreArgs::new(cfg, Some(opts.timeout))
         };
         let outcome =
@@ -65,6 +67,7 @@ pub(crate) fn restore_cmd(
         timeout_secs: Some(opts.timeout),
         no_cleanup: opts.no_cleanup,
         no_save: opts.no_save,
+        layout_only: opts.layout_only,
     });
     let (reply, _via) = cf_app::service::call_or_fallback(pipe, request, |request| {
         Ok(cf_app::service::handle(

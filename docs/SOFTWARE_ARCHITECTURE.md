@@ -1200,7 +1200,7 @@ Manual and automatic saves are counted **separately**:
   database is moved aside instead. No workspace is active afterwards, and
   workspaces from a file outside the backups folder are **untrusted** until
   approved, like imported ones. A backup, unlike an export, holds start and
-  stop commands, so the review lists those too.
+  stop commands and Focus rules, so the review lists those too.
 * **Verify**: SQLite's own `integrity_check`, plus re-hashing every stored
   payload.
 * **Export**: workspaces with full history to a JSON file, each snapshot

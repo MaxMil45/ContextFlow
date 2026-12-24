@@ -202,11 +202,17 @@ pub(super) fn switch_cleanup(
     let previous: Option<ContextId> = db.active_context()?.filter(|p| *p != ctx.id);
     if let Some(previous) = previous {
         if let Ok(prev_ctx) = db.find_context(&previous.to_string()) {
-            jobs.push(CleanupJob {
-                phase: CleanupPhase::Leaving,
-                workspace: prev_ctx.name,
-                targets: db.cleanup_config(previous)?.on_exit,
-            });
+            // Match `leave_after_save` and stop commands: never run Focus rules
+            // belonging to an unapproved workspace. (`ctx` itself is checked by
+            // `restore_workspace` before any real switch, while previews still
+            // list its rules.)
+            if db.is_trusted(previous).unwrap_or(false) {
+                jobs.push(CleanupJob {
+                    phase: CleanupPhase::Leaving,
+                    workspace: prev_ctx.name,
+                    targets: db.cleanup_config(previous)?.on_exit,
+                });
+            }
         }
     }
     jobs.push(CleanupJob {

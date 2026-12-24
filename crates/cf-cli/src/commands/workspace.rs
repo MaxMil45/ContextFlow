@@ -179,6 +179,33 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
             }
         }
     }
+    for (on_leave, title) in [
+        (
+            false,
+            "Focus rules when you enter it (programs it would close):",
+        ),
+        (
+            true,
+            "Focus rules when you leave it (programs it would close):",
+        ),
+    ] {
+        let mut rules = review
+            .cleanup
+            .iter()
+            .filter(|r| r.on_leave == on_leave)
+            .peekable();
+        if rules.peek().is_some() {
+            println!("\n{title}");
+        }
+        for r in rules {
+            let mode = if r.force {
+                "force close [unsaved work can be lost]"
+            } else {
+                "close nicely"
+            };
+            println!("  {:<20} {mode}", shown(&r.process));
+        }
+    }
     if !review.opened.is_empty() {
         println!("\nFolders / projects / files it would open:");
         for o in &review.opened {
@@ -208,6 +235,13 @@ fn trust(db: &Database, name: &str, yes: bool, allow_network: bool) -> Result<()
             let tag = if r.network { " [NETWORK UNC]" } else { "" };
             println!("  {}{tag} ({})", shown(&r.path), fmt_versions(&r.versions));
         }
+    }
+    if review.cleanup.iter().any(|r| r.force) {
+        println!(
+            "\nWARNING: this workspace has Focus rules that force-close programs.\n  \
+             Force close ends a program if it doesn't close when asked, and unsaved\n  \
+             work in it can be lost."
+        );
     }
     if !review.network_paths.is_empty() {
         println!("\nWARNING: this workspace references network (UNC) paths:");

@@ -194,6 +194,18 @@ pub struct Command {
     pub folder: Option<String>,
 }
 
+/// A Focus rule (program closed on entering or leaving) the workspace would
+/// run. An export never has any, but a backup does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupRule {
+    /// Runs on leaving the workspace, not on entering it.
+    pub on_leave: bool,
+    /// Program name without `.exe`, e.g. `discord`.
+    pub process: String,
+    /// Ask first, then end the process if it stays open (unsaved work can be lost).
+    pub force: bool,
+}
+
 /// Everything approving the workspace would allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustReview {
@@ -201,6 +213,8 @@ pub struct TrustReview {
     pub programs: Vec<Program>,
     /// Start commands, then stop commands, in the order they run.
     pub commands: Vec<Command>,
+    /// Focus rules: programs closed on entering, then on leaving, in order.
+    pub cleanup: Vec<CleanupRule>,
     pub opened: Vec<Opened>,
     pub addresses: Vec<Address>,
     pub repos: Vec<Repo>,
@@ -324,9 +338,25 @@ fn review_with(
         }
     }
 
+    // List every stored Focus rule, without filtering out protected programs or
+    // apps in the current snapshot: snapshots and always-on settings can change,
+    // and the review must err on the side of showing more.
+    let rules = db.cleanup_config(ctx.id)?;
+    let mut cleanup = Vec::new();
+    for (on_leave, list) in [(false, &rules.on_enter), (true, &rules.on_exit)] {
+        for t in list {
+            cleanup.push(CleanupRule {
+                on_leave,
+                process: t.process.clone(),
+                force: t.mode == cf_core::CloseMode::Force,
+            });
+        }
+    }
+
     Ok(TrustReview {
         workspace: ctx.name,
         commands,
+        cleanup,
         programs: programs
             .into_iter()
             .map(
@@ -665,5 +695,76 @@ mod tests {
         db.set_trusted(ctx.id, false).unwrap();
         approve(&db, "Local", false).unwrap();
         assert!(db.is_trusted(ctx.id).unwrap());
+    }
+
+    #[test]
+    fn focus_rules_are_all_listed_including_force_close_and_snapshot_apps() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Backup", None).unwrap();
+        let payload = SnapshotPayload {
+            applications: vec![program("discord", r"C:\Apps\discord.exe", None)],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        db.set_cleanup_config(
+            ctx.id,
+            cf_core::CleanupConfig {
+                on_enter: vec![
+                    cf_core::CleanupTarget {
+                        process: "discord".into(),
+                        mode: cf_core::CloseMode::Force,
+                    },
+                    cf_core::CleanupTarget {
+                        process: "steam".into(),
+                        mode: cf_core::CloseMode::Graceful,
+                    },
+                ],
+                on_exit: vec![cf_core::CleanupTarget {
+                    process: "docker".into(),
+                    mode: cf_core::CloseMode::Force,
+                }],
+            },
+        )
+        .unwrap();
+
+        let r = review(&db, "Backup").unwrap();
+        assert_eq!(
+            r.cleanup,
+            vec![
+                CleanupRule {
+                    on_leave: false,
+                    process: "discord".into(),
+                    force: true,
+                },
+                CleanupRule {
+                    on_leave: false,
+                    process: "steam".into(),
+                    force: false,
+                },
+                CleanupRule {
+                    on_leave: true,
+                    process: "docker".into(),
+                    force: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn unreadable_focus_rules_block_review_and_approval() {
+        let db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Damaged", None).unwrap();
+        db.set_trusted(ctx.id, false).unwrap();
+        db.raw_connection()
+            .execute(
+                "UPDATE contexts SET cleanup_json = '{not valid json' WHERE id = ?1",
+                [ctx.id.to_string()],
+            )
+            .unwrap();
+
+        assert!(review(&db, "Damaged").is_err());
+        assert!(approve(&db, "Damaged", true).is_err());
+        assert!(!db.is_trusted(ctx.id).unwrap());
     }
 }

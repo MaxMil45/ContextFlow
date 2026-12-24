@@ -34,6 +34,7 @@ import type { LeaveReport } from "../bindings/LeaveReport";
 import type { SaveMode } from "../bindings/SaveMode";
 import type { UiAction } from "../bindings/UiAction";
 import type { HealthCheck } from "../bindings/HealthCheck";
+import type { CleanupRuleEntry } from "../bindings/CleanupRuleEntry";
 import type { CommandEntry } from "../bindings/CommandEntry";
 import type { CommandSpecDto } from "../bindings/CommandSpecDto";
 import type { EnvEntryDto } from "../bindings/EnvEntryDto";
@@ -301,6 +302,7 @@ export type {
   CleanupPhase,
   CleanupPlan,
   CleanupReport,
+  CleanupRuleEntry,
   CleanupTarget,
   CloseMode,
   CommandEntry,

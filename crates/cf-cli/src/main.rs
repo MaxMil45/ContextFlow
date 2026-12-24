@@ -203,7 +203,8 @@ pub(crate) enum Command {
     },
 
     /// Delete old snapshots according to the retention rules. Shows what would
-    /// be deleted unless --yes is given. The latest snapshot is always kept.
+    /// be deleted unless --yes is given. The latest snapshot is always kept,
+    /// and so is the latest for each display setup.
     #[command(hide = true)]
     Prune {
         /// Workspace to prune (omit with --all).

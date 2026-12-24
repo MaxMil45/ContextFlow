@@ -1172,7 +1172,8 @@ holds one long-lived connection.
 
 Manual and automatic saves are counted **separately**:
 
-* The newest snapshot and the pinned one are always kept.
+* The newest snapshot, the pinned one and the newest one for each display
+  setup (section 8.4) are always kept.
 * Auto-saves: the newest 5 are always kept; older ones go (or when older
   than `max_age_days`).
 * Manual saves: kept unless the user's rules say otherwise (`keep_last`,

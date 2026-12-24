@@ -194,7 +194,7 @@ History, comparing, retention, backups and checks:
 | `show <ws> [--version N] [--json]` | Inspect a snapshot |
 | `diff <ws> --from N [--to M \| --live] [--json]` | Deterministic Context Diff |
 | `delete-snapshot <ws> --version N --yes` | Permanently delete one version |
-| `prune [<ws> \| --all] [--keep-last N] [--max-age-days D] [--yes]` | Apply retention (dry run without `--yes`; the latest is always kept) |
+| `prune [<ws> \| --all] [--keep-last N] [--max-age-days D] [--yes]` | Apply retention (dry run without `--yes`; the latest, and the latest for each display setup, is always kept) |
 | `export <ws>... \| --all --out FILE` / `import FILE [--as NAME]` | Portable, hash-verified export and import |
 | `backup [--out FILE]` | Consistent, verified copy of the whole database |
 | `restore-backup FILE --yes` | Replace all data with a backup; a copy of what was there is kept |

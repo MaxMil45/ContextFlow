@@ -108,7 +108,7 @@ leave rules run, `cf_app::autosave` saves the workspace being left, unless:
 * *Save the workspace I'm leaving* is off in Settings, or `--no-save` is passed.
 
 Auto-saves keep the last note and are counted separately by retention: the
-newest five are kept, and they never push out versions you saved on purpose.
+newest five are kept (and the newest for each display setup), and they never push out versions you saved on purpose.
 
 ## Installer
 

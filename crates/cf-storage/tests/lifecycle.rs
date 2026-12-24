@@ -3,7 +3,7 @@
 use chrono::{TimeDelta, Utc};
 use rusqlite::Connection;
 
-use cf_core::{hash, CaptureStatus, DisplayState, Rect, SnapshotPayload, WindowState};
+use cf_core::{hash, CaptureStatus, DisplayState, MonitorInfo, Rect, SnapshotPayload, WindowState};
 use cf_storage::{
     Database, ExportFile, RetentionPolicy, SnapshotOrigin, StorageError, AUTO_SAVES_KEPT,
 };
@@ -600,6 +600,57 @@ fn auto_saves_are_capped_even_without_rules() {
         .unwrap();
     assert_eq!(db.auto_versions(id).unwrap().len(), AUTO_SAVES_KEPT);
     assert!(versions(&db, id).contains(&1));
+}
+
+/// [`payload`], saved with one screen of this name.
+fn payload_on(screen: &str, n: u32) -> SnapshotPayload {
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let mut p = payload(n);
+    p.monitors.push(MonitorInfo {
+        id: screen.into(),
+        primary: true,
+        rect,
+        work_area: rect,
+        dpi: None,
+    });
+    p
+}
+
+/// A few days on the laptop screen used to delete every automatic save made at
+/// the desk, so docking again brought back the laptop layout.
+#[test]
+fn the_newest_layout_of_each_display_setup_is_never_pruned() {
+    let mut db = Database::open_in_memory().unwrap();
+    let id = db.create_context("W", None).unwrap().id;
+    let mut save = |screen: &str, n: u32, origin: SnapshotOrigin| {
+        db.create_snapshot_as(id, payload_on(screen, n), CaptureStatus::Complete, origin)
+            .unwrap();
+    };
+    save("TV", 1, SnapshotOrigin::Manual);
+    save("DESK", 2, SnapshotOrigin::Auto);
+    save("DESK", 3, SnapshotOrigin::Auto);
+    for n in 4..=11 {
+        save("LAPTOP", n, SnapshotOrigin::Auto);
+    }
+    save("LAPTOP", 12, SnapshotOrigin::Manual);
+
+    // Only the automatic saves' own cap: the older desk layout may go.
+    db.prune(id, &RetentionPolicy::default(), Utc::now())
+        .unwrap();
+    assert_eq!(versions(&db, id), vec![12, 11, 10, 9, 8, 7, 3, 1]);
+
+    // The user's own rules don't remove the last one for a setup either.
+    let strict = RetentionPolicy {
+        keep_last: Some(1),
+        max_age: None,
+    };
+    db.prune(id, &strict, Utc::now()).unwrap();
+    assert_eq!(versions(&db, id), vec![12, 11, 10, 9, 8, 7, 3, 1]);
 }
 
 #[test]

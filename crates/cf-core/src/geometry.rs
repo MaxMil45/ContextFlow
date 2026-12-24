@@ -3,6 +3,31 @@
 
 use crate::{MonitorInfo, Rect};
 
+/// The parts of a display setup that make a layout fit: which screens, how
+/// big, how they are arranged, and which one is primary.
+fn fingerprint(monitors: &[MonitorInfo]) -> Vec<(String, i32, i32, i32, i32, bool)> {
+    let mut f: Vec<_> = monitors
+        .iter()
+        .map(|m| {
+            (
+                m.id.clone(),
+                m.rect.x,
+                m.rect.y,
+                m.rect.width,
+                m.rect.height,
+                m.primary,
+            )
+        })
+        .collect();
+    f.sort();
+    f
+}
+
+/// Whether two snapshots were taken with the same screens in the same places.
+pub fn same_setup(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
+    !a.is_empty() && fingerprint(a) == fingerprint(b)
+}
+
 impl Rect {
     pub fn right(&self) -> i32 {
         self.x.saturating_add(self.width)

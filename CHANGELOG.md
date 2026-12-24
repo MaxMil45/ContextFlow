@@ -50,6 +50,10 @@ All notable changes to ContextFlow are recorded here. The format follows
   the name of the button that changes a workspace's icon.
 - The browser extension (0.4.3) reports a moved or resized window at once.
 
+- Tidying old versions keeps the newest layout for each display setup. A few
+  days on the laptop screen used to delete the automatic saves made at your
+  desk, so docking again brought back an old layout or the laptop's.
+
 ### Changed
 
 - A calmer look for the app, the switcher and the notification card: neutral

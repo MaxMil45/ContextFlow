@@ -20,11 +20,25 @@ pub fn pick(candidates: &[(u32, Vec<MonitorInfo>)], current: &[MonitorInfo]) -> 
     if current.is_empty() || same_setup(newest_monitors, current) {
         return None;
     }
+    matching_version(candidates, current).filter(|v| v != newest)
+}
+
+/// The newest snapshot version in `candidates` (newest first) whose saved
+/// monitors match `current`, or `None` when none fits (or `current` is empty).
+///
+/// Unlike [`pick`], this distinguishes "the newest snapshot already matches"
+/// (`Some(newest)`) from "no saved layout fits these screens" (`None`).
+pub fn matching_version(
+    candidates: &[(u32, Vec<MonitorInfo>)],
+    current: &[MonitorInfo],
+) -> Option<u32> {
+    if current.is_empty() {
+        return None;
+    }
     candidates
         .iter()
         .find(|(_, m)| same_setup(m, current))
         .map(|(v, _)| *v)
-        .filter(|v| v != newest)
 }
 
 #[cfg(test)]
@@ -73,6 +87,10 @@ mod tests {
             None,
             "nothing fits: keep the newest"
         );
+        assert_eq!(matching_version(&history, &docked), Some(8));
+        assert_eq!(matching_version(&history, &laptop), Some(9));
+        assert_eq!(matching_version(&history, &other), None);
+        assert_eq!(matching_version(&history, &[]), None);
     }
 
     #[test]

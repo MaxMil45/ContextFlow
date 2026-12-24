@@ -7,6 +7,7 @@
 mod cleanup_commands;
 mod commands;
 mod diagnostics;
+mod display_watch;
 mod dto;
 mod dto_map;
 mod error;
@@ -87,6 +88,7 @@ pub fn run() {
             // that restore point fresh while you work.
             recovery::on_start(app.handle());
             recovery::start_checkpoints(app.handle());
+            display_watch::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -97,6 +99,7 @@ pub fn run() {
             commands::get_snapshot,
             commands::capture_workspace,
             commands::restore_workspace,
+            commands::put_windows_back,
             commands::switch_workspace,
             switcher::quick_switch,
             switcher::hide_switcher,
@@ -169,10 +172,14 @@ pub fn run() {
                     }
                 }
                 recovery::ExitStep::Quit => {
+                    display_watch::stop(app);
                     recovery::on_quit(app);
                     pipe::stop(app);
                 }
-                recovery::ExitStep::Ending => pipe::stop(app),
+                recovery::ExitStep::Ending => {
+                    display_watch::stop(app);
+                    pipe::stop(app);
+                }
                 recovery::ExitStep::None => {}
             }
         });

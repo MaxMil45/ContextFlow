@@ -30,6 +30,7 @@ import type { VerifyResult } from "../bindings/VerifyResult";
 import type { RemovalDto } from "../bindings/RemovalDto";
 import type { RemovedOutcome } from "../bindings/RemovedOutcome";
 import type { DeleteOutcome } from "../bindings/DeleteOutcome";
+import type { LayoutRestoreReport } from "../bindings/LayoutRestoreReport";
 import type { LeaveReport } from "../bindings/LeaveReport";
 import type { SaveMode } from "../bindings/SaveMode";
 import type { UiAction } from "../bindings/UiAction";
@@ -104,6 +105,9 @@ export const api = {
 
   restore: (request: RestoreRequest) =>
     call<RestoreReport>("restore_workspace", { request }),
+
+  /** Put open windows of the active workspace back to their saved layout without launching or closing anything. */
+  putWindowsBack: () => call<LayoutRestoreReport>("put_windows_back"),
 
   /** Save the workspace you're in, leave it, then restore this one. */
   switchWorkspace: (request: RestoreRequest) =>
@@ -283,6 +287,7 @@ export type {
   ParkedWorkspace,
   TimelineEntry,
   WorkspaceCommandsDto,
+  LayoutRestoreReport,
   LeaveReport,
   SaveMode,
   UiAction,

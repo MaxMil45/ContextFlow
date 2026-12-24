@@ -99,6 +99,7 @@ fn cancelled_restore_run() -> RestoreRun {
         phases: Vec::new(),
         first_window_ms: None,
         placed_windows: Vec::new(),
+        moved_windows: Vec::new(),
         observations: Vec::new(),
     }
 }
@@ -345,6 +346,7 @@ pub fn restore_workspace(
         cancel: args.cancel.clone(),
         env: target_env.clone(),
         layout_only: args.layout_only,
+        no_focus: args.no_focus,
         ..Default::default()
     };
     // What is open before the new desk comes up: whatever of it the restore

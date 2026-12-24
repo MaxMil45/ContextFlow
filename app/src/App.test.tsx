@@ -117,6 +117,27 @@ describe("Command palette", () => {
     await user.tab({ shift: true });
     expect(search).toHaveFocus();
   });
+
+  it("offers Put windows back for the active workspace", async () => {
+    const user = await open("Spider");
+    await user.keyboard("{Control>}k{/Control}");
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    const option = within(palette).getByRole("option", { name: /Put windows back/i });
+    await user.click(option);
+    expect(await screen.findByText(/Put 3 windows back for “Spider”/)).toBeInTheDocument();
+    expect(mockCalls.some((c) => c.cmd === "put_windows_back")).toBe(true);
+  });
+
+  it("keeps Put windows back when screens change off by default in Settings", async () => {
+    const user = await open("Spider");
+    await user.keyboard("{Control>},{/Control}");
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    await user.click(within(nav).getByRole("button", { name: "Restore" }));
+    const toggle = await screen.findByRole("switch", { name: /Put windows back when screens change/i });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
+  });
 });
 
 describe("Saving when you leave", () => {

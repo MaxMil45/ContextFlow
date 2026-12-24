@@ -78,6 +78,17 @@ pub trait Desktop {
         groups: &[cf_browser::request::GroupRequest],
     );
     fn place(&self, hwnd: isize, rect: Rect, state: DisplayState) -> Result<(), PlaceError>;
+    /// Like [`place`], without activating normal/minimized windows, returning
+    /// `Ok(true)` if the window actually moved or changed state and `Ok(false)`
+    /// if it was already in place.
+    fn place_quiet(
+        &self,
+        hwnd: isize,
+        rect: Rect,
+        state: DisplayState,
+    ) -> Result<bool, PlaceError> {
+        self.place(hwnd, rect, state).map(|()| true)
+    }
     /// Put a window above the others without activating it.
     fn raise(&self, hwnd: isize);
     /// Give a window the keyboard focus, if the system allows it.
@@ -94,6 +105,8 @@ pub trait Desktop {
     /// Told when `saved` (a window of the snapshot being restored) has been
     /// put on `hwnd`, so the stacking order can be rebuilt at the end.
     fn placed(&self, _saved: &WindowState, _hwnd: isize) {}
+    /// Told when `hwnd` actually moved or changed state (not already in place).
+    fn moved(&self, _hwnd: isize) {}
 }
 
 /// A desktop that adds up how long the engine spends in each kind of call, so
@@ -107,6 +120,8 @@ pub(crate) struct Timed<'a> {
     stack: RefCell<Vec<(usize, isize)>>,
     /// Every window put in place, minimized ones too, first time first.
     claimed: RefCell<Vec<isize>>,
+    /// Subset of `claimed` that actually moved or changed state.
+    moved_handles: RefCell<Vec<isize>>,
     began: Instant,
     /// When the first window was put in place, after `began`.
     first_placed: Cell<Option<Duration>>,
@@ -122,6 +137,7 @@ impl<'a> Timed<'a> {
             stack_order,
             stack: RefCell::default(),
             claimed: RefCell::default(),
+            moved_handles: RefCell::default(),
             began: Instant::now(),
             first_placed: Cell::default(),
             scan: Cell::default(),
@@ -155,6 +171,14 @@ impl<'a> Timed<'a> {
     pub(crate) fn placed_windows(&self) -> Vec<isize> {
         let mut seen = std::collections::HashSet::new();
         let mut windows = self.claimed.borrow().clone();
+        windows.retain(|h| seen.insert(*h));
+        windows
+    }
+
+    /// The windows that actually moved or changed state, each once.
+    pub(crate) fn moved_windows(&self) -> Vec<isize> {
+        let mut seen = std::collections::HashSet::new();
+        let mut windows = self.moved_handles.borrow().clone();
         windows.retain(|h| seen.insert(*h));
         windows
     }
@@ -295,8 +319,23 @@ impl Desktop for Timed<'_> {
             stack.push((rank, hwnd));
         }
     }
+    fn moved(&self, hwnd: isize) {
+        self.moved_handles.borrow_mut().push(hwnd);
+    }
     fn place(&self, hwnd: isize, rect: Rect, state: DisplayState) -> Result<(), PlaceError> {
         let placed = timed(&self.place, || self.inner.place(hwnd, rect, state));
+        if placed.is_ok() && self.first_placed.get().is_none() {
+            self.first_placed.set(Some(self.began.elapsed()));
+        }
+        placed
+    }
+    fn place_quiet(
+        &self,
+        hwnd: isize,
+        rect: Rect,
+        state: DisplayState,
+    ) -> Result<bool, PlaceError> {
+        let placed = timed(&self.place, || self.inner.place_quiet(hwnd, rect, state));
         if placed.is_ok() && self.first_placed.get().is_none() {
             self.first_placed.set(Some(self.began.elapsed()));
         }
@@ -454,6 +493,21 @@ impl Desktop for WindowsDesktop {
     fn place(&self, hwnd: isize, rect: Rect, state: DisplayState) -> Result<(), PlaceError> {
         match cf_windows::place_window(hwnd, rect, state) {
             Ok(()) => Ok(()),
+            Err(PlatformError::Os(e)) if e.raw_os_error() == Some(5) => {
+                Err(PlaceError::AccessDenied)
+            }
+            Err(e) => Err(PlaceError::Other(e.to_string())),
+        }
+    }
+
+    fn place_quiet(
+        &self,
+        hwnd: isize,
+        rect: Rect,
+        state: DisplayState,
+    ) -> Result<bool, PlaceError> {
+        match cf_windows::place_window_quiet(hwnd, rect, state) {
+            Ok(moved) => Ok(moved),
             Err(PlatformError::Os(e)) if e.raw_os_error() == Some(5) => {
                 Err(PlaceError::AccessDenied)
             }

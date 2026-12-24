@@ -78,6 +78,8 @@ pub struct AppSettings {
     pub checkpoint_minutes: u32,
     /// Restore the layout saved for the screens connected now.
     pub match_display_setup: bool,
+    /// Put open windows of the active workspace back when screens change.
+    pub restore_layout_on_display_change: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

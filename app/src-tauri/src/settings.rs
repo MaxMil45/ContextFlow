@@ -60,6 +60,7 @@ fn settings_from(cfg: &Config, start_with_windows: bool) -> Settings {
             offer_resume: cfg.app.offer_resume,
             checkpoint_minutes: cfg.app.checkpoint_minutes,
             match_display_setup: cfg.app.match_display_setup,
+            restore_layout_on_display_change: cfg.app.restore_layout_on_display_change,
         },
         log_level: cfg.logging.level.clone(),
     }
@@ -96,6 +97,7 @@ fn apply_settings(base: &Config, s: &Settings) -> Config {
     cfg.app.offer_resume = s.app.offer_resume;
     cfg.app.checkpoint_minutes = s.app.checkpoint_minutes;
     cfg.app.match_display_setup = s.app.match_display_setup;
+    cfg.app.restore_layout_on_display_change = s.app.restore_layout_on_display_change;
     cfg.logging.level = s.log_level.clone();
     cfg
 }
@@ -195,6 +197,7 @@ pub async fn save_settings(
         })?;
 
         crate::recovery::notify_config_changed();
+        crate::display_watch::notify_config_changed();
         tracing::info!("settings saved");
         Ok(settings_from(
             &next,

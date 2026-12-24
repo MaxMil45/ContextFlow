@@ -8,6 +8,12 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- **Put windows back**: run **Put windows back** from the command palette
+  (**Ctrl+K**) to reposition open windows of the active workspace back to their
+  saved layout without launching or closing anything. An opt-in setting in
+  **Settings → Restore** (**Put windows back when screens change**, off by
+  default) runs the same layout-only recovery once after docking, undocking or
+  waking from sleep when your screens settle into a setup with a saved layout.
 - **Layout-only restore** (`contextflow restore <workspace> --layout-only`):
   reposition windows of already-running apps back to their saved layout
   (including the layout matching your current screens) without launching closed

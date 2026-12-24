@@ -495,7 +495,7 @@ pub(crate) fn place_ready<'a>(
                     ms: p.last_change.saturating_duration_since(first).as_millis() as u64,
                 });
             }
-            let report = finish(desktop, &p, &current, monitors, opts.timeout);
+            let report = finish(desktop, &p, &current, monitors, opts);
             let report = match &p.tabs {
                 Some(t) => browser::merge_into(report, p.wording, t),
                 None => report,
@@ -506,7 +506,7 @@ pub(crate) fn place_ready<'a>(
             // shows, not only once they have settled. They are placed again,
             // and reported, when they have (a splash screen may come first).
             if p.launched && new_count > 0 && !p.placed_early {
-                let _ = finish(desktop, &p, &current, monitors, opts.timeout);
+                let _ = finish(desktop, &p, &current, monitors, opts);
                 p.placed_early = true;
             }
             still_waiting.push(p);
@@ -522,8 +522,9 @@ fn finish(
     p: &Pending<'_>,
     current: &[&DiscoveredWindow],
     monitors: &[MonitorInfo],
-    timeout: Duration,
+    opts: &RestoreOptions,
 ) -> StepReport {
+    let timeout = opts.timeout;
     let app_id = p.app.application_id.clone();
     let report = |status, code, message: String| StepReport {
         application_id: app_id.clone(),
@@ -576,17 +577,30 @@ fn finish(
     let (mut placed, mut denied, mut failed) = (0usize, 0usize, 0usize);
     for (saved, win) in &pairs {
         let target = window_open::resolved_target(saved, monitors);
-        // After an early placement, a window that stayed put needs no second
-        // synchronous placement call when settling finishes.
-        if p.placed_early && win.rect == target && win.display_state == saved.display_state {
+        let already_in_place = win.rect == target
+            && win.display_state == saved.display_state
+            && (saved.monitor_id.is_none() || win.monitor_id == saved.monitor_id);
+        // After an early placement, or in a layout-only pass, a window already
+        // at its target rect, state and monitor needs no placement call.
+        if (p.placed_early || opts.layout_only) && already_in_place {
             placed += 1;
             desktop.placed(saved, win.hwnd);
             continue;
         }
-        match desktop.place(win.hwnd, target, saved.display_state) {
-            Ok(()) => {
+        let res = if opts.no_focus {
+            desktop.place_quiet(win.hwnd, target, saved.display_state)
+        } else {
+            desktop
+                .place(win.hwnd, target, saved.display_state)
+                .map(|()| !already_in_place)
+        };
+        match res {
+            Ok(moved) => {
                 placed += 1;
                 desktop.placed(saved, win.hwnd);
+                if moved {
+                    desktop.moved(win.hwnd);
+                }
             }
             Err(PlaceError::AccessDenied) => denied += 1,
             Err(PlaceError::Other(e)) => {

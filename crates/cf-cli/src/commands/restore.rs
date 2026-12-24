@@ -68,6 +68,7 @@ pub(crate) fn restore_cmd(
         no_cleanup: opts.no_cleanup,
         no_save: opts.no_save,
         layout_only: opts.layout_only,
+        no_focus: false,
     });
     let (reply, _via) = cf_app::service::call_or_fallback(pipe, request, |request| {
         Ok(cf_app::service::handle(

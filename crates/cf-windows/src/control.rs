@@ -125,6 +125,22 @@ pub fn is_visible_window(hwnd: isize) -> bool {
 /// placed again (its size may have been rescaled if that monitor has a
 /// different DPI), and only then maximized or minimized.
 pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Result<()> {
+    place_window_inner(hwnd, rect, state, false).map(|_| ())
+}
+
+/// Like [`place_window`], without activating normal or minimized windows, and
+/// reporting whether the window actually moved or changed state (`Ok(false)`
+/// when it was already in place).
+pub fn place_window_quiet(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Result<bool> {
+    place_window_inner(hwnd, rect, state, true)
+}
+
+fn place_window_inner(
+    hwnd: isize,
+    rect: Rect,
+    state: DisplayState,
+    no_activate: bool,
+) -> std::io::Result<bool> {
     unsafe {
         let hwnd = hwnd as HWND;
         if IsWindow(hwnd) == 0 {
@@ -141,6 +157,7 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
         };
         let target = target_workspace_rect(hwnd, rect, &screen_target);
         let final_cmd = match state {
+            DisplayState::Normal if no_activate => SW_SHOWNOACTIVATE,
             DisplayState::Normal => SW_SHOWNORMAL,
             DisplayState::Maximized => SW_SHOWMAXIMIZED,
             DisplayState::Minimized => SW_SHOWMINNOACTIVE,
@@ -149,7 +166,7 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
         let other_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
             != MonitorFromRect(&screen_target, MONITOR_DEFAULTTONEAREST);
         if already_placed(hwnd, &target, &screen_target, state, other_monitor) {
-            return Ok(());
+            return Ok(false);
         }
         // Don't block the entire restore on a hung window's message loop.
         if IsHungAppWindow(hwnd) != 0 {
@@ -174,7 +191,7 @@ pub fn place_window(hwnd: isize, rect: Rect, state: DisplayState) -> std::io::Re
             set_placement(hwnd, &target, final_cmd)?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Put `hwnd` above the other windows without activating it. Raising a series

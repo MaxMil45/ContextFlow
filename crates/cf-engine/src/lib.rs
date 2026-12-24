@@ -85,6 +85,8 @@ pub struct RestoreOptions {
     /// missing apps, never open additional browser tabs or editor/Explorer/terminal
     /// windows, and skip non-running apps (`NOT_RUNNING`).
     pub layout_only: bool,
+    /// Never steal focus or restack windows above what the user is working in.
+    pub no_focus: bool,
 }
 
 impl Default for RestoreOptions {
@@ -101,6 +103,7 @@ impl Default for RestoreOptions {
             cancel: None,
             env: WorkspaceEnv::default(),
             layout_only: false,
+            no_focus: false,
         }
     }
 }
@@ -129,6 +132,10 @@ pub struct RestoreRun {
     /// those windows are open, so never saved or sent anywhere.
     #[serde(skip)]
     pub placed_windows: Vec<isize>,
+    /// Subset of `placed_windows` that were actually moved or changed state
+    /// (excludes windows that were already in their saved position and state).
+    #[serde(skip)]
+    pub moved_windows: Vec<isize>,
     /// How windows behaved while being waited for (see [`Observation`]). Kept
     /// with the run's history so the waits can be tuned from real switches.
     #[serde(skip)]
@@ -699,7 +706,9 @@ pub fn restore(
     // that was on top is on top, and give it the focus: placing and starting
     // windows leaves them in whatever order they happened to be handled, and
     // the last app to start would otherwise keep the keyboard.
-    if !opts.dry_run && !budget.cancelled() {
+    // Skipped when `no_focus` is set so background layout recovery never steals
+    // focus or raises windows over what the user is working in.
+    if !opts.dry_run && !budget.cancelled() && !opts.no_focus {
         timed.restore_stack();
     }
 
@@ -719,6 +728,7 @@ pub fn restore(
         phases: timed.phases(began.elapsed()),
         first_window_ms: timed.first_placed_ms(),
         placed_windows: timed.placed_windows(),
+        moved_windows: timed.moved_windows(),
         observations: waiting.observations,
     }
 }

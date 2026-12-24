@@ -20,6 +20,12 @@ pub fn restore_running() -> bool {
 /// switch never saves a desk that is half way through changing.
 pub const CAPTURE_LOCK: &str = r"Local\ContextFlow.Capture";
 
+/// Whether a capture/save is running right now (checkpoint, quick capture,
+/// UI capture, or CLI capture). Read-only check, never contends on the lock.
+pub fn capture_running() -> bool {
+    cf_windows::is_instance_locked(CAPTURE_LOCK)
+}
+
 /// Longest a restore waits for a background capture that is already running.
 const CAPTURE_WAIT: Duration = Duration::from_secs(20);
 

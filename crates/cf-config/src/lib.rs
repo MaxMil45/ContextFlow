@@ -66,6 +66,9 @@ pub struct AppConfig {
     pub checkpoint_minutes: u32,
     /// Restore the layout saved for the screens connected now (docked, laptop...).
     pub match_display_setup: bool,
+    /// Automatically put open windows of the active workspace back when screens
+    /// settle into a display setup that has a saved layout. Off by default.
+    pub restore_layout_on_display_change: bool,
 }
 
 impl Default for AppConfig {
@@ -79,6 +82,7 @@ impl Default for AppConfig {
             offer_resume: true,
             checkpoint_minutes: 20,
             match_display_setup: true,
+            restore_layout_on_display_change: false,
         }
     }
 }
@@ -436,6 +440,9 @@ offer_resume = true
 checkpoint_minutes = 20
 # Restore the layout saved for the screens connected now (docked, laptop only...).
 match_display_setup = true
+# Put open windows of the active workspace back when screens change and settle
+# into a setup that has a saved layout. Off by default.
+restore_layout_on_display_change = false
 
 [logging]
 level = "info"
@@ -518,6 +525,7 @@ capture_hotkey = \"\"
             .contains(&"spotify".to_string()));
         assert_eq!(cfg.app.checkpoint_minutes, 20);
         assert!(cfg.app.offer_resume && cfg.app.match_display_setup);
+        assert!(!cfg.app.restore_layout_on_display_change);
         cfg.app.checkpoint_minutes = 241;
         assert!(cfg.validate().is_err());
     }

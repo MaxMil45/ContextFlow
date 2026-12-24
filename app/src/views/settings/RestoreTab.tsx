@@ -18,6 +18,13 @@ export function RestoreTab({
       >
         Use the layout saved for the screens I have now
       </Toggle>
+      <Toggle
+        checked={draft.app.restoreLayoutOnDisplayChange}
+        onChange={(v) => set((s) => ({ ...s, app: { ...s.app, restoreLayoutOnDisplayChange: v } }))}
+        hint="When you dock, undock or wake from sleep and your screens settle into a setup the active workspace already has a layout for, put its open windows back without launching or closing anything."
+      >
+        Put windows back when screens change
+      </Toggle>
       <NumberField
         label="Longest a whole restore may take"
         value={draft.timeouts.restoreOverallSecs}

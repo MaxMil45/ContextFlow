@@ -172,6 +172,26 @@ function Shell() {
     }
   };
 
+  const putWindowsBack = async (name: string) => {
+    try {
+      const r = await api.putWindowsBack();
+      if (r.problems.length > 0) {
+        toast.show(
+          `Put windows back for “${r.workspace}” with ${r.problems.length} ${r.problems.length === 1 ? "problem" : "problems"}: ${r.problems[0]}`,
+          { tone: "bad", ms: 10000 },
+        );
+      } else if (r.movedWindows > 0) {
+        toast.show(
+          `Put ${r.movedWindows} ${r.movedWindows === 1 ? "window" : "windows"} back for “${r.workspace}” (v${r.version}).`,
+        );
+      } else {
+        toast.show(`“${r.workspace}” windows are already in place.`);
+      }
+    } catch (e) {
+      toast.show(`Couldn't put windows back for “${name}”: ${toCommandError(e).message}`, { tone: "bad" });
+    }
+  };
+
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
@@ -312,7 +332,16 @@ function Shell() {
     else open(ws.id);
   };
 
+  const activeWorkspace = workspaces.data?.find((w) => w.isActive && w.latest && w.isTrusted && !w.isArchived);
   const commands: PaletteCommand[] = [
+    ...(activeWorkspace
+      ? [{
+            id: "put-windows-back",
+            label: "Put windows back",
+            hint: activeWorkspace.name,
+            run: () => void putWindowsBack(activeWorkspace.name),
+          }]
+      : []),
     ...(workspaces.data ?? []).flatMap<PaletteCommand>((w) => [
       { id: `open:${w.id}`, label: w.name, hint: "Open", run: () => open(w.id) },
       ...(w.latest && w.isTrusted && !w.isArchived

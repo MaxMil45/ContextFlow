@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -6,8 +7,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use uuid::Uuid;
 
 use cf_core::{
-    hash, validate, CaptureStatus, CleanupConfig, Context, ContextId, CoreError, Snapshot,
-    SnapshotId, SnapshotPayload, SnapshotSummary,
+    geometry, hash, validate, CaptureStatus, CleanupConfig, Context, ContextId, CoreError,
+    MonitorInfo, Snapshot, SnapshotId, SnapshotPayload, SnapshotSummary,
 };
 
 use crate::{migrations, Result, StorageError};
@@ -892,7 +893,7 @@ impl Database {
     }
 
     /// Versions of this workspace that were saved automatically.
-    pub fn auto_versions(&self, context_id: ContextId) -> Result<std::collections::HashSet<u32>> {
+    pub fn auto_versions(&self, context_id: ContextId) -> Result<HashSet<u32>> {
         let mut stmt = self.conn.prepare(
             "SELECT version_number FROM context_snapshots WHERE context_id = ?1 AND origin = 'auto'",
         )?;
@@ -1104,19 +1105,47 @@ impl Database {
         Ok(())
     }
 
+    /// The newest version saved with each display setup. Restore picks the one
+    /// for the screens connected now, so it is as good as the latest snapshot
+    /// to someone who will dock again next week.
+    fn newest_per_setup(&self, context_id: ContextId) -> Result<HashSet<u32>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT version_number, payload_json FROM context_snapshots
+             WHERE context_id = ?1 ORDER BY version_number DESC",
+        )?;
+        let mut rows = stmt.query([context_id.to_string()])?;
+        let mut setups: Vec<Vec<MonitorInfo>> = Vec::new();
+        let mut newest = HashSet::new();
+        while let Some(row) = rows.next()? {
+            // One that can't be read is never restored either.
+            let Ok(payload) = serde_json::from_str::<SnapshotPayload>(&row.get::<_, String>(1)?)
+            else {
+                continue;
+            };
+            let monitors = payload.monitors;
+            if monitors.is_empty() || setups.iter().any(|m| geometry::same_setup(m, &monitors)) {
+                continue;
+            }
+            setups.push(monitors);
+            newest.insert(row.get(0)?);
+        }
+        Ok(newest)
+    }
+
     /// Snapshots that `policy` would prune, newest first. Never includes the
-    /// latest snapshot. A snapshot qualifies only if it breaks every rule set.
+    /// latest snapshot, the pinned one or the newest of a display setup. A snapshot qualifies only if it breaks every rule set.
     pub fn retention_candidates(
         &self,
         context_id: ContextId,
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
     ) -> Result<Vec<SnapshotSummary>> {
-        let (pinned, autos, all) = with_read_tx(&self.conn, |_| {
+        let (pinned, autos, layouts, all) = with_read_tx(&self.conn, |_| {
             let pinned = self.pinned_version(context_id)?;
             let autos = self.auto_versions(context_id)?;
+            let layouts = self.newest_per_setup(context_id)?;
             let all = self.list_snapshots(context_id)?;
-            Ok((pinned, autos, all))
+            Ok((pinned, autos, layouts, all))
         })?;
         // Saves made on purpose and automatic saves are counted separately, so a
         // day of switching never pushes out the versions you chose to keep. The
@@ -1132,8 +1161,9 @@ impl Database {
             };
             let this_rank = *rank;
             *rank += 1;
-            // The latest snapshot is always kept, and so is the pinned one.
-            if i == 0 || Some(s.version) == pinned {
+            // Always kept: the latest snapshot, the pinned one and the newest
+            // layout for each display setup.
+            if i == 0 || Some(s.version) == pinned || layouts.contains(&s.version) {
                 continue;
             }
             // Auto-saves are capped strictly by count: the newest

@@ -180,7 +180,7 @@ time.
 | Command | What it does |
 |---|---|
 | `delete-snapshot <WORKSPACE> --version <n> --yes` | Permanently delete one version. |
-| `prune [WORKSPACE]` | Delete old versions by the retention rules. Shows what would go unless `--yes` is given. The latest version is always kept. `--all` for every workspace; `--keep-last <n>` and `--max-age-days <n>` override the rules. |
+| `prune [WORKSPACE]` | Delete old versions by the retention rules. Shows what would go unless `--yes` is given. The latest version, and the latest for each display setup, is always kept. `--all` for every workspace; `--keep-last <n>` and `--max-age-days <n>` override the rules. |
 | `verify [WORKSPACE]` | Check version hashes and database health (all workspaces by default). `--version <n>` checks one. |
 | `backup` | Write a consistent copy of the whole database. `--out <file>` chooses where; the default is a backups folder next to the database. |
 | `restore-backup <FILE>` | Replace **all** data with a backup. Says what it would do unless `--yes` is given. A copy of what is there now is kept in the backups folder. Environment variables are not in backups: workspaces that are in both keep the ones they have. A backup from outside the backups folder comes back with its workspaces needing approval. |

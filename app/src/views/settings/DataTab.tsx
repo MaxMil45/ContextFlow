@@ -43,8 +43,8 @@ export function DataTab({
       <section className="card">
         <h3>Keeping history</h3>
         <p className="muted small">
-          Old snapshots are deleted only when they break <em>every</em> rule you set. The newest snapshot and a
-          pinned one are always kept.
+          Old snapshots are deleted only when they break <em>every</em> rule you set. The newest snapshot, a
+          pinned one and the newest layout for each display setup are always kept.
         </p>
         <NumberField
           label="Keep at least the newest"

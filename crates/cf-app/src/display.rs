@@ -6,35 +6,11 @@
 //! restore prefers the newest snapshot saved with the same monitors as now,
 //! and falls back to the newest snapshot when none matches.
 
+pub use cf_core::geometry::same_setup;
 use cf_core::MonitorInfo;
 
 /// How many recent versions are looked at for a matching display setup.
 pub const LOOKBACK: usize = 20;
-
-/// The parts of a display setup that make a layout fit: which screens, how
-/// big, how they are arranged, and which one is primary.
-fn fingerprint(monitors: &[MonitorInfo]) -> Vec<(String, i32, i32, i32, i32, bool)> {
-    let mut f: Vec<_> = monitors
-        .iter()
-        .map(|m| {
-            (
-                m.id.clone(),
-                m.rect.x,
-                m.rect.y,
-                m.rect.width,
-                m.rect.height,
-                m.primary,
-            )
-        })
-        .collect();
-    f.sort();
-    f
-}
-
-/// Whether two snapshots were taken with the same screens in the same places.
-pub fn same_setup(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
-    !a.is_empty() && fingerprint(a) == fingerprint(b)
-}
 
 /// From `(version, monitors)` pairs, newest first, the version to restore with
 /// the `current` screens: the newest matching one, or `None` when the newest

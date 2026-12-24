@@ -183,11 +183,24 @@ pub struct Repo {
     pub versions: Vec<u32>,
 }
 
+/// A start or stop command the workspace would run. An export never has any,
+/// but a backup does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// Runs on leaving the workspace, not on entering it.
+    pub on_leave: bool,
+    pub program: String,
+    pub arguments: String,
+    pub folder: Option<String>,
+}
+
 /// Everything approving the workspace would allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustReview {
     pub workspace: String,
     pub programs: Vec<Program>,
+    /// Start commands, then stop commands, in the order they run.
+    pub commands: Vec<Command>,
     pub opened: Vec<Opened>,
     pub addresses: Vec<Address>,
     pub repos: Vec<Repo>,
@@ -289,8 +302,31 @@ fn review_with(
         }
     }
 
+    let specs = db.workspace_commands(ctx.id)?;
+    let mut commands = Vec::new();
+    for (on_leave, list) in [(false, &specs.on_enter), (true, &specs.on_leave)] {
+        for c in list {
+            if location_is_network(&c.program) {
+                network.insert(format!("command: {}", c.program));
+            }
+            for arg in c.args.iter().filter(|a| arg_is_network(a)) {
+                network.insert(format!("{} argument: {arg}", c.program));
+            }
+            if let Some(folder) = c.folder.as_deref().filter(|f| location_is_network(f)) {
+                network.insert(format!("command folder: {folder}"));
+            }
+            commands.push(Command {
+                on_leave,
+                program: c.program.clone(),
+                arguments: join_args(&c.args),
+                folder: c.folder.clone(),
+            });
+        }
+    }
+
     Ok(TrustReview {
         workspace: ctx.name,
+        commands,
         programs: programs
             .into_iter()
             .map(

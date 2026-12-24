@@ -599,6 +599,18 @@ pub struct ProgramEntry {
     pub versions: Vec<u32>,
 }
 
+/// A start or stop command a workspace would run.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct CommandEntry {
+    /// Runs on leaving the workspace, not on entering it.
+    pub on_leave: bool,
+    pub program: String,
+    pub arguments: String,
+    pub folder: Option<String>,
+}
+
 /// A folder, project, file or web address a program would open.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -619,6 +631,8 @@ pub struct OpenedEntry {
 pub struct TrustReview {
     pub workspace: String,
     pub programs: Vec<ProgramEntry>,
+    /// Start commands, then stop commands, in the order they run.
+    pub commands: Vec<CommandEntry>,
     /// Folders, projects and files editors, terminals and Explorer would open.
     pub opened: Vec<OpenedEntry>,
     /// Web addresses browsers would open.
@@ -648,6 +662,16 @@ impl From<cf_app::trust::TrustReview> for TrustReview {
                     working_directory: shown_opt(p.working_directory),
                     aumid: shown_opt(p.aumid),
                     versions: p.versions,
+                })
+                .collect(),
+            commands: r
+                .commands
+                .into_iter()
+                .map(|c| CommandEntry {
+                    on_leave: c.on_leave,
+                    program: shown(&c.program),
+                    arguments: shown(&c.arguments),
+                    folder: shown_opt(c.folder),
                 })
                 .collect(),
             opened: r

@@ -40,9 +40,7 @@ impl Drop for RestoreCounterGuard {
 /// database or config (`CONTEXTFLOW_DB` / `CONTEXTFLOW_CONFIG`): clients only
 /// ask the pipe when they use the per-user ones, and must get those.
 pub fn serve(app: &AppHandle, paths: &Paths) {
-    if std::env::var_os("CONTEXTFLOW_DB").is_some()
-        || std::env::var_os("CONTEXTFLOW_CONFIG").is_some()
-    {
+    if crate::state::separate_data() {
         tracing::info!("pipe not served: this app uses a custom database or config");
         return;
     }

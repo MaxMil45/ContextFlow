@@ -136,6 +136,13 @@ pub async fn save_settings(
         let next = apply_settings(&state.config(), &settings);
         next.validate().map_err(conflict)?;
 
+        let manager = app.autolaunch();
+        let prev_autostart = manager.is_enabled().unwrap_or(false);
+        let autostart_changed = settings.app.start_with_windows != prev_autostart;
+        if autostart_changed {
+            refuse_on_separate_data("Start with Windows")?;
+        }
+
         // Take the new shortcut first: if another program owns it, nothing is saved.
         let old = state.config().app;
         let hotkey_changed = next.app.capture_hotkey != old.capture_hotkey
@@ -166,9 +173,6 @@ pub async fn save_settings(
 
         // Apply autostart BEFORE writing config.toml so a registry failure
         // leaves neither config.toml nor hotkeys half-updated.
-        let manager = app.autolaunch();
-        let prev_autostart = manager.is_enabled().unwrap_or(false);
-        let autostart_changed = settings.app.start_with_windows != prev_autostart;
         if autostart_changed {
             let res = if settings.app.start_with_windows {
                 manager.enable()
@@ -214,6 +218,17 @@ pub async fn save_settings(
         ))
     })
     .await
+}
+
+/// There is one of `what` per user, so an app started on a separate data folder
+/// must not change it (see [`crate::state::separate_data`]).
+fn refuse_on_separate_data(what: &str) -> CmdResult<()> {
+    if crate::state::separate_data() {
+        return Err(conflict(format!(
+            "{what} can't be changed here: this ContextFlow runs on a separate data folder, and that belongs to the installed one."
+        )));
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ browser setup
@@ -267,6 +282,7 @@ pub async fn get_browser_status() -> CmdResult<BrowserStatus> {
 #[tauri::command]
 pub async fn install_browser_integration() -> CmdResult<BrowserStatus> {
     blocking(|| {
+        refuse_on_separate_data("The browser connection")?;
         let host = std::env::current_exe()
             .map_err(conflict)?
             .with_file_name("contextflow-browser-host.exe");
@@ -283,6 +299,7 @@ pub async fn install_browser_integration() -> CmdResult<BrowserStatus> {
 #[tauri::command]
 pub async fn remove_browser_integration() -> CmdResult<BrowserStatus> {
     blocking(|| {
+        refuse_on_separate_data("The browser connection")?;
         cf_browser::install::uninstall().map_err(conflict)?;
         Ok(browser_status())
     })

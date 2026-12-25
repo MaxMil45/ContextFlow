@@ -6,6 +6,8 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - **The old desk goes away when you switch**: the windows of the workspace you
@@ -365,7 +367,8 @@ The first version: everything in the [README](README.md).
   a health check.
 - Per-user Windows installer.
 
-[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.1.0...v0.2.0

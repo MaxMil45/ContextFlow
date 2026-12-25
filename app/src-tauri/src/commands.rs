@@ -729,6 +729,7 @@ mod tests {
                 unminimize: None,
                 only: Some(Vec::new()),
                 repos: Some(vec![repo.to_string_lossy().into_owned()]),
+                include_windows: None,
             },
         )
         .unwrap();

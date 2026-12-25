@@ -33,6 +33,7 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOSt
 
 const entry = (version: number, minutes: number, auto = false): SnapshotEntry => ({
   auto,
+  setAside: false,
   version,
   createdAt: ago(minutes),
   shortHash: `9f3c2a${version}d81be`,

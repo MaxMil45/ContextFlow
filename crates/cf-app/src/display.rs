@@ -19,7 +19,7 @@ pub fn pick(
     workspace: ContextId,
     current: &[MonitorInfo],
 ) -> cf_storage::Result<Option<u32>> {
-    let newest = db.list_snapshots(workspace)?.first().map(|s| s.version);
+    let newest = db.newest_version(workspace)?;
     let matching = db.newest_with_setup(workspace, current)?;
     Ok(matching.filter(|v| Some(*v) != newest))
 }

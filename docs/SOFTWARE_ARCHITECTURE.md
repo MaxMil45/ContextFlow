@@ -713,6 +713,7 @@ The workspace you leave is captured, then saved **only if it is worth it**:
 | None of the programs it saved last time are open | Not saved | An emptied desk must never overwrite the last good layout with an empty one. |
 | Layout identical to the newest snapshot | Not saved | Switching back and forth shouldn't fill history with copies. "Identical" ignores window titles and capture metadata, which change constantly. |
 | You wrote a new leaving note | Saved even if unchanged | The note is new information. |
+| A checkpoint, and at least half of the programs it saved last time are closed | Saved, but **set aside** (`set_aside` in the payload's metadata) | The desk may be on its way to another workspace. It stays in the history, but "the newest snapshot" passes over it: restore, search, the next comparison and retention use the one before. Leaving or switching saves as usual. |
 | Otherwise | Saved as an `auto` snapshot, then retention runs | |
 
 **Unknown is not empty.** If a browser is open but its extension isn't
@@ -1196,7 +1197,7 @@ holds one long-lived connection.
 
 Manual and automatic saves are counted **separately**:
 
-* The newest snapshot, the pinned one and the newest one for each display
+* The newest snapshot (not one set aside, section 6.3), the pinned one and the newest one for each display
   setup (section 8.4) are always kept.
 * Auto-saves: the newest 5 are always kept; older ones go (or when older
   than `max_age_days`).

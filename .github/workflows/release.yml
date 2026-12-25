@@ -93,9 +93,11 @@ jobs:
           }
           Copy-Item LICENSE-MIT, LICENSE-APACHE, README.md cli/
           Compress-Archive -Path cli/* -DestinationPath "dist-release/contextflow-cli-$env:TAG-windows-x64.zip"
-          Get-ChildItem dist-release -File | ForEach-Object {
+          $lines = Get-ChildItem dist-release -File | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
-          } | Set-Content -Encoding ascii dist-release/SHA256SUMS.txt
+          }
+          # LF line ends: `sha256sum -c` reads a CR as part of the file name.
+          (($lines -join "`n") + "`n") | Set-Content -NoNewline -Encoding ascii dist-release/SHA256SUMS.txt
           Get-Content dist-release/SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3

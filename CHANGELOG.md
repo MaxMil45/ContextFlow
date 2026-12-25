@@ -6,6 +6,15 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The automatic save no longer replaces a workspace with a half-changed
+  desk**: when at least half of a workspace's programs are closed, the save made
+  every 20 minutes is kept in its History, marked **Set aside**, and restoring
+  still gives the version before it. Saving it yourself, or leaving or switching
+  away, makes what is open the newest version as before.
+- `SHA256SUMS.txt` in a release can be checked with `sha256sum -c`.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

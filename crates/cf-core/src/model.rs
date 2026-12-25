@@ -162,6 +162,9 @@ const EDITED_BY_HAND: &str = "edited_by_hand";
 /// How many of the last [`SnapshotPayload::notes`] say what was taken out
 /// ("Removed Chess") rather than being the user's own words.
 const EDIT_NOTES: &str = "edit_notes";
+/// Set in [`SnapshotPayload::metadata`] on an automatic save that is kept in the
+/// history but not used as the newest version. Storage reads it by this name.
+pub const SET_ASIDE: &str = "set_aside";
 
 impl SnapshotPayload {
     /// The last note the user wrote. What ContextFlow noted itself when things
@@ -174,10 +177,21 @@ impl SnapshotPayload {
             .map(String::as_str)
     }
 
-    /// Add notes saying what was taken out, and mark the version as edited.
+    /// Mark this version as kept in the history only (see [`SET_ASIDE`]).
+    pub fn set_aside(&mut self) {
+        self.metadata.insert(SET_ASIDE.into(), true.into());
+    }
+
+    pub fn is_set_aside(&self) -> bool {
+        self.metadata.get(SET_ASIDE) == Some(&serde_json::Value::Bool(true))
+    }
+
+    /// Add notes saying what was taken out, and mark the version as edited. One
+    /// that was set aside no longer is: editing it is choosing it.
     pub fn add_edit_notes(&mut self, notes: Vec<String>) {
         let count = self.edit_note_count() + notes.len();
         self.notes.extend(notes);
+        self.metadata.remove(SET_ASIDE);
         self.metadata.insert(EDITED_BY_HAND.into(), true.into());
         self.metadata.insert(EDIT_NOTES.into(), count.into());
     }
@@ -333,7 +347,10 @@ mod tests {
         // Written by the user, however it starts.
         let mut p = noted(&["Removed the old tests"]);
         assert_eq!(p.own_note(), Some("Removed the old tests"));
+        p.set_aside();
+        assert!(p.is_set_aside());
         p.add_edit_notes(vec!["Removed chess".into(), "Removed code".into()]);
+        assert!(!p.is_set_aside());
         assert_eq!(p.own_note(), Some("Removed the old tests"));
         assert_eq!(p.notes.len(), 3);
     }

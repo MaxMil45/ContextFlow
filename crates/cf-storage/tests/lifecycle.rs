@@ -653,6 +653,91 @@ fn the_newest_layout_of_each_display_setup_is_never_pruned() {
     assert_eq!(versions(&db, id), vec![12, 11, 10, 9, 8, 7, 3, 1]);
 }
 
+/// A version that can't be read can't be restored: the one before it is found.
+#[test]
+fn a_damaged_layout_is_passed_over() {
+    let mut db = Database::open_in_memory().unwrap();
+    let id = db.create_context("W", None).unwrap().id;
+    for (n, screen) in (1..).zip(["DESK", "DESK", "LAPTOP"]) {
+        db.create_snapshot(id, payload_on(screen, n), CaptureStatus::Complete)
+            .unwrap();
+    }
+    let desk = payload_on("DESK", 0).monitors;
+    assert_eq!(db.newest_with_setup(id, &desk).unwrap(), Some(2));
+    // The screens can still be read, the windows can't.
+    db.raw_connection()
+        .execute_batch(
+            r#"DROP TRIGGER trg_snapshots_immutable;
+               UPDATE context_snapshots SET payload_json =
+                   replace(payload_json, '"windows":[', '"windows":[7,') WHERE version_number = 2"#,
+        )
+        .unwrap();
+    assert!(db.get_snapshot(id, Some(2)).is_err());
+    assert_eq!(db.newest_with_setup(id, &desk).unwrap(), Some(1));
+    assert_eq!(db.newest_per_setup(id).unwrap(), [1, 3].into());
+}
+
+/// What looking for a layout costs with many versions: only the screens of all
+/// of them, against reading 20 whole ones. Run with
+/// `cargo test -p cf-storage --release layout_search_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn layout_search_cost() {
+    const VERSIONS: u32 = 1000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cf.db");
+    let mut db = Database::open(&path).unwrap();
+    let id = db.create_context("W", None).unwrap().id;
+    // A full desk: 20 windows, and a browser with 150 tabs.
+    let mut desk = payload_on("LAPTOP", 0);
+    desk.windows = vec![desk.windows[0].clone(); 20];
+    let tab = serde_json::json!({
+        "url": format!("https://docs.example/{}", "path/".repeat(15)),
+        "title": "A page with a title of ordinary length - Example Docs", "pinned": false
+    });
+    desk.applications.push(cf_core::ApplicationState {
+        application_id: "chrome".into(),
+        executable_path: r"C:\chrome.exe".into(),
+        launch_arguments: vec![],
+        working_directory: None,
+        adapter_id: Some("browser".into()),
+        adapter_state: serde_json::json!({ "windows": [{ "tabs": vec![tab; 150] }] }),
+    });
+    for n in 0..VERSIONS {
+        desk.notes = vec![format!("note {n}")];
+        db.create_snapshot(id, desk.clone(), CaptureStatus::Complete)
+            .unwrap();
+    }
+    drop(db);
+    let size = serde_json::to_string(&desk).unwrap().len() / 1024;
+    println!("{VERSIONS} versions of {size} KiB");
+    let time = |what: &str, f: &dyn Fn(&Database)| {
+        let mut runs: Vec<_> = (0..15)
+            .map(|_| {
+                // A new connection each time, as a restore has.
+                let db = Database::open_existing(&path).unwrap();
+                let start = std::time::Instant::now();
+                f(&db);
+                start.elapsed()
+            })
+            .collect();
+        runs.sort_unstable();
+        println!("{what}: median {:?}, slowest {:?}", runs[7], runs[14]);
+    };
+    time("the newest 20, read whole", &|db| {
+        for s in db.list_snapshots(id).unwrap().iter().take(20) {
+            db.get_snapshot(id, Some(s.version)).unwrap();
+        }
+    });
+    let screens = |name: &str| payload_on(name, 0).monitors;
+    time("the newest one fits", &|db| {
+        assert!((db.newest_with_setup(id, &screens("LAPTOP")).unwrap()).is_some());
+    });
+    time("none fits, so all are looked at", &|db| {
+        assert_eq!(db.newest_with_setup(id, &screens("DESK")).unwrap(), None);
+    });
+}
+
 #[test]
 fn descriptions_can_be_set_and_cleared() {
     let (db, id) = db_with_versions(1);

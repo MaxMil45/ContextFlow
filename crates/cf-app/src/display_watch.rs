@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use cf_core::{DisplayState, MonitorInfo, Rect};
 use cf_storage::Database;
 
-use crate::display::{matching_version, same_setup, LOOKBACK};
+use crate::display::same_setup;
 
 /// Wait after the last display-change event before recording the post-change
 /// window positions (gives Windows and DPI-aware apps a moment to settle).
@@ -541,18 +541,8 @@ pub fn active_workspace_layout(
             .filter(|s| same_setup(&s.payload.monitors, current_monitors))
             .map(|s| s.version)
     } else {
-        let candidates: Vec<(u32, Vec<MonitorInfo>)> = db
-            .list_snapshots(ctx.id)
+        db.newest_with_setup(ctx.id, current_monitors)
             .unwrap_or_default()
-            .iter()
-            .take(LOOKBACK)
-            .filter_map(|s| {
-                db.get_snapshot(ctx.id, Some(s.version))
-                    .ok()
-                    .map(|full| (s.version, full.payload.monitors))
-            })
-            .collect();
-        matching_version(&candidates, current_monitors)
     };
     Some(ActiveWorkspaceLayout {
         workspace_id: ctx.id.to_string(),
@@ -963,6 +953,30 @@ mod tests {
                 version: 8,
             }
         );
+    }
+
+    /// A month of saves on the laptop used to hide the layout made at the desk.
+    #[test]
+    fn a_layout_older_than_many_saves_on_other_screens_is_found() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ws = db.create_context("Work", None).unwrap();
+        db.set_active_context(Some(ws.id)).unwrap();
+        let mut save = |monitors: Vec<MonitorInfo>| {
+            let payload = SnapshotPayload {
+                monitors,
+                ..Default::default()
+            };
+            db.create_snapshot(ws.id, payload, CaptureStatus::Complete)
+                .unwrap()
+                .version
+        };
+        save(docked());
+        let at_the_desk = save(docked());
+        for _ in 0..30 {
+            save(laptop());
+        }
+        let found = active_workspace_layout(&db, &docked()).unwrap();
+        assert_eq!(found.matching_version, Some(at_the_desk));
     }
 
     #[test]

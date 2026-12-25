@@ -195,20 +195,16 @@ fn other_layouts_without(
     base: &cf_core::Snapshot,
     apps: &[Removal],
 ) -> Result<Vec<SnapshotPayload>> {
-    let mut seen = vec![base.payload.monitors.clone()];
     let mut out = Vec::new();
-    let recent = db.list_snapshots(base.context_id)?;
-    for s in recent.iter().take(crate::display::LOOKBACK) {
-        // One that can't be read is never restored either.
-        let Ok(s) = db.get_snapshot(base.context_id, Some(s.version)) else {
-            continue;
-        };
-        let monitors = &s.payload.monitors;
-        // Only the newest layout of each setup is ever picked.
-        if monitors.is_empty() || (seen.iter()).any(|m| crate::display::same_setup(m, monitors)) {
+    // Only the newest layout of each setup is ever picked.
+    let newest = db.newest_per_setup(base.context_id)?;
+    let mut versions: Vec<u32> = newest.into_iter().collect();
+    versions.sort_unstable();
+    for version in versions {
+        let s = db.get_snapshot(base.context_id, Some(version))?;
+        if crate::display::same_setup(&s.payload.monitors, &base.payload.monitors) {
             continue;
         }
-        seen.push(monitors.clone());
         let there: Vec<Removal> = apps
             .iter()
             .filter(|r| match r {
@@ -224,7 +220,6 @@ fn other_layouts_without(
             out.push(remove(&s.payload, &there)?);
         }
     }
-    out.reverse();
     Ok(out)
 }
 
@@ -551,6 +546,7 @@ mod tests {
     /// Taken out while docked, it used to come back with the laptop's screen.
     #[test]
     fn an_app_is_taken_out_of_the_layouts_of_other_screens_too() {
+        let many = 30;
         let screen = |id: &str| cf_core::MonitorInfo {
             id: id.into(),
             primary: true,
@@ -571,6 +567,10 @@ mod tests {
         };
         save(on("LAPTOP", "old laptop"));
         save(on("LAPTOP", "laptop"));
+        // However long ago the others were saved: restore finds them too.
+        for _ in 0..many {
+            save(on("DOCK", "docked before"));
+        }
         // A setup that doesn't have the app stays as it is.
         save(remove(&on("TV", "tv"), &[Removal::App("chess".into())]).unwrap());
         save(on("DOCK", "docked"));
@@ -580,9 +580,9 @@ mod tests {
             Removal::Repo("C:\\proj".into()),
         ];
         let done = remove_from_workspace(&mut db, ctx.id, None, &what).unwrap();
-        assert_eq!((done.version, done.from_version), (6, 4));
+        assert_eq!((done.version, done.from_version), (many + 6, many + 4));
         let get = |v| db.get_snapshot(ctx.id, Some(v)).unwrap().payload;
-        let (laptop, docked) = (get(5), get(6));
+        let (laptop, docked) = (get(many + 5), get(many + 6));
         assert_eq!(laptop.own_note(), Some("laptop"), "the newest of its setup");
         assert_eq!(laptop.monitors[0].id, "LAPTOP");
         assert_eq!(docked.monitors[0].id, "DOCK");
@@ -594,10 +594,19 @@ mod tests {
         // Nothing left to take out elsewhere: just the one new version.
         let done =
             remove_from_workspace(&mut db, ctx.id, None, &[Removal::App("code".into())]).unwrap();
-        assert_eq!(done.version, 9, "the laptop's and the TV's still had it");
-        let done = remove_from_workspace(&mut db, ctx.id, Some(4), &[Removal::App("code".into())])
-            .unwrap();
-        assert_eq!(done.version, 10);
+        assert_eq!(
+            done.version,
+            many + 9,
+            "the laptop's and the TV's still had it"
+        );
+        let done = remove_from_workspace(
+            &mut db,
+            ctx.id,
+            Some(many + 4),
+            &[Removal::App("code".into())],
+        )
+        .unwrap();
+        assert_eq!(done.version, many + 10);
     }
 
     #[test]

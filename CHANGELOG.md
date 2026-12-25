@@ -58,6 +58,9 @@ All notable changes to ContextFlow are recorded here. The format follows
 - A start command that is a console program (a dev server) runs in its own
   window and keeps running, instead of ending with ContextFlow or the terminal
   it was started from.
+- The layout saved with your current screens is found however long ago it was
+  saved. Restore, **Put windows back** and taking an app out of a workspace used
+  to look at the newest 20 versions only.
 - Several Notepad++ windows come back as separate windows, Sublime Text folders
   are found when both version 3 and version 4 are installed, and Android Studio
   projects are found.

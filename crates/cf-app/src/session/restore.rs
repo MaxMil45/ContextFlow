@@ -151,17 +151,7 @@ pub fn restore_workspace(
             Some(p) => Some(p),
             None if args.match_display => {
                 let current = cf_windows::enumerate_monitors().unwrap_or_default();
-                let candidates: Vec<(u32, Vec<cf_core::MonitorInfo>)> = db
-                    .list_snapshots(ctx.id)?
-                    .iter()
-                    .take(crate::display::LOOKBACK)
-                    .filter_map(|s| {
-                        db.get_snapshot(ctx.id, Some(s.version))
-                            .ok()
-                            .map(|full| (s.version, full.payload.monitors))
-                    })
-                    .collect();
-                let chosen = crate::display::pick(&candidates, &current);
+                let chosen = crate::display::pick(db, ctx.id, &current)?;
                 if let Some(v) = chosen {
                     let msg = format!("using v{v}, the newest layout saved with these screens");
                     log(&msg);

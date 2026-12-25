@@ -1108,28 +1108,69 @@ impl Database {
     /// The newest version saved with each display setup. Restore picks the one
     /// for the screens connected now, so it is as good as the latest snapshot
     /// to someone who will dock again next week.
-    fn newest_per_setup(&self, context_id: ContextId) -> Result<HashSet<u32>> {
+    pub fn newest_per_setup(&self, context_id: ContextId) -> Result<HashSet<u32>> {
+        let mut setups: Vec<Vec<MonitorInfo>> = Vec::new();
+        let mut newest = HashSet::new();
+        self.visit_layouts(context_id, |version, monitors, readable| {
+            let known = setups.iter().any(|m| geometry::same_setup(m, &monitors));
+            if !monitors.is_empty() && !known && readable() {
+                setups.push(monitors);
+                newest.insert(version);
+            }
+            true
+        })?;
+        Ok(newest)
+    }
+
+    /// The newest version saved with the screens `current`, however old it is.
+    /// `None` when there is none (or `current` is empty).
+    pub fn newest_with_setup(
+        &self,
+        context_id: ContextId,
+        current: &[MonitorInfo],
+    ) -> Result<Option<u32>> {
+        let mut found = None;
+        self.visit_layouts(context_id, |version, monitors, readable| {
+            if geometry::same_setup(&monitors, current) && readable() {
+                found = Some(version);
+            }
+            found.is_none()
+        })?;
+        Ok(found)
+    }
+
+    /// Go through the versions, newest first, with the screens each was saved
+    /// with, until `visit` returns `false`. Only the screens are read, so many
+    /// versions can be looked through. The last argument tells whether the whole
+    /// version can be read: one that can't is never restored.
+    fn visit_layouts(
+        &self,
+        context_id: ContextId,
+        mut visit: impl FnMut(u32, Vec<MonitorInfo>, &dyn Fn() -> bool) -> bool,
+    ) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Screens {
+            #[serde(default)]
+            monitors: Vec<MonitorInfo>,
+        }
         let mut stmt = self.conn.prepare(
             "SELECT version_number, payload_json FROM context_snapshots
              WHERE context_id = ?1 ORDER BY version_number DESC",
         )?;
         let mut rows = stmt.query([context_id.to_string()])?;
-        let mut setups: Vec<Vec<MonitorInfo>> = Vec::new();
-        let mut newest = HashSet::new();
         while let Some(row) = rows.next()? {
-            // One that can't be read is never restored either.
-            let Ok(payload) = serde_json::from_str::<SnapshotPayload>(&row.get::<_, String>(1)?)
-            else {
+            let Ok(json) = row.get_ref(1)?.as_str() else {
                 continue;
             };
-            let monitors = payload.monitors;
-            if monitors.is_empty() || setups.iter().any(|m| geometry::same_setup(m, &monitors)) {
+            let Ok(Screens { monitors }) = serde_json::from_str(json) else {
                 continue;
+            };
+            let readable = || serde_json::from_str::<SnapshotPayload>(json).is_ok();
+            if !visit(row.get(0)?, monitors, &readable) {
+                break;
             }
-            setups.push(monitors);
-            newest.insert(row.get(0)?);
         }
-        Ok(newest)
+        Ok(())
     }
 
     /// Snapshots that `policy` would prune, newest first. Never includes the

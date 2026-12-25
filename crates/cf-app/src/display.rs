@@ -4,47 +4,30 @@
 //! captured docked and again on the laptop screen already holds a layout for
 //! each. When nothing chooses a version (no `--version`, nothing pinned),
 //! restore prefers the newest snapshot saved with the same monitors as now,
-//! and falls back to the newest snapshot when none matches.
+//! however many were saved since, and falls back to the newest snapshot when
+//! none matches.
 
 pub use cf_core::geometry::same_setup;
-use cf_core::MonitorInfo;
+use cf_core::{ContextId, MonitorInfo};
+use cf_storage::Database;
 
-/// How many recent versions are looked at for a matching display setup.
-pub const LOOKBACK: usize = 20;
-
-/// From `(version, monitors)` pairs, newest first, the version to restore with
-/// the `current` screens: the newest matching one, or `None` when the newest
-/// already matches or nothing does (then the newest is used as before).
-pub fn pick(candidates: &[(u32, Vec<MonitorInfo>)], current: &[MonitorInfo]) -> Option<u32> {
-    let (newest, newest_monitors) = candidates.first()?;
-    if current.is_empty() || same_setup(newest_monitors, current) {
-        return None;
-    }
-    matching_version(candidates, current).filter(|v| v != newest)
-}
-
-/// The newest snapshot version in `candidates` (newest first) whose saved
-/// monitors match `current`, or `None` when none fits (or `current` is empty).
-///
-/// Unlike [`pick`], this distinguishes "the newest snapshot already matches"
-/// (`Some(newest)`) from "no saved layout fits these screens" (`None`).
-pub fn matching_version(
-    candidates: &[(u32, Vec<MonitorInfo>)],
+/// The version of a workspace to restore with the `current` screens: the newest
+/// one saved with them, or `None` when that is the newest of all or nothing
+/// matches (then the newest is used as before).
+pub fn pick(
+    db: &Database,
+    workspace: ContextId,
     current: &[MonitorInfo],
-) -> Option<u32> {
-    if current.is_empty() {
-        return None;
-    }
-    candidates
-        .iter()
-        .find(|(_, m)| same_setup(m, current))
-        .map(|(v, _)| *v)
+) -> cf_storage::Result<Option<u32>> {
+    let newest = db.list_snapshots(workspace)?.first().map(|s| s.version);
+    let matching = db.newest_with_setup(workspace, current)?;
+    Ok(matching.filter(|v| Some(*v) != newest))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_core::Rect;
+    use cf_core::{CaptureStatus, Rect, SnapshotPayload};
 
     fn screen(id: &str, x: i32, w: i32, primary: bool) -> MonitorInfo {
         let rect = Rect {
@@ -69,28 +52,29 @@ mod tests {
             screen("LAPTOP", 0, 1920, false),
             screen("DELL", 1920, 2560, true),
         ];
-        // Newest first: v9 laptop, v8 docked, v7 docked.
-        let history = vec![
-            (9, laptop.clone()),
-            (8, docked.clone()),
-            (7, docked.clone()),
-        ];
-        assert_eq!(
-            pick(&history, &docked),
-            Some(8),
-            "docked again: the newest docked layout"
-        );
-        assert_eq!(pick(&history, &laptop), None, "the newest already fits");
         let other = vec![screen("TV", 0, 3840, true)];
-        assert_eq!(
-            pick(&history, &other),
-            None,
-            "nothing fits: keep the newest"
-        );
-        assert_eq!(matching_version(&history, &docked), Some(8));
-        assert_eq!(matching_version(&history, &laptop), Some(9));
-        assert_eq!(matching_version(&history, &other), None);
-        assert_eq!(matching_version(&history, &[]), None);
+        let mut db = Database::open_in_memory().unwrap();
+        let ws = db.create_context("Work", None).unwrap().id;
+        assert_eq!(pick(&db, ws, &docked).unwrap(), None, "nothing saved");
+        // v1 and v2 docked, then many on the laptop.
+        for monitors in [&docked, &docked].into_iter().chain([&laptop; 40]) {
+            let payload = SnapshotPayload {
+                monitors: monitors.clone(),
+                ..Default::default()
+            };
+            db.create_snapshot(ws, payload, CaptureStatus::Complete)
+                .unwrap();
+        }
+        let pick = |screens: &[MonitorInfo]| pick(&db, ws, screens).unwrap();
+        assert_eq!(pick(&docked), Some(2), "the newest docked layout");
+        assert_eq!(pick(&laptop), None, "the newest already fits");
+        assert_eq!(pick(&other), None, "nothing fits: keep the newest");
+        assert_eq!(pick(&[]), None);
+        let matching = |screens: &[MonitorInfo]| db.newest_with_setup(ws, screens).unwrap();
+        assert_eq!(matching(&docked), Some(2));
+        assert_eq!(matching(&laptop), Some(42));
+        assert_eq!(matching(&other), None);
+        assert_eq!(matching(&[]), None);
     }
 
     #[test]

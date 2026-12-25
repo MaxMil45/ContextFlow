@@ -1058,7 +1058,7 @@ because raising one would bring it back up.
 
 And one level higher, **a layout per display setup**: when nothing picks a
 version, restore uses the newest snapshot saved with the same screens (same
-ids, sizes, arrangement and primary) among the last 20, so a workspace
+ids, sizes, arrangement and primary), however old it is, so a workspace
 captured once docked and once on the laptop has the right layout for each.
 
 ### 8.5 Browsers and editors
@@ -1528,7 +1528,6 @@ Requests name a workspace, never a path, program or command line. Details:
 | Auto-saves always kept | 5 | `cf-storage` |
 | Restore runs kept per snapshot | 50 | `cf-storage` |
 | Timeline entries kept | 1,000 | `cf-storage` |
-| Display-setup lookback | 20 versions | `display.rs` |
 | Checkpoint interval | 20 min | config `app.checkpoint_minutes` |
 | Shortcut repeat guard | 1.5 s | `hotkey.rs` |
 | Most workspaces parked | 10 | `park.rs` |

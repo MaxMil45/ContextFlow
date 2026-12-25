@@ -848,3 +848,38 @@ fn an_imported_workspace_has_no_shortcut() {
     assert_eq!(db.hotkey(copy.id).unwrap(), None);
     assert!(db.hotkey(id).unwrap().is_some(), "the original keeps it");
 }
+
+#[test]
+fn a_backup_has_the_same_content_until_something_worth_saving_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&dir.path().join("live.db")).unwrap();
+    let a = db.create_context("Work", None).unwrap();
+    db.create_snapshot(a.id, SnapshotPayload::default(), CaptureStatus::Complete)
+        .unwrap();
+    db.upsert_workspace_env_var(a.id, "KEY", "value".into())
+        .unwrap();
+    let file = dir.path().join("copy.db");
+    db.backup_to(&file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    assert!(db.same_content(&file).unwrap());
+
+    // What ContextFlow is doing now, and secrets, are not in it.
+    db.set_state_value("session_open", Some("now")).unwrap();
+    db.set_active_context(Some(a.id)).unwrap();
+    db.upsert_workspace_env_var(a.id, "KEY", "other".into())
+        .unwrap();
+    assert!(db.same_content(&file).unwrap());
+
+    db.set_hotkey(a.id, Some("Ctrl+Alt+1")).unwrap();
+    assert!(!db.same_content(&file).unwrap(), "a changed workspace");
+    db.set_hotkey(a.id, None).unwrap();
+    assert!(db.same_content(&file).unwrap());
+    db.create_snapshot(a.id, SnapshotPayload::default(), CaptureStatus::Complete)
+        .unwrap();
+    assert!(!db.same_content(&file).unwrap(), "a new version");
+
+    assert_eq!(std::fs::read(&file).unwrap(), before, "only read");
+    assert!(!dir.path().join("copy.db-wal").exists());
+    std::fs::write(&file, "not a database").unwrap();
+    assert!(db.same_content(&file).is_err());
+}

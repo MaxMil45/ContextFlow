@@ -52,6 +52,7 @@
     "allow-open-folder",
     "allow-backup-now",
     "allow-restore-backup",
+    "allow-get-auto-backup-status",
     "allow-export-workspaces",
     "allow-import-workspaces",
     "allow-verify-data",

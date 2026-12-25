@@ -173,7 +173,8 @@ pub struct RestoredBackup {
 /// If anything goes wrong on the way, nothing has changed.
 ///
 /// A workspace names programs to start, so those of a backup that isn't in
-/// ContextFlow's own backups folder must be approved again, as after an import.
+/// ContextFlow's own backups folder, or one of its automatic backups, must be
+/// approved again, as after an import.
 ///
 /// Others may have `live` open. No switch or capture runs meanwhile.
 pub fn restore_backup(
@@ -201,10 +202,11 @@ fn replace_with_backup(
     if real(file).is_some() && real(file) == real(live) {
         bail!("that is the database ContextFlow is using now, not a backup of it");
     }
-    let own = match (real(file), real(backups)) {
-        (Some(file), Some(backups)) => file.starts_with(backups),
+    let within = |folder: &Path| match (real(file), real(folder)) {
+        (Some(file), Some(folder)) => file.starts_with(folder),
         _ => false,
     };
+    let own = within(backups) || within(&crate::auto_backup::folder(live));
     log("checking the backup");
     let backup = PreparedBackup::read(file)?;
     if !own {
@@ -509,6 +511,25 @@ mod tests {
         assert!(desk.restore(&elsewhere).unwrap().needs_approval);
         let db = Database::open(&desk.live).unwrap();
         assert!(!db.is_trusted(work.id).unwrap());
+    }
+
+    /// With another backups folder chosen in the settings, the automatic ones
+    /// are still ContextFlow's own.
+    #[test]
+    fn an_automatic_backup_keeps_its_approval() {
+        let mut desk = Desk::new();
+        let work = desk.add("Work", 2);
+        let now = Local::now().naive_local();
+        let file = crate::auto_backup::run(&desk.live, now).unwrap().unwrap();
+        desk.add("Later", 1);
+        desk.backups = desk.live.with_file_name("chosen");
+
+        let done = desk.restore(&file).unwrap();
+        assert_eq!((done.workspaces, done.needs_approval), (1, false));
+        let db = Database::open(&desk.live).unwrap();
+        assert!(db.is_trusted(work.id).unwrap());
+        assert_eq!(desk.names(&done.previous.unwrap()).len(), 2);
+        assert!(file.exists());
     }
 
     /// Unlike an export, a backup carries start and stop commands. Approving

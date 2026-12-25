@@ -75,7 +75,7 @@ export function SettingsView({
   const [verify, setVerify] = useState<VerifyResult>();
   const [busy, setBusy] = useState<string>();
   const [health, setHealth] = useState<HealthCheck[]>();
-  const [dataDialog, setDataDialog] = useState<"export" | "import" | "restore">();
+  const [dataDialog, setDataDialog] = useState<"export" | "import" | "restore" | "restoreAutomatic">();
   const [tab, setTab] = useState<SettingsTab>("general");
 
   useEffect(() => {
@@ -222,13 +222,13 @@ export function SettingsView({
                 onClose={() => setDataDialog(undefined)}
               />
             )}
-            {dataDialog === "restore" && (
+            {(dataDialog === "restore" || dataDialog === "restoreAutomatic") && (
               <ConfirmDialog
                 title="Restore a backup?"
                 confirmLabel="Choose a backup…"
                 danger
                 action={async () => {
-                  const done = await api.restoreBackup();
+                  const done = await api.restoreBackup(dataDialog === "restoreAutomatic");
                   if (!done) return;
                   onDataReplaced?.();
                   setVerify(undefined);

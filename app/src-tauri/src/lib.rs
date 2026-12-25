@@ -4,6 +4,7 @@
 //! and is shared with the CLI. This crate wires those into Tauri commands, the
 //! tray and the single-instance guard.
 
+mod auto_backup;
 mod cleanup_commands;
 mod commands;
 mod diagnostics;
@@ -88,6 +89,7 @@ pub fn run() {
             // that restore point fresh while you work.
             recovery::on_start(app.handle());
             recovery::start_checkpoints(app.handle());
+            auto_backup::start(app.handle());
             display_watch::start(app.handle());
             Ok(())
         })
@@ -138,6 +140,7 @@ pub fn run() {
             settings::open_folder,
             settings::backup_now,
             settings::restore_backup,
+            auto_backup::get_auto_backup_status,
             settings::export_workspaces,
             settings::import_workspaces,
             settings::verify_data,

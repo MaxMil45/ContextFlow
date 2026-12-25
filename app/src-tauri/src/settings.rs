@@ -63,6 +63,7 @@ fn settings_from(cfg: &Config, start_with_windows: bool) -> Settings {
             match_display_setup: cfg.app.match_display_setup,
             restore_layout_on_display_change: cfg.app.restore_layout_on_display_change,
             minimize_on_switch: cfg.app.minimize_on_switch,
+            automatic_backups: cfg.app.automatic_backups,
         },
         log_level: cfg.logging.level.clone(),
     }
@@ -102,6 +103,7 @@ fn apply_settings(base: &Config, s: &Settings) -> Config {
     cfg.app.match_display_setup = s.app.match_display_setup;
     cfg.app.restore_layout_on_display_change = s.app.restore_layout_on_display_change;
     cfg.app.minimize_on_switch = s.app.minimize_on_switch;
+    cfg.app.automatic_backups = s.app.automatic_backups;
     cfg.logging.level = s.log_level.clone();
     cfg
 }
@@ -223,6 +225,7 @@ pub async fn save_settings(
             crate::ui::close_answered(&app);
         }
         crate::recovery::notify_config_changed();
+        crate::auto_backup::notify_config_changed();
         crate::display_watch::notify_config_changed();
         tracing::info!("settings saved");
         Ok(settings_from(
@@ -393,20 +396,27 @@ pub async fn backup_now(
 }
 
 /// Replace all data with a backup you choose. The data from before is kept.
-/// `null` when no file was chosen.
+/// `null` when no file was chosen. `automatic` starts in the folder of the
+/// automatic backups.
 #[tauri::command]
 pub async fn restore_backup(
     app: AppHandle,
     state: State<'_, AppState>,
+    automatic: Option<bool>,
 ) -> CmdResult<Option<RestoredBackup>> {
     let db_path = state.paths.db.clone();
     let dir = state.paths.backups.clone();
+    let start = if automatic.unwrap_or(false) {
+        cf_app::auto_backup::folder(&db_path)
+    } else {
+        dir.clone()
+    };
     blocking(move || {
         let Some(file) = app
             .dialog()
             .file()
             .set_title("Choose a ContextFlow backup")
-            .set_directory(&dir)
+            .set_directory(&start)
             .add_filter("ContextFlow database", &["db", "bak"])
             .blocking_pick_file()
         else {
@@ -653,6 +663,7 @@ mod tests {
         s.timeouts.restore_overall_secs = 300;
         s.app.close_to_tray = true;
         s.app.minimize_on_switch = false;
+        s.app.automatic_backups = false;
         s.log_level = "debug".into();
 
         // A value the screen doesn't edit must survive.

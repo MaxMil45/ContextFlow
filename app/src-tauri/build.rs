@@ -50,6 +50,7 @@ fn main() {
         "open_folder",
         "backup_now",
         "restore_backup",
+        "get_auto_backup_status",
         "export_workspaces",
         "import_workspaces",
         "verify_data",

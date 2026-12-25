@@ -8,6 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AppInfo } from "../bindings/AppInfo";
 import type { CaptureReport } from "../bindings/CaptureReport";
 import type { CaptureRequest } from "../bindings/CaptureRequest";
+import type { AutoBackupStatus } from "../bindings/AutoBackupStatus";
 import type { BrowserStatus } from "../bindings/BrowserStatus";
 import type { CaptureDiscovery } from "../bindings/CaptureDiscovery";
 import type { CleanupConfig } from "../bindings/CleanupConfig";
@@ -268,7 +269,10 @@ export const api = {
   /** Each of these opens a Windows file dialog; `null` = the user cancelled it. */
   backupNow: () => call<FileResult | null>("backup_now"),
   /** Replaces all data with the backup chosen; the data from before is kept. */
-  restoreBackup: () => call<RestoredBackup | null>("restore_backup"),
+  restoreBackup: (automatic = false) => call<RestoredBackup | null>("restore_backup", { automatic }),
+  getAutoBackupStatus: () => call<AutoBackupStatus>("get_auto_backup_status"),
+  /** An automatic backup was made or failed. */
+  onAutoBackup: (handler: () => void): Promise<UnlistenFn> => listen("backup://automatic", () => handler()),
   /** Optionally protected with a passphrase; `null` = cancelled. */
   exportWorkspaces: (workspaces?: string[], passphrase?: string) =>
     call<FileResult | null>("export_workspaces", { workspaces: workspaces ?? null, passphrase: passphrase ?? null }),
@@ -296,6 +300,7 @@ export const api = {
 };
 
 export type {
+  AutoBackupStatus,
   RemovedOutcome,
   CommandRun,
   CommandSpecDto,

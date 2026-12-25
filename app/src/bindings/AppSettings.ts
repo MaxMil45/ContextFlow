@@ -44,4 +44,8 @@ restoreLayoutOnDisplayChange: boolean,
 /**
  * After switching, minimize the windows of the workspace being left.
  */
-minimizeOnSwitch: boolean, };
+minimizeOnSwitch: boolean, 
+/**
+ * Keep a copy of the saved data, at most one a day and the newest seven.
+ */
+automaticBackups: boolean, };

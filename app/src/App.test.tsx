@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { mockCalls } from "./dev/mockBackend";
-import { api } from "./ipc/client";
+import { api, type Settings } from "./ipc/client";
 
 /** Open the app and pick a workspace in the sidebar by name. */
 async function open(name: string) {
@@ -482,6 +482,53 @@ describe("Keyboard and screen readers", () => {
   it("names the button that changes the icon", async () => {
     await open("Spider");
     expect(screen.getByRole("button", { name: "Change this workspace's desktop icon" })).toBeInTheDocument();
+  });
+});
+
+describe("Automatic backups", () => {
+  async function openData() {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Your data" }));
+    return user;
+  }
+
+  it("shows when the last one was made and what is in it, and can be switched off", async () => {
+    const user = await openData();
+    expect(await screen.findByText(/Last made/)).toHaveTextContent("5 hours ago");
+    expect(screen.getByText(/same private information/)).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: /Back up automatically/ });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => {
+      const saved = mockCalls.filter((c) => c.cmd === "save_settings").at(-1);
+      expect((saved?.args as { settings: Settings }).settings.app.automaticBackups).toBe(false);
+    });
+  });
+
+  it("says that one failed, and never that it worked", async () => {
+    const status = vi
+      .spyOn(api, "getAutoBackupStatus")
+      .mockResolvedValue({ lastMade: null, problem: "the disk is full" });
+    try {
+      await openData();
+      expect(await screen.findByText(/last automatic backup failed: the disk is full/)).toBeInTheDocument();
+      expect(screen.getByText(/None made yet/)).toBeInTheDocument();
+      expect(screen.queryByText(/Last made/)).not.toBeInTheDocument();
+    } finally {
+      status.mockRestore();
+    }
+  });
+
+  it("restores one with the same question as any backup", async () => {
+    const user = await openData();
+    await user.click(await screen.findByRole("button", { name: "Restore an automatic backup…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Restore a backup?" });
+    expect(mockCalls.some((c) => c.cmd === "restore_backup")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Choose a backup…" }));
+    expect(await screen.findByText(/Your data from before is in/)).toBeInTheDocument();
+    expect(mockCalls.find((c) => c.cmd === "restore_backup")?.args).toEqual({ automatic: true });
   });
 });
 

@@ -14,6 +14,13 @@ All notable changes to ContextFlow are recorded here. The format follows
   switcher. Off until you set one. ContextFlow says so if the combination is
   already used by another workspace, by its own shortcuts or by another program.
   An imported workspace arrives without one.
+- **Automatic backups**: while the app runs it keeps a checked copy of your saved
+  data, at most one a day and only when something changed. The newest seven stay
+  in `backups\automatic` next to the database; backups you make yourself are
+  never touched. **Settings → Your data** shows when the last one was made, says
+  so if one failed, restores one, and switches them off (`automatic_backups`
+  under `[app]` in `config.toml`). A backup is not encrypted and holds the same
+  private information as the app; environment variables are left out.
 
 ### Fixed
 

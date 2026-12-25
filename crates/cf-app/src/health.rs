@@ -86,7 +86,10 @@ pub fn run(db_path: &Path, backups: &Path, _cfg: &Config) -> Vec<Check> {
         }
     }
 
-    out.push(backups_check(backups));
+    out.push(backups_check(&[
+        backups,
+        &crate::auto_backup::folder(db_path),
+    ]));
     out.push(browser_check());
 
     let sources = cf_detect::Sources::installed();
@@ -187,10 +190,10 @@ fn untrusted(overview: &[cf_storage::ContextOverview]) -> Check {
     }
 }
 
-fn backups_check(dir: &Path) -> Check {
-    let newest = std::fs::read_dir(dir)
-        .ok()
-        .into_iter()
+fn backups_check(folders: &[&Path]) -> Check {
+    let newest = folders
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "db"))
@@ -253,5 +256,21 @@ fn browser_check() -> Check {
             Status::Warn,
             "the helper is installed but the extension isn't connected. Open Chrome or Edge and check the ContextFlow extension is loaded and turned on.",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_automatic_backup_counts_as_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let automatic = dir.path().join("automatic");
+        std::fs::create_dir(&automatic).unwrap();
+        let folders = [dir.path(), automatic.as_path()];
+        assert_eq!(backups_check(&folders).status, Status::Warn);
+        std::fs::write(automatic.join("a.db"), "x").unwrap();
+        assert_eq!(backups_check(&folders).status, Status::Ok);
     }
 }

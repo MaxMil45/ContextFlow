@@ -14,6 +14,7 @@ mod history;
 mod migrations;
 mod repo;
 mod restore_backup;
+mod same_content;
 #[cfg(windows)]
 mod secrets;
 mod timeline;

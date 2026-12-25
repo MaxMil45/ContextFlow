@@ -36,6 +36,7 @@ cargo test --workspace
 | `cf-app` edit | Taking things out of a version: an app with its windows, a tab (active tab kept), a folder, a repository; unknown names and removing nothing are errors; saving makes version N+1 and leaves N untouched; an emptied workspace is "nothing tracked"; archived and untrusted are refused |
 | `cf-app` terminal hook | The PowerShell hook text: added once, removed exactly, a custom prompt kept (run in a real Windows PowerShell); `cf-windows` reports: believed only when fresh, from a file named by process id |
 | `cf-cleanup` | Protected programs are never closed, programs are asked together and waited for once, force close never ends a program that is showing a dialog or still has a window open |
+| `cf-app` automatic backups | At most one a day and only after a change, the newest seven kept, files with any other name left alone, a failure reported with nothing removed, gone or empty data never pushing out good copies |
 | `cf-app` | Capture, auto-save rules, the switch session (cleanup alongside the restore), start and stop commands, the service the app serves |
 | `cf-ipc` | The pipe: protocol, access checks, a server dying mid-request |
 
@@ -288,6 +289,7 @@ These were built with tests and small probes only. Each line is one check.
 20. **Closing the window.** With **Keep running in the tray** off and never answered, close the window. **Expect:** it asks once. Escape leaves the window open. **Keep running**: the window goes, the tray icon stays and Ctrl+Alt+W works; closing again doesn't ask. While the question is on screen, closing the window again quits. Restarting Windows with the question open is not held up.
 21. **Making a second workspace.** While in A, set the desk up differently and save it as a new workspace B. **Expect:** the message says you are now in B and which version A keeps, and no window moves. Switch to A: A comes back as it was, and its History has no version with B's desk.
 22. **A workspace's own shortcut.** Press F2 on B, set **Ctrl+Alt+2** and save. From another program, in workspace A, press it. **Expect:** the same card and the same saving of A as with the switcher. Press it again while the switch runs: nothing happens. Give A the same combination: it is refused and names B. Set one that another program already uses: it says so. Quit ContextFlow and start it again: the shortcut still works. Rename B: it still works. Archive B: it stops.
+23. **Automatic backups.** With test data (`CONTEXTFLOW_DB`), start the app and wait a minute. **Expect:** Settings → Your data shows when the last one was made, and `backups\automatic` next to the database has one file. Restart the app: still one. **Restore an automatic backup…** opens that folder, and the restored workspaces need no new approval. Turn the switch off, delete the file and restart: no new one. Put a file called `automatic` in place of that folder and turn the switch on again: a notification and a warning in Settings say that it failed, and everything else works.
 
 Three checks start real programs and are skipped in the normal run. Run them by hand when changing that code:
 

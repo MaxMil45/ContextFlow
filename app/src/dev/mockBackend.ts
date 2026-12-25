@@ -4,6 +4,7 @@
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
+import type { AutoBackupStatus } from "../bindings/AutoBackupStatus";
 import type { HotkeyStatusDto } from "../bindings/HotkeyStatusDto";
 import type { RemovalDto } from "../bindings/RemovalDto";
 import type { RestoredBackup } from "../bindings/RestoredBackup";
@@ -158,6 +159,7 @@ const settings: Settings = {
     matchDisplaySetup: true,
     restoreLayoutOnDisplayChange: false,
     minimizeOnSwitch: true,
+    automaticBackups: true,
   },
   logLevel: "info",
 };
@@ -517,6 +519,8 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       const note = what.map((r) => `Removed ${r.kind === "app" ? r.applicationId : r.kind}`).join("; ");
       return { version: from + 1, fromVersion: (args.version as number | null) ?? from, note, pinned: w.pinnedVersion };
     }
+    case "get_auto_backup_status":
+      return { lastMade: ago(60 * 5), problem: null } satisfies AutoBackupStatus;
     case "restore_backup":
       return {
         workspaces: workspaces.length,

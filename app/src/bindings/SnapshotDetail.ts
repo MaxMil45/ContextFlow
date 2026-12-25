@@ -12,7 +12,11 @@ ownNote: string | null, applications: Array<ApplicationEntry>, monitorCount: num
 /**
  * Saved automatically when switching away or leaving.
  */
-auto: boolean, version: number, 
+auto: boolean, 
+/**
+ * Kept in the history only: a restore uses the version before it.
+ */
+setAside: boolean, version: number, 
 /**
  * RFC 3339.
  */

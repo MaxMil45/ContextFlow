@@ -11,6 +11,10 @@
 //! * otherwise a snapshot marked as an auto-save, which keeps the last note
 //!   and repositories, and which retention counts separately from the
 //!   snapshots you saved on purpose.
+//!
+//! A checkpoint (the save every few minutes while you work) can also catch the
+//! desk halfway to something else. One that looks like it ([`half_gone`]) is
+//! kept in the history, but set aside: restoring still gives the version before.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -354,6 +358,27 @@ pub fn decide(previous: Option<&SnapshotPayload>, captured: &SnapshotPayload) ->
     Decision::Save
 }
 
+/// Whether at least half of the programs saved in `previous` are gone from
+/// `captured`: the desk is then more likely on its way to something else than a
+/// new version of the same one. Programs that were added don't count, nor do
+/// moved windows or changed tabs.
+fn half_gone(previous: &SnapshotPayload, captured: &SnapshotPayload) -> bool {
+    let ids = |p: &SnapshotPayload| -> HashSet<String> {
+        let ids = p.applications.iter().map(|a| a.application_id.clone());
+        ids.collect()
+    };
+    let (before, now) = (ids(previous), ids(captured));
+    let gone = before.difference(&now).count();
+    gone > 0 && gone * 2 >= before.len()
+}
+
+/// Whether the last version saved is this same desk, already set aside.
+fn already_set_aside(db: &Database, workspace: ContextId, captured: &SnapshotPayload) -> bool {
+    let last = db.list_snapshots(workspace).ok();
+    last.and_then(|all| db.get_snapshot(workspace, Some(all.first()?.version)).ok())
+        .is_some_and(|s| s.payload.is_set_aside() && layout(&s.payload) == layout(captured))
+}
+
 /// The newest snapshot to compare with, or `None` when there is none to go by:
 /// nothing was saved yet, or it is damaged (a new save is then worth more than
 /// refusing). Any other error means the database can't be read right now, and
@@ -559,6 +584,20 @@ fn save_inner(
         Decision::Unchanged if note_changed => Decision::Save,
         d => d,
     };
+    // Only for a checkpoint: leaving is deliberate, and what is open then is how
+    // the workspace was left.
+    let set_aside = is_checkpoint
+        && decision == Decision::Save
+        && previous
+            .as_ref()
+            .is_some_and(|s| half_gone(&s.payload, &result.payload));
+    if set_aside {
+        if already_set_aside(db, prev.id, &result.payload) {
+            out.note = Some("Nothing had changed since its last save.".into());
+            return out;
+        }
+        result.payload.set_aside();
+    }
     match decision {
         Decision::NothingOpen => {
             out.note = Some("None of its programs were open, so the last save was kept.".into());
@@ -595,6 +634,12 @@ fn save_inner(
             ) {
                 Ok(snap) => {
                     out.saved_version = Some(snap.version);
+                    if set_aside {
+                        out.note = Some(
+                            "Much of it was closed, so this save is only kept in its history."
+                                .into(),
+                        );
+                    }
                     tracing::info!(workspace = %prev.name, version = snap.version, "auto-saved before leaving");
                     // Auto-saves have their own small allowance; the user's own rules
                     // apply to the rest only when automatic pruning is turned on.
@@ -1088,6 +1133,124 @@ mod tests {
                 !is_display_change_paused(&db, t0 + chrono::Duration::seconds(2)),
                 "is_switch={is_switch}: leaving/switching clears the pending display-change pause"
             );
+        }
+    }
+
+    /// Workspace A, saved with `apps`, active; then a checkpoint of each desk.
+    fn checkpoints(apps: &[&str], desks: &[&[&str]]) -> (Database, ContextId, Vec<AutoSave>) {
+        let mut db = Database::open_in_memory().unwrap();
+        let a = db.create_context("A", None).unwrap().id;
+        db.set_active_context(Some(a)).unwrap();
+        db.create_snapshot(a, desk(apps).payload, cf_core::CaptureStatus::Complete)
+            .unwrap();
+        let saves = desks
+            .iter()
+            .map(|d| {
+                let now = chrono::Utc::now();
+                let cfg = Config::default();
+                save_checkpoint_with(&mut db, &cfg, now, Some(desk(d)), &mut |_| {})
+            })
+            .collect();
+        (db, a, saves)
+    }
+
+    fn desk(apps: &[&str]) -> capture::CaptureResult {
+        let windows = apps.iter().map(|a| window(a, 0, a)).collect();
+        capture::CaptureResult {
+            payload: payload(apps, windows),
+            status: cf_core::CaptureStatus::Complete,
+            warnings: Vec::new(),
+            browser_tabs: Vec::new(),
+            excluded_windows: 0,
+            minimized_windows: 0,
+            windows_failed: false,
+            window_ids: (1..).zip(100..).take(apps.len()).collect(),
+            failed_repos: Vec::new(),
+            unread_browsers: Vec::new(),
+            unread_profiles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_of_a_half_changed_desk_is_not_what_a_restore_gives() {
+        // On the way from A to B: two of A's three programs are gone.
+        let (db, a, saves) = checkpoints(
+            &["code", "chrome", "terminal"],
+            &[&["chrome", "word", "excel"]],
+        );
+        assert_eq!(db.get_snapshot(a, None).unwrap().version, 1);
+        // Nothing is lost: what was open is in the history.
+        assert_eq!(saves[0].saved_version, Some(2));
+        let kept = db.get_snapshot(a, Some(2)).unwrap().payload;
+        assert_eq!(kept.applications.len(), 3);
+        assert_eq!(kept.applications[1].application_id, "word");
+    }
+
+    #[test]
+    fn half_changed_desks_never_push_out_the_good_version_or_repeat() {
+        let (b, c) = (&["chrome", "word"][..], &["chrome", "excel"][..]);
+        let mut desks = vec![b, b];
+        for _ in 0..5 {
+            desks.extend([c, b]);
+        }
+        desks.push(&["code", "chrome", "terminal"]);
+        // Its own version is an automatic one, older than every one set aside.
+        let (mut db, a, saves) =
+            checkpoints(&["code", "chrome"], &[&["code", "chrome", "terminal"]]);
+        assert_eq!(saves[0].saved_version, Some(2));
+        let mut check = |apps: &[&str]| {
+            let now = chrono::Utc::now();
+            save_checkpoint_with(
+                &mut db,
+                &Config::default(),
+                now,
+                Some(desk(apps)),
+                &mut |_| {},
+            )
+            .saved_version
+        };
+        let saved: Vec<_> = desks.iter().map(|d| check(d)).collect();
+        assert_eq!(
+            saved[..3],
+            [Some(3), None, Some(4)],
+            "no copy of the same desk"
+        );
+        assert_eq!(saved.last(), Some(&None), "back to the desk as it was");
+        assert_eq!(db.get_snapshot(a, None).unwrap().version, 2);
+        assert_eq!(
+            db.list_overview(false).unwrap()[0]
+                .latest
+                .as_ref()
+                .unwrap()
+                .version,
+            2
+        );
+    }
+
+    #[test]
+    fn leaving_saves_a_much_changed_desk_as_the_newest() {
+        let (mut db, a, _) = checkpoints(&["code", "chrome"], &[&["chrome", "word"]]);
+        assert_eq!(db.get_snapshot(a, None).unwrap().version, 1);
+        let cfg = Config::default();
+        let now = chrono::Utc::now();
+        let left = Some(desk(&["chrome", "word"]));
+        let out = save_active_with(&mut db, &cfg, None, None, now, left, &mut |_| {});
+        assert_eq!(out.saved_version, Some(3));
+        assert_eq!(db.get_snapshot(a, None).unwrap().version, 3);
+    }
+
+    #[test]
+    fn a_checkpoint_of_an_ordinary_change_is_what_a_restore_gives() {
+        for now in [
+            // One closed, one opened, one swapped, several opened.
+            &["code", "chrome"][..],
+            &["code", "chrome", "terminal", "word"],
+            &["code", "chrome", "word"],
+            &["code", "chrome", "terminal", "word", "excel", "notes"],
+        ] {
+            let (db, a, saves) = checkpoints(&["code", "chrome", "terminal"], &[now]);
+            assert_eq!(saves[0].saved_version, Some(2), "{now:?}");
+            assert_eq!(db.get_snapshot(a, None).unwrap().version, 2, "{now:?}");
         }
     }
 }

@@ -127,7 +127,13 @@ function HistoryRow({
             {entry.captureStatus !== "complete" && ` · ${statusLabel[entry.captureStatus].toLowerCase()}`}
           </span>
         </span>
-        {entry.auto && <span className="tag">Auto</span>}
+        {entry.setAside ? (
+          <span className="tag" title="Much of the workspace was closed when this was saved, so it is only kept here">
+            Set aside
+          </span>
+        ) : (
+          entry.auto && <span className="tag">Auto</span>
+        )}
         {pinned && <Pin size={13} aria-label="Pinned" className="pin-mark" />}
       </button>
       {older !== undefined && (

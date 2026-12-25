@@ -13,6 +13,7 @@ pub(crate) fn short_hash(hash: &str) -> String {
 pub(crate) fn entry_from_summary(s: &SnapshotSummary) -> SnapshotEntry {
     SnapshotEntry {
         auto: false,
+        set_aside: false,
         version: s.version,
         created_at: s.created_at.to_rfc3339(),
         short_hash: short_hash(&s.hash),
@@ -73,6 +74,7 @@ pub(crate) fn detail(s: &Snapshot) -> SnapshotDetail {
     SnapshotDetail {
         entry: SnapshotEntry {
             auto: false,
+            set_aside: p.is_set_aside(),
             version: s.version,
             created_at: s.created_at.to_rfc3339(),
             short_hash: short_hash(&s.hash),
@@ -87,8 +89,9 @@ pub(crate) fn detail(s: &Snapshot) -> SnapshotDetail {
 }
 
 pub(crate) fn summarize(db: &Database, ctx: &Context) -> CmdResult<WorkspaceSummary> {
-    // `list_snapshots` is newest first.
-    let latest = db.list_snapshots(ctx.id)?.first().map(entry_from_summary);
+    let newest = db.newest_version(ctx.id)?;
+    let all = db.list_snapshots(ctx.id)?;
+    let latest = all.iter().find(|s| Some(s.version) == newest);
     Ok(WorkspaceSummary {
         id: ctx.id.to_string(),
         name: ctx.name.clone(),
@@ -97,7 +100,7 @@ pub(crate) fn summarize(db: &Database, ctx: &Context) -> CmdResult<WorkspaceSumm
         is_archived: ctx.is_archived,
         is_trusted: db.is_trusted(ctx.id)?,
         pinned_version: db.pinned_version(ctx.id)?,
-        latest,
+        latest: latest.map(entry_from_summary),
         is_active: db.active_context()? == Some(ctx.id),
         save_mode: db.save_mode(ctx.id)?.into(),
     })

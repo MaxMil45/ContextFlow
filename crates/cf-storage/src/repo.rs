@@ -108,6 +108,11 @@ const CONTEXT_COLS: &str = "id, name, description, created_at, updated_at, is_ar
 const SNAPSHOT_COLS: &str =
     "id, context_id, version_number, created_at, snapshot_hash, capture_status, payload_json";
 
+/// Whether a version was set aside ([`cf_core::SET_ASIDE`]). A damaged payload
+/// was not: it is reported as damaged, as before.
+const IS_SET_ASIDE: &str = "(CASE WHEN json_valid(payload_json)
+    THEN json_extract(payload_json, '$.metadata.set_aside') IS 1 ELSE 0 END)";
+
 pub(crate) fn now() -> DateTime<Utc> {
     // Stored with millisecond precision; truncate so in-memory values round-trip.
     Utc::now().trunc_subsecs(3)
@@ -558,7 +563,8 @@ impl Database {
     /// Every workspace with its approval, pinned version, newest snapshot and
     /// whether it is the active one, in a single query (newest activity first).
     pub fn list_overview(&self, include_archived: bool) -> Result<Vec<ContextOverview>> {
-        let sql = "SELECT c.id, c.name, c.description, c.created_at, c.updated_at, c.is_archived,
+        let sql = format!(
+            "SELECT c.id, c.name, c.description, c.created_at, c.updated_at, c.is_archived,
                           c.is_trusted, c.pinned_version,
                           s.id, s.version_number, s.created_at, s.snapshot_hash, s.capture_status,
                           (c.id = (SELECT value FROM app_state WHERE key = 'active_context')),
@@ -566,11 +572,13 @@ impl Database {
                    FROM contexts c
                    LEFT JOIN context_snapshots s
                      ON s.context_id = c.id
-                    AND s.version_number = (SELECT MAX(version_number)
-                                            FROM context_snapshots WHERE context_id = c.id)
+                    AND s.version_number = (SELECT version_number
+                                            FROM context_snapshots WHERE context_id = c.id
+                                            ORDER BY {IS_SET_ASIDE}, version_number DESC LIMIT 1)
                    WHERE (?1 OR c.is_archived = 0)
-                   ORDER BY c.updated_at DESC, c.name";
-        let mut stmt = self.conn.prepare(sql)?;
+                   ORDER BY c.updated_at DESC, c.name"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([include_archived], |row| {
             let context = row_to_context(row)?;
             let is_trusted = row.get::<_, i64>(6)? != 0;
@@ -920,6 +928,33 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Versions of this workspace kept in the history but not used as its newest
+    /// (see [`cf_core::SET_ASIDE`]).
+    pub fn set_aside_versions(&self, context_id: ContextId) -> Result<HashSet<u32>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT version_number FROM context_snapshots
+             WHERE context_id = ?1 AND {IS_SET_ASIDE}"
+        ))?;
+        let rows = stmt.query_map([context_id.to_string()], |r| r.get::<_, u32>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The version [`Self::get_snapshot`] gives when none is asked for: the
+    /// newest one that was not set aside, or the newest if all of them were.
+    pub fn newest_version(&self, context_id: ContextId) -> Result<Option<u32>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT version_number FROM context_snapshots
+                     WHERE context_id = ?1 ORDER BY {IS_SET_ASIDE}, version_number DESC LIMIT 1"
+                ),
+                [context_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// [`Self::create_snapshot`], recording where the snapshot came from.
     pub fn create_snapshot_as(
         &mut self,
@@ -1037,7 +1072,7 @@ impl Database {
                 .query_row(
                     &format!(
                         "SELECT {SNAPSHOT_COLS} FROM context_snapshots
-                         WHERE context_id = ?1 ORDER BY version_number DESC LIMIT 1"
+                         WHERE context_id = ?1 ORDER BY {IS_SET_ASIDE}, version_number DESC LIMIT 1"
                     ),
                     [context_id.to_string()],
                     RawSnapshot::from_row,
@@ -1052,22 +1087,23 @@ impl Database {
         })
     }
 
-    /// Fetch a snapshot by version, or the latest when `version` is `None`.
+    /// Fetch a snapshot by version, or the latest when `version` is `None`
+    /// (see [`Self::newest_version`]).
     pub fn get_snapshot(&self, context_id: ContextId, version: Option<u32>) -> Result<Snapshot> {
         self.raw_snapshot(context_id, version)?.into_snapshot()
     }
 
     /// Stream the latest snapshots for search without retaining all payloads.
     pub fn visit_latest_snapshots(&self, mut visit: impl FnMut(String, Snapshot)) -> Result<()> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT s.id, s.context_id, s.version_number, s.created_at, s.snapshot_hash,
                     s.capture_status, s.payload_json, c.name
              FROM contexts c JOIN context_snapshots s ON s.id = (
                 SELECT id FROM context_snapshots WHERE context_id = c.id
-                ORDER BY version_number DESC LIMIT 1
+                ORDER BY {IS_SET_ASIDE}, version_number DESC LIMIT 1
              )
-             WHERE c.is_archived = 0 ORDER BY c.updated_at DESC, c.name",
-        )?;
+             WHERE c.is_archived = 0 ORDER BY c.updated_at DESC, c.name"
+        ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let raw = RawSnapshot::from_row(row)?;
@@ -1159,9 +1195,10 @@ impl Database {
     }
 
     /// Go through the versions, newest first, with the screens each was saved
-    /// with, until `visit` returns `false`. Only the screens are read, so many
-    /// versions can be looked through. The last argument tells whether the whole
-    /// version can be read: one that can't is never restored.
+    /// with, until `visit` returns `false`. Versions set aside are passed over.
+    /// Only the screens are read, so many versions can be looked through. The
+    /// last argument tells whether the whole version can be read: one that can't
+    /// is never restored.
     fn visit_layouts(
         &self,
         context_id: ContextId,
@@ -1172,10 +1209,10 @@ impl Database {
             #[serde(default)]
             monitors: Vec<MonitorInfo>,
         }
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT version_number, payload_json FROM context_snapshots
-             WHERE context_id = ?1 ORDER BY version_number DESC",
-        )?;
+             WHERE context_id = ?1 AND NOT {IS_SET_ASIDE} ORDER BY version_number DESC"
+        ))?;
         let mut rows = stmt.query([context_id.to_string()])?;
         while let Some(row) = rows.next()? {
             let Ok(json) = row.get_ref(1)?.as_str() else {
@@ -1200,19 +1237,20 @@ impl Database {
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
     ) -> Result<Vec<SnapshotSummary>> {
-        let (pinned, autos, layouts, all) = with_read_tx(&self.conn, |_| {
+        let (pinned, newest, autos, layouts, all) = with_read_tx(&self.conn, |_| {
             let pinned = self.pinned_version(context_id)?;
+            let newest = self.newest_version(context_id)?;
             let autos = self.auto_versions(context_id)?;
             let layouts = self.newest_per_setup(context_id)?;
             let all = self.list_snapshots(context_id)?;
-            Ok((pinned, autos, layouts, all))
+            Ok((pinned, newest, autos, layouts, all))
         })?;
         // Saves made on purpose and automatic saves are counted separately, so a
         // day of switching never pushes out the versions you chose to keep. The
         // newest AUTO_SAVES_KEPT auto-saves are kept whatever the rules say.
         let (mut manual_rank, mut auto_rank) = (0usize, 0usize);
         let mut out = Vec::new();
-        for (i, s) in all.into_iter().enumerate() {
+        for s in all {
             let is_auto = autos.contains(&s.version);
             let rank = if is_auto {
                 &mut auto_rank
@@ -1223,7 +1261,8 @@ impl Database {
             *rank += 1;
             // Always kept: the latest snapshot, the pinned one and the newest
             // layout for each display setup.
-            if i == 0 || Some(s.version) == pinned || layouts.contains(&s.version) {
+            let version = Some(s.version);
+            if version == newest || version == pinned || layouts.contains(&s.version) {
                 continue;
             }
             // Auto-saves are capped strictly by count: the newest

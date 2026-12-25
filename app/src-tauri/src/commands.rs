@@ -107,11 +107,13 @@ pub async fn list_snapshots(
         let ctx = db.find_context(&workspace)?;
         // Newest first, as storage returns them.
         let autos = db.auto_versions(ctx.id)?;
+        let set_aside = db.set_aside_versions(ctx.id)?;
         Ok(db
             .list_snapshots(ctx.id)?
             .iter()
             .map(|s| SnapshotEntry {
                 auto: autos.contains(&s.version),
+                set_aside: set_aside.contains(&s.version),
                 ..entry_from_summary(s)
             })
             .collect())

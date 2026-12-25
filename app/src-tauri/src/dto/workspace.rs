@@ -64,6 +64,9 @@ pub struct SnapshotEntry {
     /// Saved automatically when switching away or leaving.
     #[serde(default)]
     pub auto: bool,
+    /// Kept in the history only: a restore uses the version before it.
+    #[serde(default)]
+    pub set_aside: bool,
     pub version: u32,
     /// RFC 3339.
     pub created_at: String,

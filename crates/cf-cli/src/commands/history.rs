@@ -14,15 +14,21 @@ pub(crate) fn snapshots(db: &Database, workspace: &str) -> Result<()> {
         println!("'{}' has no snapshots yet.", ctx.name);
     }
     let pinned = db.pinned_version(ctx.id)?;
+    let set_aside = db.set_aside_versions(ctx.id)?;
     for s in list {
         println!(
-            "v{:<5} {}  {:<9} {}{}",
+            "v{:<5} {}  {:<9} {}{}{}",
             s.version,
             s.created_at.format("%Y-%m-%d %H:%M:%S"),
             s.capture_status.as_str(),
             short_hash(&s.hash, 12),
             if pinned == Some(s.version) {
                 "  (pinned)"
+            } else {
+                ""
+            },
+            if set_aside.contains(&s.version) {
+                "  (set aside)"
             } else {
                 ""
             }

@@ -107,6 +107,11 @@ leave rules run, `cf_app::autosave` saves the workspace being left, unless:
 * nothing that matters changed (window titles and capture metadata don't count),
 * *Save the workspace I'm leaving* is off in Settings, or `--no-save` is passed.
 
+The checkpoint every 20 minutes follows the same rules, with one more: when at
+least half of the saved programs are closed, the desk may be on its way to
+something else, so the save is *set aside*. It stays in the history, but is not
+the version a restore picks.
+
 Auto-saves keep the last note and are counted separately by retention: the
 newest five are kept (and the newest for each display setup), and they never push out versions you saved on purpose.
 

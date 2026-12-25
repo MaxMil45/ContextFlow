@@ -375,8 +375,8 @@ fn enter_saved(
             .and_then(|p| db.find_context(&p.to_string()).ok())
             .map(|p| {
                 // Not from `left`: a damaged version is still a version.
-                let saves = db.list_snapshots(p.id).unwrap_or_default();
-                (p.name, saves.first().map(|s| s.version))
+                let newest = db.newest_version(p.id).unwrap_or_default();
+                (p.name, newest)
             }),
     }))
 }

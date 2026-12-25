@@ -20,14 +20,8 @@ use super::{RestoreArgs, RestoreOutcome};
 
 /// The windows open now, as (handle, process id, application id).
 fn open_windows() -> Vec<crate::autosave::OpenWindow> {
-    cf_windows::enumerate_windows()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|w| {
-            let app = cf_engine::application_id(w.executable_path.as_deref()?);
-            Some((w.hwnd, w.process_id, app))
-        })
-        .collect()
+    let open = crate::put_away::open_now();
+    open.into_iter().map(|w| w.id).collect()
 }
 
 /// End the phase that began at `mark` and start timing the next one.
@@ -340,6 +334,11 @@ pub fn restore_workspace(
         office_documents: args.office_documents,
         ..Default::default()
     };
+    if switching {
+        crate::put_away::bring_back(db, ctx.id, &crate::put_away::open_now(), &mut |h| {
+            cf_windows::unminimize_window(h)
+        });
+    }
     // What is open before the new desk comes up: whatever of it the restore
     // doesn't take over isn't this workspace's (see `remember_entry` below).
     let open_before = if switching {
@@ -450,16 +449,55 @@ pub fn restore_workspace(
         let entered = !cancelled && run.overall != cf_core::RestoreStatus::Failed;
         if entered {
             db.set_active_context(Some(ctx.id))?;
+            // Read before `remember_entry` replaces the record. A workspace
+            // whose save failed is left where it is, like its leave rules.
+            let left_desk = was_in.filter(|_| may_close).and_then(|prev| {
+                Some(crate::put_away::Left {
+                    workspace: prev,
+                    saved: db.get_snapshot(prev, None).ok()?.payload,
+                    not_its_own: crate::autosave::open_on_entry(db, prev),
+                })
+            });
             // What was already open and the restore didn't take over (the
             // programs of the workspace just left, say) is not this
             // workspace's: its automatic saves leave it out.
-            let foreign = crate::autosave::foreign_windows(
+            let open_after = crate::put_away::open_now();
+            let handles: Vec<_> = open_after.iter().map(|w| w.id.clone()).collect();
+            let mut foreign = crate::autosave::foreign_windows(
                 &snapshot.payload,
                 &open_before,
                 &run.placed_windows,
-                &open_windows(),
+                &handles,
             );
+            // Its own from last time, even if the version restored (a pinned
+            // one, say) doesn't list them.
+            let own = crate::put_away::windows_of(db, ctx.id);
+            foreign.retain(|w| !own.contains(w));
             crate::autosave::remember_entry(db, ctx.id, &foreign);
+            let rules = args
+                .put_away
+                .as_ref()
+                .map(|capture| crate::put_away::Rules {
+                    capture,
+                    closing: jobs
+                        .iter()
+                        .flat_map(|j| &j.targets)
+                        .map(|t| crate::workspace::normalize_process_stem(&t.process))
+                        .collect(),
+                });
+            let away = crate::put_away::settle(
+                db,
+                ctx.id,
+                left_desk.as_ref(),
+                &run.placed_windows,
+                &foreign,
+                &open_after,
+                rules.as_ref(),
+                &mut |h| cf_windows::minimize_window(h),
+            );
+            if away > 0 {
+                log(&format!("put {away} window(s) of the last workspace away"));
+            }
             // Its start commands, once its programs are back (trusted is checked above).
             let specs = db.workspace_commands(ctx.id).unwrap_or_default().on_enter;
             let limit =

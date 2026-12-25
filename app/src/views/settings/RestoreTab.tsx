@@ -12,6 +12,13 @@ export function RestoreTab({
     <section className="card">
       <h3>Restore</h3>
       <Toggle
+        checked={draft.app.minimizeOnSwitch}
+        onChange={(v) => set((s) => ({ ...s, app: { ...s.app, minimizeOnSwitch: v } }))}
+        hint="When you switch, the windows of the workspace you leave go down to the taskbar, and come back when you switch back. Nothing is closed. Always-on and excluded programs, and windows that aren't clearly part of that workspace, stay where they are."
+      >
+        Minimize the workspace I leave
+      </Toggle>
+      <Toggle
         checked={draft.app.matchDisplaySetup}
         onChange={(v) => set((s) => ({ ...s, app: { ...s.app, matchDisplaySetup: v } }))}
         hint="Capture a workspace once docked and once on the laptop screen: each restore uses the layout made for the screens connected now. A pinned version always wins."

@@ -11,11 +11,11 @@ use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadI
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
     GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos, GWL_EXSTYLE,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWMAXIMIZED,
-    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    MessageBoxW, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindow,
+    ShowWindowAsync, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MB_ICONINFORMATION,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    WINDOWPLACEMENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use cf_core::{DisplayState, Rect};
@@ -192,6 +192,29 @@ fn place_window_inner(
         }
     }
     Ok(true)
+}
+
+/// Minimize `hwnd` without activating another window. The request is posted, so
+/// a window that is not responding can't hold the switch up. Unlike
+/// `place_window`, Windows remembers that it was maximized. A window of a
+/// program running as administrator refuses it: `false`.
+pub fn minimize_window(hwnd: isize) -> bool {
+    // SAFETY: plain Win32 call; a stale handle just fails.
+    unsafe { ShowWindowAsync(hwnd as HWND, SW_SHOWMINNOACTIVE) != 0 }
+}
+
+/// Bring a minimized window back, maximized if it was. Not posted: a placement
+/// that follows must come after it.
+pub fn unminimize_window(hwnd: isize) -> bool {
+    let window = hwnd as HWND;
+    // SAFETY: plain Win32 calls; a stale handle just fails.
+    unsafe {
+        if IsWindow(window) == 0 || IsIconic(window) == 0 || IsHungAppWindow(window) != 0 {
+            return false;
+        }
+        ShowWindow(window, SW_RESTORE);
+        IsIconic(window) == 0
+    }
 }
 
 /// Put `hwnd` above the other windows without activating it. Raising a series

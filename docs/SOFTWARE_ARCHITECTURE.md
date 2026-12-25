@@ -685,6 +685,18 @@ unnoticed for up to half a second.
 > **Could be better.** An event-driven model would place windows the moment
 > they appear and remove the poll delay. See section 12.
 
+### 6.2b Putting the old desk away (`cf_app::put_away`)
+
+Once a switch has entered its workspace, the windows left open are sorted. One
+belongs to the workspace that was left when its program is in that workspace's
+newest version and the window was not already open when that workspace was
+entered; anything else is left alone. The owner of each such window is kept in
+the `app_state` row `switch.windows_of`, and with `minimize_on_switch` the window
+is minimized (never closed). Nothing is minimized after a failed or cancelled
+switch, a failed save of the workspace being left, a dry run, a retry, a
+layout-only restore or a plain Leave. Entering a workspace first brings back the
+windows put away for it, also those its restored version doesn't list.
+
 ### 6.3 Auto-save rules (`cf_app::autosave`)
 
 The workspace you leave is captured, then saved **only if it is worth it**:

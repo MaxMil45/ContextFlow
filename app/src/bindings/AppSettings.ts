@@ -40,4 +40,8 @@ matchDisplaySetup: boolean,
 /**
  * Put open windows of the active workspace back when screens change.
  */
-restoreLayoutOnDisplayChange: boolean, };
+restoreLayoutOnDisplayChange: boolean, 
+/**
+ * After switching, minimize the windows of the workspace being left.
+ */
+minimizeOnSwitch: boolean, };

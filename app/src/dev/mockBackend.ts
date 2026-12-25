@@ -153,6 +153,7 @@ const settings: Settings = {
     checkpointMinutes: 20,
     matchDisplaySetup: true,
     restoreLayoutOnDisplayChange: false,
+    minimizeOnSwitch: true,
   },
   logLevel: "info",
 };

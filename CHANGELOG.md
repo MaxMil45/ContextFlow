@@ -8,6 +8,12 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- **The old desk goes away when you switch**: the windows of the workspace you
+  leave are minimized instead of staying open behind the new ones, and come back
+  when you switch back. Nothing is closed, and always-on and excluded programs,
+  programs a Focus rule is closing, and windows that aren't clearly part of that
+  workspace are left alone. On by default: **Settings → Restore → Minimize the
+  workspace I leave** (`minimize_on_switch` under `[app]` in `config.toml`).
 - **Microsoft Office documents (opt-in, off by default)**: turn on
   **Settings → Capture → Microsoft Office documents (Word, Excel, PowerPoint)**
   (or `office_documents = true` under `[capture]` in `config.toml`) to reopen
@@ -94,6 +100,11 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Changed
 
+- Settings added since 0.2.2 are written to `config.toml` only when they differ
+  from the default. 0.2.2 and older don't start with a setting they don't know;
+  going back to them now works unless you changed one of these: remove
+  `minimize_on_switch`, `restore_layout_on_display_change` and
+  `office_documents` from the file first if you did.
 - A calmer look for the app, the switcher and the notification card: neutral
   greys, thin borders instead of shadows, and colour kept for the main action
   and for status. The app, window and monitor counts moved from three tiles

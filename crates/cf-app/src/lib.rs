@@ -13,6 +13,7 @@ pub mod icons;
 pub mod logging;
 pub mod maintenance;
 pub mod park;
+pub mod put_away;
 pub mod seal;
 pub mod search;
 pub mod service;

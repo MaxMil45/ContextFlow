@@ -62,6 +62,7 @@ fn settings_from(cfg: &Config, start_with_windows: bool) -> Settings {
             checkpoint_minutes: cfg.app.checkpoint_minutes,
             match_display_setup: cfg.app.match_display_setup,
             restore_layout_on_display_change: cfg.app.restore_layout_on_display_change,
+            minimize_on_switch: cfg.app.minimize_on_switch,
         },
         log_level: cfg.logging.level.clone(),
     }
@@ -100,6 +101,7 @@ fn apply_settings(base: &Config, s: &Settings) -> Config {
     cfg.app.checkpoint_minutes = s.app.checkpoint_minutes;
     cfg.app.match_display_setup = s.app.match_display_setup;
     cfg.app.restore_layout_on_display_change = s.app.restore_layout_on_display_change;
+    cfg.app.minimize_on_switch = s.app.minimize_on_switch;
     cfg.logging.level = s.log_level.clone();
     cfg
 }
@@ -614,6 +616,7 @@ mod tests {
         s.retention.auto_prune = true;
         s.timeouts.restore_overall_secs = 300;
         s.app.close_to_tray = true;
+        s.app.minimize_on_switch = false;
         s.log_level = "debug".into();
 
         // A value the screen doesn't edit must survive.

@@ -82,6 +82,8 @@ pub struct AppSettings {
     pub match_display_setup: bool,
     /// Put open windows of the active workspace back when screens change.
     pub restore_layout_on_display_change: bool,
+    /// After switching, minimize the windows of the workspace being left.
+    pub minimize_on_switch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

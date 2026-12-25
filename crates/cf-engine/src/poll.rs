@@ -29,6 +29,9 @@ pub(crate) struct Pending<'a> {
     pub(crate) placed_early: bool,
     /// When its first new window was seen (a started app only).
     pub(crate) first_seen: Option<Instant>,
+    /// Notes carried over when an adapter skipped unsafe or missing items and
+    /// fell back to a plain launch.
+    pub(crate) notes: Vec<String>,
 }
 
 impl<'a> Pending<'a> {
@@ -51,6 +54,7 @@ impl<'a> Pending<'a> {
             wording: &browser::TABS,
             placed_early: false,
             first_seen: None,
+            notes: Vec::new(),
         }
     }
 }
@@ -230,6 +234,7 @@ pub(crate) struct Launch<'a> {
     pub(crate) saved: Vec<&'a WindowState>,
     pub(crate) baseline: HashSet<isize>,
     pub(crate) began: Instant,
+    pub(crate) notes: Vec<String>,
 }
 
 /// The finished applications, and a progress line as each one finishes
@@ -321,6 +326,7 @@ pub(crate) fn place_ready<'a>(
                         .find(|(w, app_id)| {
                             app_id.as_deref() == Some(seq.app.application_id.as_str())
                                 && !seq.known.contains(&w.hwnd)
+                                && w.class_name != "MsoSplash"
                         })
                         .map(|(w, _)| w.hwnd)
                 });
@@ -495,7 +501,10 @@ pub(crate) fn place_ready<'a>(
                     ms: p.last_change.saturating_duration_since(first).as_millis() as u64,
                 });
             }
-            let report = finish(desktop, &p, &current, monitors, opts);
+            let mut report = finish(desktop, &p, &current, monitors, opts);
+            if !p.notes.is_empty() {
+                report.message = format!("{}; {}", report.message, p.notes.join("; "));
+            }
             let report = match &p.tabs {
                 Some(t) => browser::merge_into(report, p.wording, t),
                 None => report,

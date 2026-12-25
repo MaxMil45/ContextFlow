@@ -87,6 +87,9 @@ pub struct RestoreOptions {
     pub layout_only: bool,
     /// Never steal focus or restack windows above what the user is working in.
     pub no_focus: bool,
+    /// Opt-in: reopen saved Microsoft Office (Word, Excel, PowerPoint)
+    /// documents instead of launching the bare app. Off by default.
+    pub office_documents: bool,
 }
 
 impl Default for RestoreOptions {
@@ -104,6 +107,7 @@ impl Default for RestoreOptions {
             env: WorkspaceEnv::default(),
             layout_only: false,
             no_focus: false,
+            office_documents: false,
         }
     }
 }
@@ -285,7 +289,7 @@ pub fn restore(
         }
 
         let tabs = browser::tab_state(app);
-        let folders = editors::editor_work(app);
+        let folders = editors::editor_work(app, desktop, opts);
 
         // A running app is only repositioned. If it has no window on this
         // desktop but is already open on another virtual desktop, leave it
@@ -435,12 +439,13 @@ pub fn restore(
                     began,
                 })
             }
-            (Some(plan), _, _) => launches.push(Launch {
+            (Some(plan), _, folders) => launches.push(Launch {
                 app,
                 plan,
                 saved,
                 baseline: existing,
                 began,
+                notes: folders.map(|f| f.notes).unwrap_or_default(),
             }),
             (None, None, None) => waiting.apps.push(Pending::new(app, saved, existing, false)),
             (None, tabs, folders) => running_work.push(RunningWork {
@@ -500,9 +505,11 @@ pub fn restore(
             }
         };
         match started {
-            Ok(()) => waiting
-                .apps
-                .push(Pending::new(l.app, l.saved, l.baseline, true)),
+            Ok(()) => {
+                let mut pending = Pending::new(l.app, l.saved, l.baseline, true);
+                pending.notes = l.notes;
+                waiting.apps.push(pending);
+            }
             Err(e) => results.push(
                 StepReport {
                     application_id: l.app.application_id.clone(),
@@ -637,8 +644,8 @@ pub fn restore(
             }
             DeferredWork::Folders(f) => {
                 log(&format!(
-                    "starting {} with saved folders",
-                    d.app.application_id
+                    "starting {} with saved {}",
+                    d.app.application_id, f.wording.noun
                 ));
                 let env: &[(String, String)] = if is_env_target(d.app) {
                     &env_pairs

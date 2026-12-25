@@ -112,6 +112,9 @@ pub struct RestoreArgs {
     pub layout_only: bool,
     /// Never steal focus or restack windows above what the user is working in.
     pub no_focus: bool,
+    /// Opt-in: reopen saved Microsoft Office (Word, Excel, PowerPoint)
+    /// documents instead of launching the bare app. Off by default.
+    pub office_documents: bool,
 }
 
 impl RestoreArgs {
@@ -138,6 +141,7 @@ impl RestoreArgs {
             park: None,
             layout_only: false,
             no_focus: false,
+            office_documents: cfg.capture.office_documents,
         }
     }
 }

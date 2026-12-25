@@ -94,6 +94,10 @@ impl<'a> CaptureOptions<'a> {
         repos: &'a [PathBuf],
         notes: Vec<String>,
     ) -> Self {
+        let mut detect = cf_detect::Sources::installed();
+        if cfg.capture.office_documents {
+            detect.office = cf_detect::OfficeSource::Registry;
+        }
         Self {
             only: &[],
             repos,
@@ -104,7 +108,7 @@ impl<'a> CaptureOptions<'a> {
             git_timeout: cfg.timeouts.git(),
             browser: &cfg.browser,
             browser_state_dir: cf_browser::default_state_dir(),
-            detect: cf_detect::Sources::installed(),
+            detect,
         }
     }
 }
@@ -277,7 +281,13 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
             }
 
             if opts.include_windows {
-                attach_open_paths(&mut payload, &handles, &opts.detect, &mut warnings);
+                attach_open_paths(
+                    &mut payload,
+                    &handles,
+                    &opts.detect,
+                    opts.rules,
+                    &mut warnings,
+                );
             }
 
             git_handles
@@ -537,6 +547,7 @@ fn attach_open_paths(
     payload: &mut SnapshotPayload,
     handles: &[isize],
     sources: &cf_detect::Sources,
+    rules: &CaptureConfig,
     warnings: &mut Vec<String>,
 ) {
     if sources.terminal {
@@ -549,12 +560,22 @@ fn attach_open_paths(
         let Some(app) = cf_detect::APPS.iter().find(|a| (a.is_app)(&id)) else {
             continue;
         };
+        let is_office = cf_detect::is_office(app.adapter_id);
         let titles: Vec<(String, isize)> = payload
             .windows
             .iter()
             .zip(handles)
             .filter(|(w, _)| w.application_id == id)
-            .map(|(w, &h)| (w.title.clone(), h))
+            .map(|(w, &h)| {
+                // Never store an Office document path when the user marked its
+                // title as private via `hidden_title_patterns`.
+                let title = if is_office && rules.title_is_hidden(&w.title) {
+                    String::new()
+                } else {
+                    w.title.clone()
+                };
+                (title, h)
+            })
             .collect();
         let windows: Vec<cf_detect::OpenWindow> = titles
             .iter()
@@ -1290,6 +1311,120 @@ mod tests {
         assert_eq!(
             cf_core::hash::content_hash(&a).unwrap(),
             cf_core::hash::content_hash(&b).unwrap()
+        );
+    }
+
+    #[test]
+    fn office_capture_respects_opt_in_setting_and_privacy_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("Report.docx");
+        let secret = dir.path().join("Salary Plan.docx");
+        std::fs::write(&report, b"doc").unwrap();
+        std::fs::write(&secret, b"sec").unwrap();
+
+        let make_payload = |titles: &[&str]| SnapshotPayload {
+            applications: vec![ApplicationState {
+                application_id: "winword".into(),
+                executable_path: r"C:\Apps\WINWORD.EXE".into(),
+                launch_arguments: vec![],
+                working_directory: None,
+                adapter_id: None,
+                adapter_state: serde_json::Value::Null,
+            }],
+            windows: titles
+                .iter()
+                .map(|t| WindowState {
+                    application_id: "winword".into(),
+                    title: (*t).into(),
+                    window_class: Some("OpusApp".into()),
+                    monitor_id: None,
+                    rect: cf_core::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 800,
+                        height: 600,
+                    },
+                    display_state: DisplayState::Normal,
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        // 1. Default config leaves Office detection off (`OfficeSource::Off`).
+        let default_cfg = cf_config::Config::default();
+        let opts_off = CaptureOptions::from_config(&default_cfg, &[], vec![]);
+        assert!(matches!(
+            opts_off.detect.office,
+            cf_detect::OfficeSource::Off
+        ));
+
+        let mut p_off = make_payload(&["Report.docx - Word"]);
+        let mut warnings = Vec::new();
+        attach_open_paths(
+            &mut p_off,
+            &[1],
+            &opts_off.detect,
+            &default_cfg.capture,
+            &mut warnings,
+        );
+        assert_eq!(p_off.applications[0].adapter_id, None);
+        assert!(warnings.is_empty(), "off means no Office warnings");
+
+        // 2. Enabled config turns on Office detection.
+        let mut enabled_cfg = cf_config::Config::default();
+        enabled_cfg.capture.office_documents = true;
+        let opts_on = CaptureOptions::from_config(&enabled_cfg, &[], vec![]);
+        assert!(matches!(
+            opts_on.detect.office,
+            cf_detect::OfficeSource::Registry
+        ));
+
+        // 3. With mock MRU: matches clear document, skips hidden-title private
+        //    document without leaking its path, and warns on unsaved window.
+        let mru = |p: &std::path::Path| {
+            format!("[F00000000][T01DB4A1234567890][O00000000]*{}", p.display())
+        };
+        let sources = cf_detect::Sources {
+            office: cf_detect::OfficeSource::Mock {
+                word: vec![mru(&report), mru(&secret)],
+                excel: vec![],
+                powerpoint: vec![],
+            },
+            ..Default::default()
+        };
+        let rules = CaptureConfig {
+            hidden_title_patterns: vec!["salary".into()],
+            office_documents: true,
+            ..Default::default()
+        };
+        let mut p = make_payload(&[
+            "Report.docx - Word",
+            "Salary Plan.docx - Word",
+            "Document1 - Word",
+        ]);
+        let mut warnings = Vec::new();
+        attach_open_paths(&mut p, &[1, 2, 3], &sources, &rules, &mut warnings);
+        assert_eq!(
+            p.applications[0].adapter_id.as_deref(),
+            Some(cf_detect::WORD)
+        );
+        let (_, state) = cf_detect::saved(
+            p.applications[0].adapter_id.as_deref(),
+            &p.applications[0].adapter_state,
+        )
+        .unwrap();
+        assert_eq!(
+            state.windows[0].path.as_deref(),
+            Some(report.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            state.windows[1].path, None,
+            "hidden title must not store document path"
+        );
+        assert_eq!(state.windows[2].path, None, "unsaved Document1");
+        assert_eq!(
+            warnings,
+            vec!["Word: the document for 1 window(s) could not be worked out; they will reopen without one"]
         );
     }
 }

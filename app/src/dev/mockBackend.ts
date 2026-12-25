@@ -137,6 +137,7 @@ const settings: Settings = {
     excludedTitlePatterns: [],
     alwaysOn: ["spotify"],
     hiddenTitlePatterns: [],
+    officeDocuments: false,
   },
   browser: { captureTabs: true, excludedUrlPatterns: [], maxTabsPerWindow: 50 },
   retention: { keepLast: 20, maxAgeDays: null, autoPrune: false },

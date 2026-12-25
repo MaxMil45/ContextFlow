@@ -100,8 +100,13 @@ pub fn remove(payload: &SnapshotPayload, what: &[Removal]) -> Result<SnapshotPay
     folders.dedup();
     for (app, window) in folders {
         let a = app_mut(&mut out, app)?;
-        let (_, mut state) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
+        let (adapter, mut state) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
             .ok_or_else(|| anyhow!("'{app}' has no saved folders"))?;
+        let what = if cf_detect::is_office(adapter.adapter_id) {
+            "document"
+        } else {
+            "folder"
+        };
         let w = state
             .windows
             .get_mut(window)
@@ -131,7 +136,7 @@ pub fn remove(payload: &SnapshotPayload, what: &[Removal]) -> Result<SnapshotPay
             }
         }
         a.adapter_state = updated;
-        notes.push(format!("Removed the folder '{name}' from {app}"));
+        notes.push(format!("Removed the {what} '{name}' from {app}"));
     }
 
     let mut repos = BTreeSet::new();

@@ -25,8 +25,11 @@ use crate::{window_app_id, Desktop, RestoreOptions};
 pub(crate) struct OpenItem {
     /// Command-line arguments that open it.
     pub args: Vec<String>,
-    /// The name its window title shows, to tell whether it is already open.
-    pub name: Option<String>,
+    /// Lowercased names its window title may show, to tell whether it is already open.
+    pub match_names: Vec<String>,
+    /// Optional deduplication key (lowercased path for Office documents) so the
+    /// same document is never opened twice in one restore.
+    pub dedup_key: Option<String>,
     /// The saved window's title, to find its saved position.
     pub window_title: String,
     /// Its place among the app's saved windows (the adapter keeps one entry
@@ -65,9 +68,18 @@ impl EditorWork {
     }
 }
 
-/// The saved folders, solutions or projects to reopen for `app`, if it carries any.
-pub(crate) fn editor_work(app: &ApplicationState) -> Option<EditorWork> {
+/// The saved folders, solutions, projects or documents to reopen for `app`, if it carries any.
+pub(crate) fn editor_work(
+    app: &ApplicationState,
+    desktop: &dyn Desktop,
+    opts: &RestoreOptions,
+) -> Option<EditorWork> {
     let (editor, state) = cf_detect::saved(app.adapter_id.as_deref(), &app.adapter_state)?;
+    // Office document restoration is opt-in; when off, behave identically to a plain app.
+    let is_office = cf_detect::is_office(editor.adapter_id);
+    if is_office && !opts.office_documents {
+        return None;
+    }
     // The saved state must belong to the program it is attached to. Otherwise a
     // workspace that pairs, say, `notepad.exe` with the Windows Terminal state
     // would start the terminal launcher, or hand an editor's command-line
@@ -80,6 +92,7 @@ pub(crate) fn editor_work(app: &ApplicationState) -> Option<EditorWork> {
         cf_detect::VISUAL_STUDIO => &crate::browser::SOLUTIONS,
         cf_detect::JETBRAINS => &crate::browser::PROJECTS,
         cf_detect::NOTEPADPP => &crate::browser::FILES,
+        cf_detect::WORD | cf_detect::EXCEL | cf_detect::POWERPOINT => &crate::browser::DOCUMENTS,
         _ => &crate::browser::FOLDERS,
     };
     let mut items = Vec::new();
@@ -96,9 +109,30 @@ pub(crate) fn editor_work(app: &ApplicationState) -> Option<EditorWork> {
             ));
             continue;
         }
+        // Check that saved Office documents still exist on disk before passing
+        // them to Word/Excel/PowerPoint (which would otherwise show a modal error).
+        if is_office && !desktop.file_exists(path) {
+            notes.push(format!(
+                "a saved {} no longer exists and was skipped",
+                wording.singular
+            ));
+            continue;
+        }
+        let mut match_names = Vec::new();
+        if let Some(n) = w.name.as_deref() {
+            match_names.push(n.to_lowercase());
+        }
+        if is_office {
+            for n in cf_detect::office::match_names_for_path(path) {
+                if !match_names.contains(&n) {
+                    match_names.push(n);
+                }
+            }
+        }
         items.push(OpenItem {
             args: (editor.open_args)(path, &w.tabs),
-            name: w.name.clone(),
+            match_names,
+            dedup_key: is_office.then(|| path.to_lowercase()),
             window_title: w.window_title.clone(),
             saved_index,
         });
@@ -174,6 +208,7 @@ pub(crate) fn plan_windows<'a>(
         .map(|n| n.to_lowercase())
         .collect();
     let mut used_saved = vec![false; saved.len()];
+    let mut queued_keys: HashSet<String> = HashSet::new();
     let mut opened = 0usize;
     // Windows that can't be told apart by name: the open ones are matched to
     // saved places, and the saved windows left over are the ones to reopen.
@@ -191,13 +226,15 @@ pub(crate) fn plan_windows<'a>(
                 None => index < current_titles.len(),
             }
         } else {
-            window
-                .name
-                .as_deref()
-                .is_some_and(|n| open_names.contains(&n.to_lowercase()))
+            window.match_names.iter().any(|n| open_names.contains(n))
         };
         if already_open {
             continue;
+        }
+        if let Some(key) = &window.dedup_key {
+            if !queued_keys.insert(key.clone()) {
+                continue;
+            }
         }
 
         let geometry = if work.counted && saved.len() == work.saved_windows {

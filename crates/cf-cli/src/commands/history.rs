@@ -78,8 +78,14 @@ pub(crate) fn show(db: &Database, workspace: &str, version: Option<u32>, json: b
         println!("  {:<24} {}", a.application_id, a.executable_path);
     }
     for a in &p.applications {
-        if let Some((_, state)) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state) {
-            println!("\nFolders in {}:", a.application_id);
+        if let Some((adapter, state)) = cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)
+        {
+            let heading = if cf_detect::is_office(adapter.adapter_id) {
+                "Documents"
+            } else {
+                "Folders"
+            };
+            println!("\n{heading} in {}:", a.application_id);
             // A terminal window has one for each tab.
             for path in (state.windows.iter()).flat_map(|w| w.path.iter().chain(&w.tabs)) {
                 println!("  {path}");

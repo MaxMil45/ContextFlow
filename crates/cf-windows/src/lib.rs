@@ -28,6 +28,8 @@ mod lock;
 #[cfg(windows)]
 mod processes;
 #[cfg(windows)]
+mod registry;
+#[cfg(windows)]
 mod shells;
 #[cfg(windows)]
 mod text;
@@ -753,6 +755,35 @@ fn set_new_console(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     cmd.creation_flags(CREATE_NEW_CONSOLE);
+}
+
+/// Immediate subkey names under `HKCU\<subkey>` (read-only, bounded).
+/// Always empty off Windows.
+pub fn enum_hkcu_subkeys(subkey: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        registry::enum_hkcu_subkeys(subkey)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = subkey;
+        Vec::new()
+    }
+}
+
+/// `(name, value)` pairs for `REG_SZ` values directly under `HKCU\<subkey>`
+/// (read-only, bounded; non-string and oversized values are skipped).
+/// Always empty off Windows.
+pub fn read_hkcu_string_values(subkey: &str) -> Vec<(String, String)> {
+    #[cfg(windows)]
+    {
+        registry::read_hkcu_string_values(subkey)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = subkey;
+        Vec::new()
+    }
 }
 
 /// Start `exe` as an independent process (no shell, no inherited console) and

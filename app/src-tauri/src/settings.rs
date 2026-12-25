@@ -119,6 +119,12 @@ pub async fn get_hotkey_status(state: State<'_, AppState>) -> CmdResult<HotkeySt
     Ok(HotkeyStatusDto {
         capture: s.capture,
         switcher: s.switcher,
+        workspaces: (s.workspaces.into_iter())
+            .map(|(workspace_id, message)| WorkspaceHotkeyProblem {
+                workspace_id,
+                message,
+            })
+            .collect(),
     })
 }
 
@@ -148,6 +154,15 @@ pub async fn save_settings(
         let hotkey_changed = next.app.capture_hotkey != old.capture_hotkey
             || next.app.switcher_hotkey != old.switcher_hotkey;
         if hotkey_changed {
+            let db = open(&state.paths.db)?;
+            for (new, old) in [
+                (&next.app.capture_hotkey, &old.capture_hotkey),
+                (&next.app.switcher_hotkey, &old.switcher_hotkey),
+            ] {
+                if new != old {
+                    crate::hotkey::check_for_app(&db, new)?;
+                }
+            }
             let status =
                 crate::hotkey::register(&app, &next.app.capture_hotkey, &next.app.switcher_hotkey);
             // Only a shortcut you just changed can stop the save; one that was already
@@ -401,6 +416,7 @@ pub async fn restore_backup(
             tracing::info!("restoring a backup: {m}")
         })?;
         crate::shell::refresh_tray(&app);
+        crate::hotkey::refresh(&app);
         Ok(Some(RestoredBackup {
             workspaces: done.workspaces as u32,
             previous: done.previous.map(|p| p.display().to_string()),

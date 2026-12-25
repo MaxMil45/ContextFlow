@@ -17,6 +17,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_workspace_env.sql"),
     #[cfg(windows)]
     "-- 0011: protect workspace environments with Windows DPAPI in this transaction",
+    #[cfg(not(windows))]
+    "-- 0011: nothing to do here; it keeps the numbers of later migrations the same",
+    include_str!("../migrations/0012_workspace_hotkey.sql"),
 ];
 
 pub fn run(conn: &mut Connection, initial: i64) -> Result<()> {

@@ -103,6 +103,7 @@ pub(crate) fn summarize(db: &Database, ctx: &Context) -> CmdResult<WorkspaceSumm
         latest: latest.map(entry_from_summary),
         is_active: db.active_context()? == Some(ctx.id),
         save_mode: db.save_mode(ctx.id)?.into(),
+        hotkey: db.hotkey(ctx.id)?,
     })
 }
 
@@ -118,6 +119,7 @@ pub(crate) fn summary_from_overview(o: &cf_storage::ContextOverview) -> Workspac
         latest: o.latest.as_ref().map(entry_from_summary),
         is_active: o.is_active,
         save_mode: o.save_mode.into(),
+        hotkey: o.hotkey.clone(),
     }
 }
 

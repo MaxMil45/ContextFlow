@@ -42,6 +42,7 @@ fn main() {
         "compare_snapshots",
         "get_settings",
         "get_hotkey_status",
+        "record_hotkey",
         "save_settings",
         "get_browser_status",
         "install_browser_integration",

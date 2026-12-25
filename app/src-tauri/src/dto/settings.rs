@@ -304,4 +304,15 @@ pub struct CompareResult {
 pub struct HotkeyStatusDto {
     pub capture: Option<String>,
     pub switcher: Option<String>,
+    /// Only the workspaces whose shortcut isn't working.
+    pub workspaces: Vec<WorkspaceHotkeyProblem>,
+}
+
+/// Why a workspace's own shortcut isn't working.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct WorkspaceHotkeyProblem {
+    pub workspace_id: String,
+    pub message: String,
 }

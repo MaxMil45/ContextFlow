@@ -1162,7 +1162,7 @@ if any app needs attention, else `success`.
 
 | Table | Holds |
 |---|---|
-| `contexts` | Workspaces: name (unique, case-insensitive), archived, trusted, pinned version, version counter, save mode, cleanup rules (JSON), start/stop commands (JSON). |
+| `contexts` | Workspaces: name (unique, case-insensitive), archived, trusted, pinned version, version counter, save mode, cleanup rules (JSON), start/stop commands (JSON), own keyboard shortcut. |
 | `context_snapshots` | Snapshots: number, time, hash, capture status, origin, **canonical payload JSON**. Immutable (trigger). |
 | `restore_runs`, `restore_steps` | History: one run per restore, one step per app, plus per-phase timings (`component_type = 'phase'`) and the first-window time (`'milestone'`). The newest 50 runs per snapshot are kept. |
 | `context_events` | The timeline: switch, restore, leave, park, resume. The newest 1,000 are kept. |
@@ -1170,7 +1170,7 @@ if any app needs attention, else `success`.
 
 ### 9.4 Migrations
 
-Nine numbered SQL migrations, applied in order; the database's
+Twelve numbered SQL migrations, applied in order; the database's
 `user_version` says which have run. A database newer than the code is
 **refused** rather than opened.
 

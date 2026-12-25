@@ -18,4 +18,8 @@ isActive: boolean,
 /**
  * What happens to it when you switch away from it or leave it.
  */
-saveMode: SaveMode, };
+saveMode: SaveMode, 
+/**
+ * The key combination that opens it from anywhere; `null` when it has none.
+ */
+hotkey: string | null, };

@@ -130,6 +130,7 @@ pub fn run() {
             review::compare_snapshots,
             settings::get_settings,
             settings::get_hotkey_status,
+            hotkey::record_hotkey,
             settings::save_settings,
             settings::get_browser_status,
             settings::install_browser_integration,

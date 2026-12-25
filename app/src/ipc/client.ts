@@ -131,8 +131,13 @@ export const api = {
   resetWorkspaceIcon: (workspace: string) => call<IconUpdate>("reset_workspace_icon", { workspace }),
 
   /** Change name and description together; desktop icons follow a rename. */
-  updateWorkspace: (workspace: string, name: string, description: string | null) =>
-    call<WorkspaceUpdate>("update_workspace", { workspace, name, description }),
+  updateWorkspace: (
+    workspace: string,
+    name: string,
+    description: string | null,
+    /** The shortcut that opens it from anywhere; "" for none. Left out: kept as it is. */
+    hotkey?: string,
+  ) => call<WorkspaceUpdate>("update_workspace", { workspace, name, description, hotkey }),
 
   /** What happens to the workspace when you switch away: save, save and tell me, or keep as captured. */
   setSaveMode: (workspace: string, mode: SaveMode) => call<WorkspaceSummary>("set_save_mode", { workspace, mode }),
@@ -251,6 +256,10 @@ export const api = {
   getSettings: () => call<Settings>("get_settings"),
   /** Which global shortcuts work; a message for each one that is taken. */
   getHotkeyStatus: () => call<HotkeyStatusDto>("get_hotkey_status"),
+  /** While on, a ContextFlow shortcut pressed in this window goes to `onHotkeyRecorded` instead of acting. */
+  recordHotkey: (on: boolean) => call<void>("record_hotkey", { on }),
+  onHotkeyRecorded: (handler: (keys: string) => void): Promise<UnlistenFn> =>
+    listen<string>("hotkey://recorded", (e) => handler(e.payload)),
   saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
   getBrowserStatus: () => call<BrowserStatus>("get_browser_status"),
   installBrowserIntegration: () => call<BrowserStatus>("install_browser_integration"),

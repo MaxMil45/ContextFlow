@@ -13,7 +13,9 @@ import {
   type WorkspaceUpdate,
 } from "../ipc/client";
 import { plural } from "../format";
-import { ErrorBanner, Spinner } from "./ui";
+import { HotkeyField } from "./settingsControls";
+import { ErrorBanner, Notice, Spinner } from "./ui";
+import { useCommand } from "../hooks";
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
 
@@ -53,6 +55,8 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       // Escape while an input method is composing cancels that, not the dialog.
       if (e.isComposing) return;
+      // While a shortcut is being recorded, every key belongs to its box.
+      if ((e.target as Element | null)?.closest?.(".hotkey-box.recording")) return;
       if (e.key === "Escape" && !latest.current.busy) {
         e.stopPropagation();
         latest.current.onClose();
@@ -149,7 +153,7 @@ export function ConfirmDialog({
   );
 }
 
-/** Name and description together. A rename also renames the desktop icon. */
+/** Name, description and shortcut together. A rename also renames the desktop icon. */
 export function EditWorkspaceDialog({
   workspace,
   onSaved,
@@ -161,15 +165,29 @@ export function EditWorkspaceDialog({
 }) {
   const [name, setName] = useState(workspace.name);
   const [description, setDescription] = useState(workspace.description ?? "");
+  const savedHotkey = workspace.hotkey ?? "";
+  const [hotkey, setHotkey] = useState(savedHotkey);
+  const status = useCommand(() => api.getHotkeyStatus(), []);
+  const problem = status.data?.workspaces.find((w) => w.workspaceId === workspace.id)?.message;
   const { busy, error, run } = useAction(onClose);
-  const unchanged = name.trim() === workspace.name && description.trim() === (workspace.description ?? "");
+  const unchanged =
+    name.trim() === workspace.name &&
+    description.trim() === (workspace.description ?? "") &&
+    hotkey === savedHotkey;
   const tooLong = description.trim().length > 500;
 
   function submit(e: FormEvent) {
     e.preventDefault();
     if (unchanged || !name.trim() || tooLong) return;
     void run(async () =>
-      onSaved(await api.updateWorkspace(workspace.id, name.trim(), description.trim() || null)),
+      onSaved(
+        await api.updateWorkspace(
+          workspace.id,
+          name.trim(),
+          description.trim() || null,
+          hotkey === savedHotkey ? undefined : hotkey,
+        ),
+      ),
     );
   }
 
@@ -198,6 +216,16 @@ export function EditWorkspaceDialog({
           />
           {tooLong && <span className="small" style={{ color: "var(--bad)" }}>At most 500 characters.</span>}
         </label>
+        <div className="field">
+          <span className="field-label">Shortcut</span>
+          <HotkeyField value={hotkey} label="Shortcut" reset={null} onChange={setHotkey} disabled={busy} />
+          <span className="muted small">
+            Press it anywhere in Windows to switch to this workspace, as if you had chosen it in the switcher.
+            {!workspace.isTrusted && " It works once you have approved the workspace."}
+            {workspace.isArchived && " It works once the workspace is out of the archive."}
+          </span>
+          {problem && hotkey === savedHotkey && <Notice tone="warn">{problem}</Notice>}
+        </div>
         <p className="muted small">Snapshots, the pinned version and its desktop icon are kept.</p>
         {error && <ErrorBanner error={error} />}
         <div className="modal-actions">

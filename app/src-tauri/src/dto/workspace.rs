@@ -22,6 +22,8 @@ pub struct WorkspaceSummary {
     pub is_active: bool,
     /// What happens to it when you switch away from it or leave it.
     pub save_mode: SaveMode,
+    /// The key combination that opens it from anywhere; `null` when it has none.
+    pub hotkey: Option<String>,
 }
 
 /// What happens to a workspace when you switch away from it or leave it.

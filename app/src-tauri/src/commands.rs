@@ -441,20 +441,37 @@ pub async fn cancel_restore(state: State<'_, AppState>) -> CmdResult<bool> {
 
 #[tauri::command]
 pub async fn update_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
     name: String,
     description: Option<String>,
+    // Leave out to keep the shortcut as it is; empty for none.
+    hotkey: Option<String>,
 ) -> CmdResult<WorkspaceUpdate> {
     let path = state.paths.db.clone();
     blocking(move || {
         let db = open(&path)?;
+        let id = db.find_context(&workspace)?.id;
+        let old_hotkey = db.hotkey(id)?;
+        // The shortcut first: if it can't be used, nothing is changed.
+        if let Some(hotkey) = &hotkey {
+            crate::hotkey::set_for_workspace(&app, &db, id, hotkey)?;
+        }
         let out = cf_app::workspace::rename_workspace(
             &db,
             &workspace,
             &name,
             Some(description.as_deref()),
-        )?;
+        )
+        .inspect_err(|_| {
+            if hotkey.is_some() {
+                let old = old_hotkey.as_deref().unwrap_or_default();
+                if let Err(e) = crate::hotkey::set_for_workspace(&app, &db, id, old) {
+                    tracing::warn!("could not put the old shortcut back: {}", e.message);
+                }
+            }
+        })?;
         tracing::info!("workspace edited from the app");
         Ok(WorkspaceUpdate {
             workspace: summarize(&db, &out.workspace)?,
@@ -522,6 +539,7 @@ pub async fn list_restore_runs(
 
 #[tauri::command]
 pub async fn set_workspace_archived(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
     archived: bool,
@@ -531,6 +549,7 @@ pub async fn set_workspace_archived(
         let db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
         db.set_archived(ctx.id, archived)?;
+        crate::hotkey::refresh(&app);
         summarize(&db, &db.find_context(&ctx.id.to_string())?)
     })
     .await
@@ -540,6 +559,7 @@ pub async fn set_workspace_archived(
 /// its desktop icons to the Recycle Bin. The UI asks first.
 #[tauri::command]
 pub async fn delete_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
     delete_shortcuts: Option<bool>,
@@ -554,6 +574,7 @@ pub async fn delete_workspace(
             delete_shortcuts.unwrap_or(false),
         )?;
         tracing::info!(workspace = %out.workspace_name, "workspace deleted from the app");
+        crate::hotkey::refresh(&app);
         Ok(DeleteOutcome {
             shortcuts_removed: out
                 .shortcuts_removed
@@ -668,6 +689,7 @@ pub async fn get_trust_review(
 /// dialog, after the user has seen the list from [`get_trust_review`].
 #[tauri::command]
 pub async fn approve_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace: String,
     allow_network: Option<bool>,
@@ -680,6 +702,7 @@ pub async fn approve_workspace(
         cf_app::trust::approve(&db, &workspace, allow_network.unwrap_or(false))
             .map_err(|e| CommandError::new(ErrorCode::Conflict, format!("{e:#}")))?;
         tracing::info!(workspace = %ctx.name, "workspace approved from the app");
+        crate::hotkey::refresh(&app);
         summarize(&db, &ctx)
     })
     .await

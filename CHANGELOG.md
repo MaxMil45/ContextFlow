@@ -6,6 +6,15 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A keyboard shortcut for a workspace**: give a workspace its own key
+  combination in **Edit name, description and shortcut…** (F2) and press it from
+  anywhere in Windows to switch to it, exactly as if you had picked it in the
+  switcher. Off until you set one. ContextFlow says so if the combination is
+  already used by another workspace, by its own shortcuts or by another program.
+  An imported workspace arrives without one.
+
 ### Fixed
 
 - **The automatic save no longer replaces a workspace with a half-changed

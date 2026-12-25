@@ -78,6 +78,8 @@ pub struct ContextOverview {
     pub latest: Option<SnapshotSummary>,
     pub is_active: bool,
     pub save_mode: SaveMode,
+    /// The key combination that opens it from anywhere, if one is set.
+    pub hotkey: Option<String>,
 }
 
 /// Result of re-hashing a stored snapshot.
@@ -568,7 +570,7 @@ impl Database {
                           c.is_trusted, c.pinned_version,
                           s.id, s.version_number, s.created_at, s.snapshot_hash, s.capture_status,
                           (c.id = (SELECT value FROM app_state WHERE key = 'active_context')),
-                          c.save_mode
+                          c.save_mode, c.hotkey
                    FROM contexts c
                    LEFT JOIN context_snapshots s
                      ON s.context_id = c.id
@@ -595,6 +597,7 @@ impl Database {
             };
             let is_active = row.get::<_, Option<bool>>(13)?.unwrap_or(false);
             let save_mode = SaveMode::parse(&row.get::<_, String>(14)?);
+            let hotkey: Option<String> = row.get(15)?;
             Ok((
                 context,
                 is_trusted,
@@ -602,11 +605,12 @@ impl Database {
                 latest,
                 is_active,
                 save_mode,
+                hotkey,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (context, is_trusted, pinned_version, latest, is_active, save_mode) = row?;
+            let (context, is_trusted, pinned_version, latest, is_active, save_mode, hotkey) = row?;
             let latest = match latest {
                 None => None,
                 Some((id, version, created_at, hash, status)) => Some(SnapshotSummary {
@@ -624,6 +628,7 @@ impl Database {
                 latest,
                 is_active,
                 save_mode,
+                hotkey,
             });
         }
         Ok(out)
@@ -688,6 +693,32 @@ impl Database {
             ))),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The key combination that opens this workspace from anywhere, if one is set.
+    pub fn hotkey(&self, id: ContextId) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT hotkey FROM contexts WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound(format!("no workspace with id {id}")))
+    }
+
+    /// Set the key combination that opens this workspace; `None` or blank clears it.
+    /// Whether it is a usable combination is for the caller to check.
+    pub fn set_hotkey(&self, id: ContextId, hotkey: Option<&str>) -> Result<()> {
+        let hotkey = hotkey.map(str::trim).filter(|h| !h.is_empty());
+        let n = self.conn.execute(
+            "UPDATE contexts SET hotkey = ?1 WHERE id = ?2",
+            params![hotkey, id.to_string()],
+        )?;
+        if n == 0 {
+            return Err(StorageError::NotFound(format!("no workspace with id {id}")));
+        }
+        Ok(())
     }
 
     /// What happens to the workspace when you switch away from it or leave it.

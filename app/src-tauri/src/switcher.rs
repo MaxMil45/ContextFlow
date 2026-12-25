@@ -266,13 +266,20 @@ pub async fn quick_switch(
     note: Option<String>,
 ) -> CmdResult<()> {
     let _ = state; // the task below fetches its own handle; this only ensures the state exists
+    start_switch(&app, target, note);
+    Ok(())
+}
+
+/// Switch to the workspace with id `target` in the background and report on the
+/// on-screen card. Does nothing while such a switch is already running.
+pub fn start_switch(app: &AppHandle, target: String, note: Option<String>) {
     if let Some(w) = app.get_webview_window(LABEL) {
-        dismiss(&app, &w);
+        dismiss(app, &w);
     }
     // Atomically claim the switch slot before showing the toast or spawning,
     // so a double Enter/click never clobbers an in-flight switch or its guard.
     if SWITCHING.swap(true, Ordering::SeqCst) {
-        return Ok(());
+        return;
     }
     struct SwitchingGuard;
     impl Drop for SwitchingGuard {
@@ -281,6 +288,7 @@ pub async fn quick_switch(
         }
     }
     let switching_guard = SwitchingGuard;
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _switching_guard = switching_guard;
         crate::overlay::show(
@@ -345,5 +353,4 @@ pub async fn quick_switch(
             }
         }
     });
-    Ok(())
 }

@@ -219,6 +219,12 @@ export function WorkspaceView({
                 {workspace.description ??
                   (workspace.latest ? `Last saved ${relativeTime(workspace.latest.createdAt)}` : "Nothing saved yet")}
                 {workspace.pinnedVersion !== null && ` · Pinned to v${workspace.pinnedVersion}`}
+                {workspace.hotkey && (
+                  <>
+                    {" · "}
+                    <Kbd>{workspace.hotkey}</Kbd>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -271,7 +277,7 @@ export function WorkspaceView({
                     Create desktop icon
                   </MenuItem>
                   <MenuItem icon={Pencil} hint="F2" close={close} onSelect={() => setDialog("rename")}>
-                    Edit name and description…
+                    Edit name, description and shortcut…
                   </MenuItem>
                   <MenuItem icon={FileDown} close={close} onSelect={() => setDialog("export")}>
                     Export…

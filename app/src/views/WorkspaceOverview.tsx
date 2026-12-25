@@ -204,7 +204,10 @@ export function CaptureCard({
           <Notice onDismiss={() => setReport(undefined)}>
             Saved v{report.snapshot.version}
             {report.identicalToPrevious && " (identical to the previous version)"}.
+            {report.entered && ` ${report.entered}`}
             {report.pinnedVersion !== null && ` Restore still uses pinned v${report.pinnedVersion}.`}
+            {report.leftOutWindows > 0 &&
+              ` Left out ${plural(report.leftOutWindows, "window")} of other workspaces.`}
             {report.autoPruned.length > 0 && ` Removed ${plural(report.autoPruned.length, "old snapshot")}.`}
           </Notice>
           {report.warnings.length > 0 && (

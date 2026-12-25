@@ -1,6 +1,7 @@
 import { Camera, Layers, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { CloseDialog } from "./components/CloseDialog";
 import { NewWorkspaceDialog } from "./components/dialogs";
 import { Palette, type PaletteCommand } from "./components/Palette";
 import { Empty, ErrorBanner, SkeletonText, ToastProvider, useToast } from "./components/ui";
@@ -70,6 +71,8 @@ function Shell() {
   const [creating, setCreating] = useState(false);
   const [palette, setPalette] = useState(false);
   const [help, setHelp] = useState(false);
+  /** The window was closed for the first time: ask whether to stay in the tray. */
+  const [closeAsked, setCloseAsked] = useState(false);
   /** After a restart: the workspace to offer to bring back. */
   const [recoverId, setRecoverId] = useState<string>();
   const recovering = recoverId ? workspaces.data?.find((w) => w.id === recoverId) : undefined;
@@ -216,6 +219,7 @@ function Shell() {
           }
         })
         .catch(() => {});
+    api.onCloseAsked(() => setCloseAsked(true)).then(keep);
     take();
     api.onUiPending(take).then(keep);
     // A quick capture (shortcut or tray) saved a snapshot: show the new version.
@@ -485,6 +489,9 @@ function Shell() {
           }}
           onClose={() => setRecoverId(undefined)}
         />
+      )}
+      {closeAsked && (
+        <CloseDialog switcherHotkey={settings.data?.app.switcherHotkey} onClose={() => setCloseAsked(false)} />
       )}
     </div>
   );

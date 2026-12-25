@@ -134,6 +134,14 @@ fn saved_message(report: &crate::dto::CaptureReport, workspace: &str) -> (String
     if report.identical_to_previous {
         body.push_str(" (same as the last version)");
     }
+    match report.left_out_windows {
+        0 => {}
+        1 => body.push_str(". 1 window of another workspace left out"),
+        n => body.push_str(&format!(". {n} windows of other workspaces left out")),
+    }
+    if let Some(entered) = &report.entered {
+        body.push_str(&format!(". {}", entered.trim_end_matches('.')));
+    }
     if !report.warnings.is_empty() {
         body.push_str(&format!(
             ". {} warning(s): open ContextFlow to see them",
@@ -216,6 +224,7 @@ fn run(app: &AppHandle) -> CmdResult<(String, crate::dto::CaptureReport)> {
             unminimize: false,
             dry_run: false,
             allow_empty: false,
+            other_windows: cf_app::put_away::OtherWindows::LeaveOut,
         },
         &capturing,
     )?;

@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 
 use cf_cleanup::TargetResult;
-use cf_config::Config;
+use cf_config::{CaptureConfig, Config};
 use cf_core::{Context, ContextId, Snapshot};
 use cf_engine::RestoreRun;
 
@@ -110,6 +110,10 @@ pub struct RestoreArgs {
     /// nothing is saved, closed, launched, or added, and the active workspace
     /// stays as it is.
     pub layout_only: bool,
+    /// After a switch, minimize the windows of the workspace being left that the
+    /// new one didn't take over, except those these settings leave out of
+    /// captures (`None` = leave them where they are). See [`crate::put_away`].
+    pub put_away: Option<CaptureConfig>,
     /// Never steal focus or restack windows above what the user is working in.
     pub no_focus: bool,
     /// Opt-in: reopen saved Microsoft Office (Word, Excel, PowerPoint)
@@ -140,6 +144,7 @@ impl RestoreArgs {
             save_before_leaving: Some(cfg.clone()),
             park: None,
             layout_only: false,
+            put_away: cfg.app.minimize_on_switch.then(|| cfg.capture.clone()),
             no_focus: false,
             office_documents: cfg.capture.office_documents,
         }

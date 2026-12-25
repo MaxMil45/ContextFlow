@@ -15,7 +15,7 @@ use cf_core::{ApplicationState, CaptureStatus, DisplayState, SnapshotPayload, Wi
 pub const HIDDEN_TITLE: &str = "(hidden)";
 
 /// Shell / system processes whose windows are never part of a workspace.
-const BUILTIN_EXCLUDED_PROCESSES: &[&str] = &[
+pub(crate) const BUILTIN_EXCLUDED_PROCESSES: &[&str] = &[
     "textinputhost",
     "searchhost",
     "shellexperiencehost",

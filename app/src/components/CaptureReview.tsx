@@ -32,6 +32,8 @@ export function CaptureReview({
   const [loadError, setLoadError] = useState<CommandError>();
   const [apps, setApps] = useState<Set<string>>(new Set());
   const [repos, setRepos] = useState<Set<string>>(new Set());
+  /** Windows of other workspaces ticked to be saved here too. */
+  const [others, setOthers] = useState<Set<string>>(new Set());
   const [note, setNote] = useState("");
   const [unminimize, setUnminimize] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -64,6 +66,7 @@ export function CaptureReview({
         unminimize,
         only: [...apps],
         repos: [...repos],
+        includeWindows: [...others],
       });
       onSaved(report);
       onClose();
@@ -73,7 +76,7 @@ export function CaptureReview({
     }
   }
 
-  const nothing = apps.size === 0 && repos.size === 0;
+  const nothing = apps.size === 0 && repos.size === 0 && others.size === 0;
 
   return (
     <Modal title={`Capture “${label}”`} onClose={onClose} busy={saving}>
@@ -119,6 +122,27 @@ export function CaptureReview({
                     </ul>
                   </details>
                 )}
+              </div>
+            ))}
+            {found.otherWindows.length > 0 && (
+              <>
+                <h4>From other workspaces</h4>
+                <p className="muted small">Still open from another workspace. Tick one to save it here too.</p>
+              </>
+            )}
+            {found.otherWindows.map((w) => (
+              <div className="review-item" key={w.key}>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={others.has(w.key)}
+                    onChange={() => toggle(others, setOthers, w.key)}
+                    disabled={saving}
+                  />
+                  <AppIcon applicationId={w.applicationId} />
+                  <span title={w.applicationId}>{w.title || friendlyAppName(w.applicationId)}</span>
+                  <span className="muted small">belongs to “{w.workspace}”</span>
+                </label>
               </div>
             ))}
             {found.repositories.length > 0 && <h4>Git repositories</h4>}

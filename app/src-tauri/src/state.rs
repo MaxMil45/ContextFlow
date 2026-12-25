@@ -32,6 +32,16 @@ pub struct AppState {
     _log_guard: Option<cf_app::logging::WorkerGuard>,
 }
 
+/// Whether this app runs on its own database or settings (`CONTEXTFLOW_DB` /
+/// `CONTEXTFLOW_CONFIG`), beside the ones ContextFlow normally uses. What there
+/// is only one of per user then stays the normal one's: the pipe, the browser
+/// connection and starting with Windows.
+pub fn separate_data() -> bool {
+    ["CONTEXTFLOW_DB", "CONTEXTFLOW_CONFIG"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
+}
+
 impl AppState {
     /// Resolve the same config, database and log locations as the CLI, honouring
     /// `CONTEXTFLOW_CONFIG` and `CONTEXTFLOW_DB`, so both front ends share data.

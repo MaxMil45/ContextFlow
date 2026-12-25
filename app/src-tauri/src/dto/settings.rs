@@ -82,6 +82,8 @@ pub struct AppSettings {
     pub match_display_setup: bool,
     /// Put open windows of the active workspace back when screens change.
     pub restore_layout_on_display_change: bool,
+    /// After switching, minimize the windows of the workspace being left.
+    pub minimize_on_switch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -211,12 +213,27 @@ pub struct DiscoveredApp {
     pub folder_count: u32,
 }
 
+/// An open window that belongs to another workspace.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct OtherWindow {
+    /// Names it in `CaptureRequest.includeWindows`.
+    pub key: String,
+    pub application_id: String,
+    pub title: String,
+    /// The workspace it belongs to.
+    pub workspace: String,
+}
+
 /// What a capture would save right now, to choose from before saving.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct CaptureDiscovery {
     pub apps: Vec<DiscoveredApp>,
+    /// Left out unless picked.
+    pub other_windows: Vec<OtherWindow>,
     pub repositories: Vec<super::RepositoryEntry>,
     pub monitor_count: u32,
     pub warnings: Vec<String>,

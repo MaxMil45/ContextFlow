@@ -30,6 +30,16 @@ fn normalize_process(p: &str) -> String {
     p.strip_suffix(".exe").map(str::to_string).unwrap_or(p)
 }
 
+// Versions up to 0.2.2 refuse a file with a key they don't know, and then don't
+// start. So a key added since is written only when it isn't at its default: going
+// back to an older version keeps working unless that setting was changed.
+fn is_on(value: &bool) -> bool {
+    *value
+}
+fn is_off(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -68,7 +78,11 @@ pub struct AppConfig {
     pub match_display_setup: bool,
     /// Automatically put open windows of the active workspace back when screens
     /// settle into a display setup that has a saved layout. Off by default.
+    #[serde(skip_serializing_if = "is_off")]
     pub restore_layout_on_display_change: bool,
+    /// After switching, minimize the windows of the workspace being left.
+    #[serde(skip_serializing_if = "is_on")]
+    pub minimize_on_switch: bool,
 }
 
 impl Default for AppConfig {
@@ -83,6 +97,7 @@ impl Default for AppConfig {
             checkpoint_minutes: 20,
             match_display_setup: true,
             restore_layout_on_display_change: false,
+            minimize_on_switch: true,
         }
     }
 }
@@ -115,6 +130,7 @@ pub struct CaptureConfig {
     /// Save and reopen open Microsoft Office documents (Word, Excel, PowerPoint)
     /// by matching window titles against Office's recent-documents list in the
     /// registry. Off by default.
+    #[serde(skip_serializing_if = "is_off")]
     pub office_documents: bool,
 }
 
@@ -451,6 +467,9 @@ match_display_setup = true
 # Put open windows of the active workspace back when screens change and settle
 # into a setup that has a saved layout. Off by default.
 restore_layout_on_display_change = false
+# After switching, minimize the windows of the workspace you left (nothing is
+# closed; they come back when you switch back).
+minimize_on_switch = true
 
 [logging]
 level = "info"
@@ -471,6 +490,26 @@ mod tests {
     #[test]
     fn template_equals_defaults() {
         assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
+    }
+
+    /// 0.2.2 and older refuse keys they don't know and then don't start.
+    #[test]
+    fn keys_added_since_0_2_2_are_written_only_when_changed() {
+        let new = [
+            "minimize_on_switch",
+            "restore_layout_on_display_change",
+            "office_documents",
+        ];
+        let text = Config::default().to_toml().unwrap();
+        for key in new {
+            assert!(!text.contains(key), "{key}");
+            assert!(TEMPLATE.contains(key), "{key}");
+        }
+        let mut cfg = Config::default();
+        cfg.app.minimize_on_switch = false;
+        cfg.app.restore_layout_on_display_change = true;
+        cfg.capture.office_documents = true;
+        assert_eq!(Config::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);
     }
 
     #[test]

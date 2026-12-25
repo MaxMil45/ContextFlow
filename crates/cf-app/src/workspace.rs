@@ -10,7 +10,9 @@ use cf_config::Config;
 use cf_core::{CleanupConfig, Context, ContextId, Snapshot, SnapshotPayload};
 use cf_storage::{Database, StorageError};
 
+use crate::autosave::OpenWindow;
 use crate::capture::{self, CaptureOptions};
+use crate::put_away::{self, OtherWindows};
 use crate::session;
 
 /// Returned when a capture found nothing to save and `allow_empty` was false.
@@ -64,6 +66,8 @@ pub struct CaptureSaveRequest {
     pub unminimize: bool,
     pub dry_run: bool,
     pub allow_empty: bool,
+    /// Windows that belong to another workspace (see [`crate::put_away`]).
+    pub other_windows: OtherWindows,
 }
 
 /// The result of [`capture_and_save`].
@@ -77,12 +81,35 @@ pub struct CaptureSaveOutcome {
     pub warnings: Vec<String>,
     pub excluded_windows: usize,
     pub minimized_windows: usize,
+    /// Windows not saved because they belong to another workspace.
+    pub left_out_windows: usize,
     pub browser_tabs: Vec<(String, usize, usize)>,
     /// Set when a pinned version differs from the newly saved version.
     pub pinned_version: Option<u32>,
     pub auto_pruned: Vec<u32>,
     /// Normalized `--only` list, useful for reporting missing apps.
     pub normalized_only: Vec<String>,
+    /// Set when this save is what put you in the workspace.
+    pub entered: Option<EnteredBySave>,
+}
+
+/// A save put you in its workspace (see [`enter_saved`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnteredBySave {
+    pub workspace: String,
+    /// The workspace you were in, and its newest version if it has one.
+    pub left: Option<(String, Option<u32>)>,
+}
+
+impl std::fmt::Display for EnteredBySave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "You are now in “{}”.", self.workspace)?;
+        match &self.left {
+            Some((left, Some(v))) => write!(f, " “{left}” keeps its last save (v{v})."),
+            Some((left, None)) => write!(f, " “{left}” has nothing saved yet."),
+            None => Ok(()),
+        }
+    }
 }
 
 impl CaptureSaveOutcome {
@@ -142,7 +169,15 @@ pub fn capture_and_save_locked(
 
     let only_explicit = req.only.is_some();
     let only = req.only.map(normalize_app_names).unwrap_or_default();
-    let no_programs_chosen = only_explicit && only.is_empty();
+    // The programs of windows picked from another workspace are captured too;
+    // `leave_out_others` takes their other windows out again.
+    let picked = req.other_windows.picked_apps();
+    let no_programs_chosen = only_explicit && only.is_empty() && picked.is_empty();
+    let capture_only: Vec<String> = if only_explicit {
+        only.iter().cloned().chain(picked).collect()
+    } else {
+        Vec::new()
+    };
 
     let notes: Vec<String> = req
         .note
@@ -154,7 +189,7 @@ pub fn capture_and_save_locked(
     let defaults = CaptureOptions::from_config(cfg, &repos, notes);
     let include_windows = defaults.include_windows;
     let mut result = capture::capture(CaptureOptions {
-        only: &only,
+        only: &capture_only,
         unminimize: req.unminimize,
         include_windows: include_windows && !no_programs_chosen,
         ..defaults
@@ -169,6 +204,16 @@ pub fn capture_and_save_locked(
         )
         .into());
     }
+
+    let open = put_away::open_now();
+    let sorted = put_away::leave_out_others(
+        db,
+        ctx.id,
+        &mut result,
+        &open,
+        &req.other_windows,
+        only_explicit.then_some(only.as_slice()),
+    );
 
     // Still record monitors on repo-only / no-windows captures when window capture
     // is enabled in config, so display-matching does not pass over this snapshot.
@@ -193,7 +238,12 @@ pub fn capture_and_save_locked(
             })
             .cloned()
             .collect();
-        let (message, cli_reason) = if !only.is_empty() {
+        let (message, cli_reason) = if !sorted.others.is_empty() {
+            (
+                "The only windows open belong to other workspaces, so nothing was saved.",
+                "the only windows open belong to other workspaces (--include-other-workspaces saves them too)",
+            )
+        } else if !only.is_empty() {
             (
                 "None of the programs you picked are open any more, so nothing was saved.",
                 "none of the programs given with --only is open",
@@ -231,21 +281,19 @@ pub fn capture_and_save_locked(
             warnings: result.warnings,
             excluded_windows: result.excluded_windows,
             minimized_windows: result.minimized_windows,
+            left_out_windows: sorted.others.len(),
             browser_tabs: result.browser_tabs,
             pinned_version: None,
             auto_pruned: Vec::new(),
             normalized_only: only,
+            entered: None,
         });
     }
 
     let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
     let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);
 
-    // Saving what is open while in no workspace activates this one so the next
-    // switch saves it before leaving (consistent between GUI and CLI).
-    if db.active_context()?.is_none() {
-        db.set_active_context(Some(ctx.id))?;
-    }
+    let entered = enter_saved(db, &ctx, &snap, &sorted.kept, &open)?;
 
     let auto_pruned = if cfg.retention.auto_prune {
         let policy = crate::maintenance::retention_policy(cfg).unwrap_or_default();
@@ -264,11 +312,73 @@ pub fn capture_and_save_locked(
         warnings: result.warnings,
         excluded_windows: result.excluded_windows,
         minimized_windows: result.minimized_windows,
+        left_out_windows: sorted.others.len(),
         browser_tabs: result.browser_tabs,
         pinned_version,
         auto_pruned,
         normalized_only: only,
+        entered,
     })
+}
+
+/// After a save you asked for: the desk is now `ctx`'s, so you are in `ctx`,
+/// whether it is new or had versions before. If you stayed in the workspace you
+/// were in, its next automatic save would put this desk over its own.
+///
+/// That workspace is not saved here (what is open is no longer its desk) and
+/// keeps its newest version. This is not a switch: no Focus rules, no start or
+/// stop commands, and no window is touched.
+///
+/// A save without any program (repositories only, or empty) says nothing about
+/// the desk, so it only counts when you are in no workspace.
+fn enter_saved(
+    db: &Database,
+    ctx: &Context,
+    saved: &Snapshot,
+    kept: &[OpenWindow],
+    open: &[put_away::Open],
+) -> Result<Option<EnteredBySave>> {
+    let was_in = db.active_context()?;
+    if was_in == Some(ctx.id) {
+        put_away::adopt(db, ctx.id, kept, open, false, None);
+        return Ok(None);
+    }
+    if was_in.is_some() && saved.payload.applications.is_empty() {
+        return Ok(None);
+    }
+    let left = match was_in {
+        Some(prev) => latest_snapshot(db, prev).unwrap_or_default(),
+        None => None,
+    };
+    db.set_active_context(Some(ctx.id))?;
+    // Read before `adopt` replaces the record of the windows open on entry.
+    let left_desk = left.as_ref().map(|s| put_away::Left {
+        workspace: s.context_id,
+        saved: s.payload.clone(),
+        not_its_own: crate::autosave::open_on_entry(db, s.context_id),
+    });
+    put_away::adopt(db, ctx.id, kept, open, true, left_desk.as_ref());
+    // The history of where you were. A failure costs only that.
+    let _ = crate::park::resumed(db, ctx.id);
+    if was_in.is_some() {
+        let _ = db.record_event(
+            cf_storage::EventKind::Switch,
+            Some(ctx.id),
+            was_in,
+            Some(saved.version),
+            None,
+        );
+    }
+    Ok(Some(EnteredBySave {
+        workspace: ctx.name.clone(),
+        left: was_in
+            .and_then(|p| db.find_context(&p.to_string()).ok())
+            .map(|p| {
+                // Not from `left`: a damaged version is still a version.
+                let saves = db.list_snapshots(p.id).unwrap_or_default();
+                (p.name, saves.first().map(|s| s.version))
+            }),
+    }))
 }
 
 /// Result of [`rename_workspace`].
@@ -589,6 +699,7 @@ mod tests {
                 unminimize: false,
                 dry_run: false,
                 allow_empty: true,
+                other_windows: OtherWindows::LeaveOut,
             },
         ) {
             Ok(_) => panic!("capture_and_save must fail while RESTORE_LOCK is held"),
@@ -644,6 +755,7 @@ mod tests {
                 unminimize: false,
                 dry_run: false,
                 allow_empty: false,
+                other_windows: OtherWindows::LeaveOut,
             },
         ) {
             Ok(out) => out,
@@ -659,6 +771,140 @@ mod tests {
             Some(ctx.id),
             "first-run capture activates the workspace"
         );
+    }
+
+    /// A desk with one window per (handle, program), as a snapshot, a capture
+    /// and the list of open windows.
+    fn desk(windows: &[(isize, &str)]) -> (capture::CaptureResult, Vec<put_away::Open>) {
+        let mut payload = SnapshotPayload::default();
+        let mut open = Vec::new();
+        for (hwnd, app) in windows {
+            payload.applications.push(cf_core::ApplicationState {
+                application_id: (*app).into(),
+                executable_path: format!("C:\\{app}.exe"),
+                launch_arguments: Vec::new(),
+                working_directory: None,
+                adapter_id: None,
+                adapter_state: serde_json::Value::Null,
+            });
+            payload.windows.push(cf_core::WindowState {
+                application_id: (*app).into(),
+                title: (*app).into(),
+                window_class: None,
+                monitor_id: None,
+                rect: cf_core::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                },
+                display_state: cf_core::DisplayState::Normal,
+            });
+            open.push(put_away::Open {
+                id: (*hwnd, *hwnd as u32, (*app).into()),
+                title: (*app).into(),
+                state: cf_core::DisplayState::Normal,
+            });
+        }
+        let captured = capture::CaptureResult {
+            payload,
+            status: cf_core::CaptureStatus::Complete,
+            warnings: Vec::new(),
+            browser_tabs: Vec::new(),
+            excluded_windows: 0,
+            minimized_windows: 0,
+            window_ids: windows.iter().map(|(h, _)| (*h, *h as u32)).collect(),
+            windows_failed: false,
+            failed_repos: Vec::new(),
+            unread_browsers: Vec::new(),
+            unread_profiles: Vec::new(),
+        };
+        (captured, open)
+    }
+
+    /// The part of a manual save after the capture, with everything ticked
+    /// except the windows in `unticked`.
+    fn save_desk(
+        db: &mut Database,
+        ctx: &Context,
+        windows: &[(isize, &str)],
+        unticked: &[(isize, &str)],
+    ) -> Option<EnteredBySave> {
+        let all: Vec<_> = windows.iter().chain(unticked).copied().collect();
+        let (ticked, _) = desk(windows);
+        let (_, open) = desk(&all);
+        let kept: Vec<OpenWindow> = open[..windows.len()].iter().map(|w| w.id.clone()).collect();
+        let snap = db
+            .create_snapshot(ctx.id, ticked.payload, ticked.status)
+            .unwrap();
+        enter_saved(db, ctx, &snap, &kept, &open).unwrap()
+    }
+
+    fn programs(db: &Database, ctx: &Context) -> (u32, Vec<String>) {
+        let s = db.get_snapshot(ctx.id, None).unwrap();
+        let apps = s.payload.applications.into_iter();
+        (s.version, apps.map(|a| a.application_id).collect())
+    }
+
+    /// Rearrange the desk while in A, save it as B, switch away: the desk must
+    /// go to B, and A must keep what it had. The same for a B with versions.
+    #[test]
+    fn saving_the_desk_as_another_workspace_never_lands_in_the_one_you_were_in() {
+        for b_has_versions in [false, true] {
+            let mut db = Database::open_in_memory().unwrap();
+            let a = db.create_context("A", None).unwrap();
+            let b = db.create_context("B", None).unwrap();
+            // Would run if a save counted as a switch.
+            db.set_trusted(a.id, true).unwrap();
+            db.set_trusted(b.id, true).unwrap();
+            if b_has_versions {
+                let (old, _) = desk(&[(8, "excel")]);
+                db.create_snapshot(b.id, old.payload, old.status).unwrap();
+            }
+            let first = save_desk(&mut db, &a, &[(1, "chrome"), (2, "code")], &[]).unwrap();
+            assert_eq!(first.to_string(), "You are now in “A”.");
+
+            // Chrome stays for B, code is A's and unticked, word is new.
+            let now = [(1, "chrome"), (3, "word")];
+            let entered = save_desk(&mut db, &b, &now, &[(2, "code")]).unwrap();
+            assert_eq!(
+                entered.to_string(),
+                "You are now in “B”. “A” keeps its last save (v1)."
+            );
+            assert_eq!(db.active_context().unwrap(), Some(b.id));
+            let of_a = put_away::windows_of(&db, a.id);
+            assert_eq!(of_a.iter().map(|w| w.0).collect::<Vec<_>>(), [2]);
+
+            // The next switch, to A, saves what is open now first.
+            let (captured, _) = desk(&[(1, "chrome"), (2, "code"), (3, "word"), (4, "notes")]);
+            let saved = crate::autosave::save_active_with(
+                &mut db,
+                &Config::default(),
+                Some(a.id),
+                None,
+                Utc::now(),
+                Some(captured),
+                &mut |_| {},
+            );
+            assert_eq!(saved.from.as_deref(), Some("B"));
+            assert!(saved.saved_version.is_some());
+            assert_eq!(programs(&db, &b).1, ["chrome", "word", "notes"]);
+            assert_eq!(programs(&db, &a), (1, vec!["chrome".into(), "code".into()]));
+        }
+    }
+
+    #[test]
+    fn a_save_without_programs_or_into_the_same_workspace_enters_nothing() {
+        let mut db = Database::open_in_memory().unwrap();
+        let a = db.create_context("A", None).unwrap();
+        let b = db.create_context("B", None).unwrap();
+        save_desk(&mut db, &a, &[(1, "code")], &[]).unwrap();
+        assert_eq!(
+            save_desk(&mut db, &a, &[(1, "code"), (2, "word")], &[]),
+            None
+        );
+        assert_eq!(save_desk(&mut db, &b, &[], &[(1, "code")]), None);
+        assert_eq!(db.active_context().unwrap(), Some(a.id));
     }
 
     #[test]

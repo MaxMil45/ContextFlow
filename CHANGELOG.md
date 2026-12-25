@@ -8,6 +8,12 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- **The old desk goes away when you switch**: the windows of the workspace you
+  leave are minimized instead of staying open behind the new ones, and come back
+  when you switch back. Nothing is closed, and always-on and excluded programs,
+  programs a Focus rule is closing, and windows that aren't clearly part of that
+  workspace are left alone. On by default: **Settings → Restore → Minimize the
+  workspace I leave** (`minimize_on_switch` under `[app]` in `config.toml`).
 - **Microsoft Office documents (opt-in, off by default)**: turn on
   **Settings → Capture → Microsoft Office documents (Word, Excel, PowerPoint)**
   (or `office_documents = true` under `[capture]` in `config.toml`) to reopen
@@ -26,6 +32,10 @@ All notable changes to ContextFlow are recorded here. The format follows
   (including the layout matching your current screens) without launching closed
   apps, reopening tabs or folders, auto-saving, running Focus rules or commands,
   or changing the active workspace.
+- **Closing the window asks once** whether ContextFlow should keep running in the
+  tray, so the switcher shortcut and the automatic saves keep working. The answer
+  is the existing **Keep running in the tray** setting. It isn't asked if that
+  setting is on, or after you change it in Settings.
 - **Restore a backup**: Settings → Your data → **Restore a backup…**, or
   `contextflow restore-backup FILE --yes`, replaces your data with a backup.
   A copy of what you have now is kept first, and it also works when the
@@ -43,6 +53,14 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **Saving the desk as another workspace puts you in it.** You used to stay in
+  the workspace you were in, so the next switch saved the new desk over it. That
+  one now keeps its last save, and the message says where you are. The same goes
+  for `contextflow capture`. Rules, commands and windows are left alone. A save
+  without any programs doesn't change where you are.
+- An app started on a separate data folder (`CONTEXTFLOW_DB` or
+  `CONTEXTFLOW_CONFIG`) no longer changes the installed app's browser connection
+  or its start with Windows.
 - Every update that changes the database first makes a copy of it as it is then.
   A damaged copy, or an old one from an update you undid, used to stand in its
   way. Copies already there are never replaced.
@@ -94,6 +112,17 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Changed
 
+- Saving a workspace yourself leaves out windows a switch left open that belong
+  to another workspace. The capture review lists them unticked, a quick save
+  says how many it left out, and `contextflow capture` has
+  `--include-other-workspaces`. A window that can't clearly be tied to another
+  workspace is saved as before. What you do save stays in the workspace's
+  automatic saves.
+- Settings added since 0.2.2 are written to `config.toml` only when they differ
+  from the default. 0.2.2 and older don't start with a setting they don't know;
+  going back to them now works unless you changed one of these: remove
+  `minimize_on_switch`, `restore_layout_on_display_change` and
+  `office_documents` from the file first if you did.
 - A calmer look for the app, the switcher and the notification card: neutral
   greys, thin borders instead of shadows, and colour kept for the main action
   and for status. The app, window and monitor counts moved from three tiles

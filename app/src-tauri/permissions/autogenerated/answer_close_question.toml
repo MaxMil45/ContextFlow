@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-answer-close-question"
+description = "Enables the answer_close_question command without any pre-configured scope."
+commands.allow = ["answer_close_question"]
+
+[[permission]]
+identifier = "deny-answer-close-question"
+description = "Denies the answer_close_question command without any pre-configured scope."
+commands.deny = ["answer_close_question"]

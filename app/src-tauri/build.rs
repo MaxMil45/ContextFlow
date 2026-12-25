@@ -56,6 +56,7 @@ fn main() {
         "apply_retention",
         "refresh_tray_menu",
         "take_ui_action",
+        "answer_close_question",
         "health_check",
         "save_diagnostics",
         "current_toast",

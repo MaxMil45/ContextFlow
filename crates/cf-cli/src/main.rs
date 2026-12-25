@@ -85,6 +85,10 @@ pub(crate) enum Command {
         /// become the version the next switch restores.
         #[arg(long)]
         allow_empty: bool,
+        /// Also save windows left open by a switch that belong to another
+        /// workspace. Without it they are left out and counted.
+        #[arg(long)]
+        include_other_workspaces: bool,
     },
 
     /// Reopen a workspace's applications and put their windows back.
@@ -545,6 +549,7 @@ fn run(
             unminimize,
             dry_run,
             allow_empty,
+            include_other_workspaces,
         } => commands::capture_cmd::capture_cmd(
             db,
             cfg,
@@ -556,6 +561,7 @@ fn run(
             unminimize,
             dry_run,
             allow_empty,
+            include_other_workspaces,
         ),
         Command::Cleanup(cmd) => {
             commands::cleanup::cleanup_cmd(db, cmd, &cfg.capture.normalized_always_on())

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Result};
 
+use cf_app::put_away::OtherWindows;
 use cf_app::workspace::{capture_and_save, CaptureSaveRequest, EmptyCapture};
 use cf_config::Config;
 use cf_storage::Database;
@@ -22,6 +23,7 @@ pub(crate) fn capture_cmd(
     unminimize: bool,
     dry_run: bool,
     allow_empty: bool,
+    include_other_workspaces: bool,
 ) -> Result<()> {
     let only = if no_windows {
         Some(Vec::new())
@@ -43,6 +45,11 @@ pub(crate) fn capture_cmd(
             unminimize,
             dry_run,
             allow_empty,
+            other_windows: if include_other_workspaces {
+                OtherWindows::IncludeAll
+            } else {
+                OtherWindows::LeaveOut
+            },
         },
     ) {
         Ok(out) => out,
@@ -116,6 +123,12 @@ pub(crate) fn capture_cmd(
             out.excluded_windows
         );
     }
+    if out.left_out_windows > 0 {
+        println!(
+            "  ({} window(s) left out: they belong to other workspaces. Use --include-other-workspaces to save them too)",
+            out.left_out_windows
+        );
+    }
     for w in &out.warnings {
         eprintln!("  warning: {w}");
     }
@@ -164,6 +177,10 @@ pub(crate) fn capture_cmd(
             ""
         }
     );
+
+    if let Some(entered) = &out.entered {
+        println!("{entered}");
+    }
 
     if let Some(pinned) = out.pinned_version {
         println!(

@@ -119,21 +119,18 @@ pub fn remember_entry(db: &Database, workspace: ContextId, foreign: &[OpenWindow
     }
 }
 
-/// The windows [`remember_entry`] recorded for `workspace` (none if the last
+/// The windows [`remember_entry`] recorded for `workspace` (`None` if the last
 /// workspace entered was another one, or the record can't be read).
-fn open_on_entry(db: &Database, workspace: ContextId) -> HashSet<OpenWindow> {
-    let Some(value) = db
+pub(crate) fn open_on_entry(db: &Database, workspace: ContextId) -> Option<HashSet<OpenWindow>> {
+    let value = db
         .state_value(ENTERED_WITH)
         .ok()
         .flatten()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    else {
-        return HashSet::new();
-    };
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())?;
     if value["workspace"].as_str() != Some(workspace.to_string().as_str()) {
-        return HashSet::new();
+        return None;
     }
-    serde_json::from_value(value["windows"].clone()).unwrap_or_default()
+    serde_json::from_value(value["windows"].clone()).ok()
 }
 
 /// Take the `foreign` windows (see [`foreign_windows`]) out of an automatic
@@ -548,7 +545,7 @@ fn save_inner(
     leave_out_foreign(
         &mut result.payload,
         &result.window_ids,
-        open_on_entry(db, prev.id),
+        open_on_entry(db, prev.id).unwrap_or_default(),
     );
     // After that, because these are the workspace's own tabs.
     capture::keep_unread_tabs(
@@ -955,12 +952,12 @@ mod tests {
         let a = db.create_context("A", None).unwrap();
         let b = db.create_context("B", None).unwrap();
         remember_entry(&db, b.id, &[w(2, "chrome")]);
-        assert_eq!(open_on_entry(&db, b.id), set(&[w(2, "chrome")]));
-        assert!(open_on_entry(&db, a.id).is_empty());
+        assert_eq!(open_on_entry(&db, b.id), Some(set(&[w(2, "chrome")])));
+        assert!(open_on_entry(&db, a.id).is_none());
         // Entering another workspace replaces the record.
         remember_entry(&db, a.id, &[w(3, "code")]);
-        assert!(open_on_entry(&db, b.id).is_empty());
-        assert_eq!(open_on_entry(&db, a.id), set(&[w(3, "code")]));
+        assert!(open_on_entry(&db, b.id).is_none());
+        assert_eq!(open_on_entry(&db, a.id), Some(set(&[w(3, "code")])));
         // A record in an older shape is ignored, not misread.
         db.set_state_value(
             ENTERED_WITH,
@@ -970,7 +967,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(open_on_entry(&db, a.id).is_empty());
+        assert!(open_on_entry(&db, a.id).is_none());
     }
 
     #[test]

@@ -480,6 +480,34 @@ pub fn place_window_quiet(hwnd: isize, rect: Rect, state: DisplayState) -> Resul
     }
 }
 
+/// Minimize a window without giving another one the focus, keeping whether it
+/// was maximized. Never closes it. `false` if it is gone.
+pub fn minimize_window(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        control::minimize_window(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Bring a minimized window back as it was, maximized or not. `false` if it is
+/// gone, not minimized or not responding.
+pub fn unminimize_window(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        control::unminimize_window(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
 /// Put a window above the others without activating it (see
 /// `control::raise_window`).
 pub fn raise_window(hwnd: isize) -> Result<()> {

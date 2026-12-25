@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { DeleteWorkspaceDialog, TrustDialog } from "./components/dialogs";
+import { CaptureReview } from "./components/CaptureReview";
+import { CaptureCard } from "./views/WorkspaceOverview";
 import { KeepDialog } from "./components/KeepDialog";
 import { ResumeDialog } from "./components/ResumeDialog";
 import { api, type RestoreReport, type Settings } from "./ipc/client";
@@ -186,6 +188,63 @@ describe("Dialogs", () => {
     rerender(dialog({ ...snapshot, version: snapshot.version + 1 }));
     await user.click(screen.getByRole("button", { name: "Save without 1" }));
     expect(remove).toHaveBeenCalledWith(spider.id, snapshot.version, expect.anything());
+  });
+
+  it("lists windows of another workspace unticked, and saves only the ticked ones", async () => {
+    const other = (key: string, title: string) => ({ key, applicationId: "chrome", title, workspace: "Uni" });
+    vi.spyOn(api, "discoverCapture").mockResolvedValue({
+      apps: [{ applicationId: "code", windowCount: 1, windowTitles: ["main.rs"], tabCount: 0, folderCount: 0 }],
+      otherWindows: [other("1:10:chrome", "Essay"), other("2:10:chrome", "Library")],
+      repositories: [],
+      monitorCount: 1,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+    });
+    const capture = vi.spyOn(api, "capture").mockRejectedValue({ code: "conflict", message: "stop here" });
+    const user = userEvent.setup();
+    render(<CaptureReview workspace="w" label="Spider" onSaved={() => {}} onClose={() => {}} />);
+    const essay = await screen.findByRole("checkbox", { name: /Essay/ });
+    expect(essay).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Library/ })).not.toBeChecked();
+    expect(screen.getAllByText("belongs to “Uni”")).toHaveLength(2);
+    await user.click(essay);
+    await user.click(screen.getByRole("button", { name: "Save snapshot" }));
+    expect(capture).toHaveBeenCalledWith(
+      expect.objectContaining({ only: ["code"], includeWindows: ["1:10:chrome"] }),
+    );
+  });
+
+  it("says when a save put you in the workspace", async () => {
+    vi.spyOn(api, "discoverCapture").mockResolvedValue({
+      apps: [{ applicationId: "code", windowCount: 1, windowTitles: [], tabCount: 0, folderCount: 0 }],
+      otherWindows: [],
+      repositories: [],
+      monitorCount: 1,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+    });
+    const snapshot = await api.getSnapshot((await workspaceNamed("Spider")).id);
+    const entered = "You are now in “Spider”. “Uni” keeps its last save (v3).";
+    vi.spyOn(api, "capture").mockResolvedValue({
+      snapshot,
+      identicalToPrevious: false,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+      leftOutWindows: 0,
+      entered,
+      pinnedVersion: null,
+      autoPruned: [],
+    });
+    const user = userEvent.setup();
+    render(
+      <CaptureCard workspace="w" label="Spider" disabled={false} first onOpenKeyHandled={() => {}} onCaptured={() => {}} />,
+    );
+    await user.click(screen.getByRole("button", { name: /Capture/ }));
+    await user.click(await screen.findByRole("button", { name: "Save snapshot" }));
+    expect(await screen.findByText(new RegExp(entered.replace(/[().]/g, "\\$&")))).toBeInTheDocument();
   });
 
   it("counts one app as one app when offering to resume", async () => {
@@ -416,5 +475,29 @@ describe("A restore while its page isn't showing", () => {
     await goTo(user, "Spider");
     expect(screen.getByText("Another restore holds the lock.")).toBeInTheDocument();
     expect(restore).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Closing the window for the first time", () => {
+  it.each([
+    ["Keep running", true],
+    ["Quit", false],
+  ])("answers with '%s'", async (button, keepRunning) => {
+    const answer = vi.spyOn(api, "answerCloseQuestion").mockResolvedValue(undefined);
+    const user = await open("Spider");
+    await act(() => emit("ui://close-asked"));
+    expect(await screen.findByRole("dialog", { name: "Keep ContextFlow running?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: button }));
+    expect(answer).toHaveBeenCalledWith(keepRunning);
+  });
+
+  it("goes away on Escape, even if the answer can't be sent", async () => {
+    const answer = vi.spyOn(api, "answerCloseQuestion").mockRejectedValue({ code: "internal", message: "no" });
+    const user = await open("Spider");
+    await act(() => emit("ui://close-asked"));
+    await screen.findByRole("dialog", { name: "Keep ContextFlow running?" });
+    await user.keyboard("{Escape}");
+    expect(answer).toHaveBeenCalledWith(null);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });

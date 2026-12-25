@@ -144,6 +144,7 @@ pub fn run() {
             settings::apply_retention,
             shell::refresh_tray_menu,
             ui::take_ui_action,
+            ui::answer_close_question,
             flow_commands::get_workspace_commands,
             flow_commands::set_workspace_commands,
             flow_commands::get_workspace_env,

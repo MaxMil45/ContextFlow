@@ -290,3 +290,73 @@ fn old_office_snapshot_without_adapter_fields_still_loads_and_restores() {
     assert_eq!(*d.launched.borrow(), vec!["winword".to_string()]);
     assert!(d.app_window_opens.borrow().is_empty());
 }
+
+#[test]
+fn libreoffice_reopens_missing_documents_skips_open_and_respects_setting() {
+    let odt = r"C:\Users\alice\O'Brien's Plan.odt";
+    let ods = r"C:\Users\alice\Budget.ods";
+    let missing = r"C:\Users\alice\Gone.odp";
+    let odt_title = "O'Brien's Plan.odt - LibreOffice Writer";
+    let ods_title = "Budget.ods - LibreOffice Calc";
+    let missing_title = "Gone.odp - LibreOffice Impress";
+
+    let p = SnapshotPayload {
+        applications: vec![office_app(
+            "soffice",
+            cf_detect::LIBREOFFICE,
+            vec![
+                office_window(odt_title, "O'Brien's Plan.odt", Some(odt)),
+                office_window(ods_title, "Budget.ods", Some(ods)),
+                office_window(missing_title, "Gone.odp", Some(missing)),
+                office_window("Bad.odt - LibreOffice Writer", "Bad.odt", Some("macro:///Std.M.F()")),
+            ],
+        )],
+        windows: vec![
+            saved_window("soffice", odt_title, r(0, 0, 900, 800), "M1"),
+            saved_window("soffice", ods_title, r(960, 0, 900, 800), "M1"),
+            saved_window("soffice", missing_title, r(0, 0, 800, 600), "M1"),
+        ],
+        ..Default::default()
+    };
+
+    // Setting off: launches bare app with no document arguments.
+    let d_off = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        on_launch: vec![("soffice".into(), vec![open_window(1, "soffice", "LibreOffice")])],
+        ..Default::default()
+    };
+    let r_off = run(&d_off, &p, &fast());
+    assert_eq!(r_off.steps[0].code.as_deref(), Some("FEWER_WINDOWS"), "{r_off:#?}");
+    assert_eq!(*d_off.launched.borrow(), vec!["soffice".to_string()]);
+    assert!(d_off.app_window_opens.borrow().is_empty());
+
+    // Setting on: skips already-open Writer doc (with hidden extension + read-only tag),
+    // opens Calc doc once, skips missing Impress doc and unsafe macro URI with plain notes.
+    let d_on = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        missing_files: HashSet::from([missing.to_string()]),
+        open: RefCell::new(vec![open_window(
+            1,
+            "soffice",
+            "O'Brien's Plan (read-only) - LibreOffice Writer",
+        )]),
+        browser_windows: RefCell::new(vec![open_window(2, "soffice", ods_title)]),
+        ..Default::default()
+    };
+    let r_on = run(&d_on, &p, &office_opts());
+    assert_eq!(*d_on.app_window_opens.borrow(), vec![vec![ods.to_string()]]);
+    assert!(
+        r_on.steps[0]
+            .message
+            .contains("a saved document no longer exists and was skipped"),
+        "{}",
+        r_on.steps[0].message
+    );
+    assert!(
+        r_on.steps[0]
+            .message
+            .contains("a saved document was not safe to open and was skipped"),
+        "{}",
+        r_on.steps[0].message
+    );
+}

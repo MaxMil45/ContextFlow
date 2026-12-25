@@ -12,6 +12,7 @@
 
 mod explorer;
 mod jetbrains;
+pub mod libreoffice;
 mod notepadpp;
 pub mod office;
 mod sublime;
@@ -19,6 +20,7 @@ mod terminal;
 mod vscode;
 mod vstudio;
 
+pub use libreoffice::LibreOfficeSource;
 pub use office::OfficeSource;
 
 use std::cmp::Reverse;
@@ -43,10 +45,12 @@ pub const TERMINAL: &str = "terminal";
 pub const WORD: &str = "word";
 pub const EXCEL: &str = "excel";
 pub const POWERPOINT: &str = "powerpoint";
+pub const LIBREOFFICE: &str = "libreoffice";
 
-/// Whether `adapter_id` is one of the opt-in Microsoft Office document adapters.
+/// Whether `adapter_id` is one of the opt-in document adapters (Microsoft Office
+/// Word, Excel, PowerPoint, or LibreOffice Writer, Calc, Impress).
 pub fn is_office(adapter_id: &str) -> bool {
-    matches!(adapter_id, WORD | EXCEL | POWERPOINT)
+    matches!(adapter_id, WORD | EXCEL | POWERPOINT | LIBREOFFICE)
 }
 
 /// One window and what it had open.
@@ -122,6 +126,9 @@ pub struct Sources {
     /// Microsoft Office (Word, Excel, PowerPoint) recent-document lists.
     /// Off by default; enabled only when `capture.office_documents` is true.
     pub office: OfficeSource,
+    /// LibreOffice (Writer, Calc, Impress) `registrymodifications.xcu` `PickList`.
+    /// Off by default; enabled only when `capture.office_documents` is true.
+    pub libreoffice: LibreOfficeSource,
 }
 
 impl Sources {
@@ -138,6 +145,7 @@ impl Sources {
             notepadpp_session: notepadpp::default_session_xml(),
             terminal: true,
             office: OfficeSource::Off,
+            libreoffice: LibreOfficeSource::Off,
         }
     }
 }
@@ -204,7 +212,7 @@ pub struct App {
     unmatched: &'static str,
 }
 
-pub static APPS: [App; 13] = [
+pub static APPS: [App; 14] = [
     App {
         adapter_id: VSCODE,
         label: "VS Code",
@@ -422,6 +430,23 @@ pub static APPS: [App; 13] = [
         launcher: None,
         counted: false,
         lookup: Lookup::ByWindow(office::detect_powerpoint),
+        shared: false,
+        always_report: true,
+        unmatched:
+            "the document for {n} window(s) could not be worked out; they will reopen without one",
+    },
+    App {
+        adapter_id: LIBREOFFICE,
+        label: "LibreOffice",
+        is_app: |id| id == "soffice",
+        parse_title: libreoffice::parse_title,
+        is_safe: office::is_safe_document_path,
+        exists: is_file,
+        open_args: one_arg,
+        another_window: &[],
+        launcher: None,
+        counted: false,
+        lookup: Lookup::ByWindow(libreoffice::detect),
         shared: false,
         always_report: true,
         unmatched:

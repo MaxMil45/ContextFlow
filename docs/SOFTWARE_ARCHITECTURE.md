@@ -1412,7 +1412,7 @@ own window id. Matching would use all of them with a score.
 
 **More adapters.** With `cf-detect`, a new app is a table entry and a
 small parser (Sublime, Notepad++, and the opt-in read-only Office `File MRU`
-adapter for Word, Excel and PowerPoint behind `capture.office_documents`).
+and LibreOffice `PickList` adapters behind `capture.office_documents`).
 *Cost:* each needs its title format and its recent-list format kept up to
 date as those apps change.
 

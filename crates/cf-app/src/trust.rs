@@ -767,4 +767,77 @@ mod tests {
         assert!(approve(&db, "Damaged", true).is_err());
         assert!(!db.is_trusted(ctx.id).unwrap());
     }
+
+    #[test]
+    fn office_and_libreoffice_documents_are_listed_and_network_paths_are_flagged() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ctx = db.create_context("Docs", None).unwrap();
+
+        let mut word = program("winword", r"C:\Apps\WINWORD.EXE", None);
+        word.adapter_id = Some(cf_detect::WORD.into());
+        word.adapter_state = serde_json::json!({
+            "schema_version": 1,
+            "windows": [{
+                "window_title": "Report.docx - Word",
+                "name": "Report.docx",
+                "path": r"C:\Work\Report.docx",
+                "tabs": []
+            }, {
+                "window_title": "Net.docx - Word",
+                "name": "Net.docx",
+                "path": r"\\server\share\Net.docx",
+                "tabs": []
+            }]
+        });
+
+        let mut lo = program("soffice", r"C:\Apps\soffice.bin", None);
+        lo.adapter_id = Some(cf_detect::LIBREOFFICE.into());
+        lo.adapter_state = serde_json::json!({
+            "schema_version": 1,
+            "windows": [{
+                "window_title": "Budget.ods - LibreOffice Calc",
+                "name": "Budget.ods",
+                "path": r"C:\Work\Budget.ods",
+                "tabs": []
+            }, {
+                "window_title": "Remote.odt - LibreOffice Writer",
+                "name": "Remote.odt",
+                "path": r"\\evil\share\Remote.odt",
+                "tabs": []
+            }]
+        });
+
+        let payload = SnapshotPayload {
+            applications: vec![word, lo],
+            ..Default::default()
+        };
+        db.create_snapshot(ctx.id, payload, CaptureStatus::Complete)
+            .unwrap();
+        db.set_trusted(ctx.id, false).unwrap();
+
+        let r = review(&db, "Docs").unwrap();
+        let opened: Vec<(&str, &str, bool)> = r
+            .opened
+            .iter()
+            .map(|o| (o.application_id.as_str(), o.path.as_str(), o.network))
+            .collect();
+        assert_eq!(
+            opened,
+            vec![
+                ("soffice", r"C:\Work\Budget.ods", false),
+                ("soffice", r"\\evil\share\Remote.odt", true),
+                ("winword", r"C:\Work\Report.docx", false),
+                ("winword", r"\\server\share\Net.docx", true),
+            ]
+        );
+        assert_eq!(
+            r.network_paths,
+            vec![
+                r"soffice: \\evil\share\Remote.odt".to_string(),
+                r"winword: \\server\share\Net.docx".to_string(),
+            ]
+        );
+        assert!(approve(&db, "Docs", false).is_err());
+        assert!(!db.is_trusted(ctx.id).unwrap());
+    }
 }

@@ -40,9 +40,9 @@ export function CaptureTab({
         <Toggle
           checked={draft.capture.officeDocuments}
           onChange={(v) => set((s) => ({ ...s, capture: { ...s.capture, officeDocuments: v } }))}
-          hint="Reopen Word, Excel and PowerPoint documents by matching window titles against Office's recent-documents list (read-only). Unsaved, missing, cloud-only, Protected View or ambiguous files are skipped."
+          hint="Reopen Word, Excel, PowerPoint and LibreOffice Writer, Calc and Impress documents by matching window titles against their recent-documents lists (read-only). Unsaved, missing, cloud-only, Protected View or ambiguous files are skipped."
         >
-          Microsoft Office documents (Word, Excel, PowerPoint)
+          Office and LibreOffice documents
         </Toggle>
         <ListEditor
           label="Never capture these programs"

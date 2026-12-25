@@ -97,6 +97,7 @@ impl<'a> CaptureOptions<'a> {
         let mut detect = cf_detect::Sources::installed();
         if cfg.capture.office_documents {
             detect.office = cf_detect::OfficeSource::Registry;
+            detect.libreoffice = cf_detect::LibreOfficeSource::Profile;
         }
         Self {
             only: &[],
@@ -1425,6 +1426,128 @@ mod tests {
         assert_eq!(
             warnings,
             vec!["Word: the document for 1 window(s) could not be worked out; they will reopen without one"]
+        );
+    }
+
+    #[test]
+    fn libreoffice_capture_respects_opt_in_setting_and_privacy_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("Report.odt");
+        let secret = dir.path().join("Salary Plan.odt");
+        std::fs::write(&report, b"doc").unwrap();
+        std::fs::write(&secret, b"sec").unwrap();
+
+        let make_payload = |titles: &[&str]| SnapshotPayload {
+            applications: vec![ApplicationState {
+                application_id: "soffice".into(),
+                executable_path: r"C:\Program Files\LibreOffice\program\soffice.bin".into(),
+                launch_arguments: vec![],
+                working_directory: None,
+                adapter_id: None,
+                adapter_state: serde_json::Value::Null,
+            }],
+            windows: titles
+                .iter()
+                .map(|t| WindowState {
+                    application_id: "soffice".into(),
+                    title: (*t).into(),
+                    window_class: Some("SALFRAME".into()),
+                    monitor_id: None,
+                    rect: cf_core::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 800,
+                        height: 600,
+                    },
+                    display_state: DisplayState::Normal,
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        // 1. Default config leaves LibreOffice detection off.
+        let default_cfg = cf_config::Config::default();
+        let opts_off = CaptureOptions::from_config(&default_cfg, &[], vec![]);
+        assert!(matches!(
+            opts_off.detect.libreoffice,
+            cf_detect::LibreOfficeSource::Off
+        ));
+
+        let mut p_off = make_payload(&["Report.odt - LibreOffice Writer"]);
+        let mut warnings = Vec::new();
+        attach_open_paths(
+            &mut p_off,
+            &[1],
+            &opts_off.detect,
+            &default_cfg.capture,
+            &mut warnings,
+        );
+        assert_eq!(p_off.applications[0].adapter_id, None);
+        assert!(warnings.is_empty());
+
+        // 2. Enabled config turns on LibreOffice detection.
+        let mut enabled_cfg = cf_config::Config::default();
+        enabled_cfg.capture.office_documents = true;
+        let opts_on = CaptureOptions::from_config(&enabled_cfg, &[], vec![]);
+        assert!(matches!(
+            opts_on.detect.libreoffice,
+            cf_detect::LibreOfficeSource::Profile
+        ));
+
+        // 3. With mock PickList XML: matches clear doc, skips hidden title, warns on unsaved.
+        let uri = |p: &std::path::Path| {
+            format!(
+                "file:///{}",
+                p.to_string_lossy().replace('\\', "/").replace(' ', "%20")
+            )
+        };
+        let xml = format!(
+            r#"<oor:items>
+<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/ItemList"><node oor:name="{}" oor:op="replace"/></item>
+<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo['PickList']/ItemList"><node oor:name="{}" oor:op="replace"/></item>
+</oor:items>"#,
+            uri(&report),
+            uri(&secret)
+        );
+        let sources = cf_detect::Sources {
+            libreoffice: cf_detect::LibreOfficeSource::Mock(xml),
+            ..Default::default()
+        };
+        let rules = CaptureConfig {
+            hidden_title_patterns: vec!["salary".into()],
+            office_documents: true,
+            ..Default::default()
+        };
+        let mut p = make_payload(&[
+            "Report.odt - LibreOffice Writer",
+            "Salary Plan.odt - LibreOffice Writer",
+            "Untitled 1 - LibreOffice Writer",
+            "LibreOffice",
+        ]);
+        let mut warnings = Vec::new();
+        attach_open_paths(&mut p, &[1, 2, 3, 4], &sources, &rules, &mut warnings);
+        assert_eq!(
+            p.applications[0].adapter_id.as_deref(),
+            Some(cf_detect::LIBREOFFICE)
+        );
+        let (_, state) = cf_detect::saved(
+            p.applications[0].adapter_id.as_deref(),
+            &p.applications[0].adapter_state,
+        )
+        .unwrap();
+        assert_eq!(
+            state.windows[0].path.as_deref(),
+            Some(report.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            state.windows[1].path, None,
+            "hidden title must not store document path"
+        );
+        assert_eq!(state.windows[2].path, None, "unsaved Untitled 1");
+        assert_eq!(state.windows[3].path, None, "Start Center");
+        assert_eq!(
+            warnings,
+            vec!["LibreOffice: the document for 1 window(s) could not be worked out; they will reopen without one"]
         );
     }
 }

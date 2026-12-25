@@ -112,9 +112,9 @@ pub struct CaptureConfig {
     /// their title is stored as "(hidden)": for private documents and pages.
     /// Browser tabs with such a title are not saved.
     pub hidden_title_patterns: Vec<String>,
-    /// Save and reopen open Microsoft Office documents (Word, Excel, PowerPoint)
-    /// by matching window titles against Office's recent-documents list in the
-    /// registry. Off by default.
+    /// Save and reopen open Microsoft Office (Word, Excel, PowerPoint) and
+    /// LibreOffice (Writer, Calc, Impress) documents by matching window titles
+    /// against their recent-documents lists. Off by default.
     pub office_documents: bool,
 }
 
@@ -406,8 +406,9 @@ always_on = []
 # title is stored as "(hidden)" (case-insensitive). Browser tabs with such a
 # title are not saved.
 hidden_title_patterns = []
-# Reopen open Word, Excel and PowerPoint documents by matching window titles
-# against Office's recent-documents list in the registry (read-only). Off by default.
+# Reopen open Word, Excel, PowerPoint, and LibreOffice Writer, Calc and
+# Impress documents by matching window titles against their recent-documents
+# lists (read-only). Off by default.
 office_documents = false
 
 [retention]

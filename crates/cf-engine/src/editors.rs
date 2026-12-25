@@ -92,7 +92,7 @@ pub(crate) fn editor_work(
         cf_detect::VISUAL_STUDIO => &crate::browser::SOLUTIONS,
         cf_detect::JETBRAINS => &crate::browser::PROJECTS,
         cf_detect::NOTEPADPP => &crate::browser::FILES,
-        cf_detect::WORD | cf_detect::EXCEL | cf_detect::POWERPOINT => &crate::browser::DOCUMENTS,
+        id if cf_detect::is_office(id) => &crate::browser::DOCUMENTS,
         _ => &crate::browser::FOLDERS,
     };
     let mut items = Vec::new();

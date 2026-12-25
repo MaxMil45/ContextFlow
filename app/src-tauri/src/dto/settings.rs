@@ -19,7 +19,7 @@ pub struct CaptureSettings {
     pub always_on: Vec<String>,
     /// Windows whose title contains one of these keep "(hidden)" as their title.
     pub hidden_title_patterns: Vec<String>,
-    /// Reopen open Word, Excel and PowerPoint documents via Office's recent-documents list.
+    /// Reopen open Microsoft Office (Word, Excel, PowerPoint) and LibreOffice (Writer, Calc, Impress) documents via their recent-documents lists.
     pub office_documents: bool,
 }
 

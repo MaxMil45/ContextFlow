@@ -22,6 +22,6 @@ alwaysOn: Array<string>,
  */
 hiddenTitlePatterns: Array<string>, 
 /**
- * Reopen open Word, Excel and PowerPoint documents via Office's recent-documents list.
+ * Reopen open Microsoft Office (Word, Excel, PowerPoint) and LibreOffice (Writer, Calc, Impress) documents via their recent-documents lists.
  */
 officeDocuments: boolean, };

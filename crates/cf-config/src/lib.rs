@@ -83,6 +83,9 @@ pub struct AppConfig {
     /// After switching, minimize the windows of the workspace being left.
     #[serde(skip_serializing_if = "is_on")]
     pub minimize_on_switch: bool,
+    /// Keep a copy of the saved data, at most one a day and the newest seven.
+    #[serde(skip_serializing_if = "is_on")]
+    pub automatic_backups: bool,
 }
 
 impl Default for AppConfig {
@@ -98,6 +101,7 @@ impl Default for AppConfig {
             match_display_setup: true,
             restore_layout_on_display_change: false,
             minimize_on_switch: true,
+            automatic_backups: true,
         }
     }
 }
@@ -470,6 +474,9 @@ restore_layout_on_display_change = false
 # After switching, minimize the windows of the workspace you left (nothing is
 # closed; they come back when you switch back).
 minimize_on_switch = true
+# Keep a copy of your saved data next to the database: at most one a day, only
+# when something changed, and the newest seven.
+automatic_backups = true
 
 [logging]
 level = "info"
@@ -497,6 +504,7 @@ mod tests {
     fn keys_added_since_0_2_2_are_written_only_when_changed() {
         let new = [
             "minimize_on_switch",
+            "automatic_backups",
             "restore_layout_on_display_change",
             "office_documents",
         ];
@@ -507,6 +515,7 @@ mod tests {
         }
         let mut cfg = Config::default();
         cfg.app.minimize_on_switch = false;
+        cfg.app.automatic_backups = false;
         cfg.app.restore_layout_on_display_change = true;
         cfg.capture.office_documents = true;
         assert_eq!(Config::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);

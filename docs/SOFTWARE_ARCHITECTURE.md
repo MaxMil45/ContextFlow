@@ -131,8 +131,9 @@ code.
 > **Why.** Privacy (window titles, tab addresses and folder paths are
 > personal), zero setup, and nothing to break when offline.
 >
-> **Trade-off.** No sync between computers, and backups are the user's job
-> (the app offers one-click backups and checks their age).
+> **Trade-off.** No sync between computers, and backups stay on the
+> same disk (the app makes one a day by itself; keeping a copy elsewhere is the
+> user's job).
 
 ### P2. Snapshots are immutable and versioned
 
@@ -242,7 +243,7 @@ justified by those numbers.
 
 | Program | Kind | Started by | Job |
 |---|---|---|---|
-| `contextflow-app.exe` | Tauri desktop app with a tray icon | The user, or Windows at sign-in (opt-in) | The main UI; global shortcuts; the checkpoint timer; restart recovery; **serves the pipe** for the icon and CLI. |
+| `contextflow-app.exe` | Tauri desktop app with a tray icon | The user, or Windows at sign-in (opt-in) | The main UI; global shortcuts; the checkpoint timer; automatic backups; restart recovery; **serves the pipe** for the icon and CLI. |
 | `contextflow.exe` | Command-line program | The user, in a terminal | Every operation, scriptable. |
 | `contextflow-launch.exe` | Windowless program | A desktop icon (double-click) | One switch, then a message box only if something needs attention. |
 | `contextflow-browser-host.exe` | Native-messaging host | Chrome or Edge, automatically | Receives the tab list from the extension and writes it to a file. |
@@ -1139,7 +1140,7 @@ if any app needs attention, else `success`.
 |---|---|
 | Database | `%APPDATA%\ContextFlow\ContextFlow\data\contextflow.db` |
 | Logs (daily files) | `…\data\logs\` |
-| Backups | `…\data\backups\` |
+| Backups | `…\data\backups\` (automatic ones in `automatic\`) |
 | Live browser tabs | `…\data\browser\live\` |
 | Config | `%APPDATA%\ContextFlow\ContextFlow\config\config.toml` |
 
@@ -1162,7 +1163,7 @@ if any app needs attention, else `success`.
 
 | Table | Holds |
 |---|---|
-| `contexts` | Workspaces: name (unique, case-insensitive), archived, trusted, pinned version, version counter, save mode, cleanup rules (JSON), start/stop commands (JSON). |
+| `contexts` | Workspaces: name (unique, case-insensitive), archived, trusted, pinned version, version counter, save mode, cleanup rules (JSON), start/stop commands (JSON), own keyboard shortcut. |
 | `context_snapshots` | Snapshots: number, time, hash, capture status, origin, **canonical payload JSON**. Immutable (trigger). |
 | `restore_runs`, `restore_steps` | History: one run per restore, one step per app, plus per-phase timings (`component_type = 'phase'`) and the first-window time (`'milestone'`). The newest 50 runs per snapshot are kept. |
 | `context_events` | The timeline: switch, restore, leave, park, resume. The newest 1,000 are kept. |
@@ -1170,7 +1171,7 @@ if any app needs attention, else `success`.
 
 ### 9.4 Migrations
 
-Nine numbered SQL migrations, applied in order; the database's
+Twelve numbered SQL migrations, applied in order; the database's
 `user_version` says which have run. A database newer than the code is
 **refused** rather than opened.
 
@@ -1212,13 +1213,21 @@ Manual and automatic saves are counted **separately**:
 
 * **Backup**: `VACUUM INTO` a new file, which gives a consistent, compacted
   copy even while the database is in use. Never overwrites an existing file.
+* **Automatic backups** (`auto_backup::run`): the desktop app looks once an
+  hour, on its own thread. If today has no copy yet and the data differs from
+  the newest one (`Database::same_content`, which leaves out `app_state` and
+  environment variables), it writes one through the same checked path to
+  `backups\automatic` next to the database, even when another backups folder is
+  configured, because that one may be synced. Only then are its own files beyond
+  the newest seven removed, recognised by their exact name. An empty or missing
+  database is never backed up. A failure is shown, and tried again an hour later.
 * **Restore a backup** (`maintenance::restore_backup`): the file is read into
   a private copy, checked and brought up to the current schema there. Then,
   holding the capture and restore locks, the live data is copied to
   `contextflow-before-restore-<time>.db` and replaced with SQLite's online
   backup API, which is safe while other connections are open. A damaged live
   database is moved aside instead. No workspace is active afterwards, and
-  workspaces from a file outside the backups folder are **untrusted** until
+  workspaces from a file outside ContextFlow's backup folders are **untrusted** until
   approved, like imported ones. A backup, unlike an export, holds start and
   stop commands and Focus rules, so the review lists those too.
 * **Verify**: SQLite's own `integrity_check`, plus re-hashing every stored
@@ -1529,6 +1538,7 @@ Requests name a workspace, never a path, program or command line. Details:
 | The database | `crates/cf-storage/migrations/*.sql`, `src/repo.rs` |
 | The pipe | `crates/cf-ipc/src/*`; handler in `crates/cf-app/src/service.rs`; server in `app/src-tauri/src/pipe.rs` |
 | Restart recovery and checkpoints | `app/src-tauri/src/recovery.rs` |
+| Automatic backups | `crates/cf-app/src/auto_backup.rs`; timer in `app/src-tauri/src/auto_backup.rs` |
 | Shortcuts and the switcher | `app/src-tauri/src/hotkey.rs`, `switcher.rs`, `overlay.rs` |
 | Configuration and defaults | `crates/cf-config/src/lib.rs` |
 

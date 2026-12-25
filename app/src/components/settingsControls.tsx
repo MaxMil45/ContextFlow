@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { api } from "../ipc/client";
 
 /** A list of text values (program names, patterns) with add and remove. */
 export function ListEditor({
@@ -153,15 +155,35 @@ export function HotkeyField({
   onChange,
   label = "Quick capture shortcut",
   reset = "Ctrl+Alt+X",
+  disabled = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   label?: string;
-  /** What "Reset" puts back. */
-  reset?: string;
+  /** What "Reset" puts back; `null` for a shortcut that has no default. */
+  reset?: string | null;
+  disabled?: boolean;
 }) {
   const [recording, setRecording] = useState(false);
   const [hint, setHint] = useState<string>();
+
+  // Windows gives keys that are already a ContextFlow shortcut to ContextFlow,
+  // not to this page. While recording, it passes them on instead of acting.
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    if (!recording) return;
+    const heard = api.onHotkeyRecorded((keys) => {
+      latest.current(keys);
+      setRecording(false);
+      setHint(undefined);
+    });
+    void api.recordHotkey(true).catch(() => {});
+    return () => {
+      void api.recordHotkey(false).catch(() => {});
+      void heard.then((stop) => stop()).catch(() => {});
+    };
+  }, [recording]);
 
   function onKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
     if (!recording) return;
@@ -185,6 +207,8 @@ export function HotkeyField({
   return (
     <div className="hotkey">
       <button
+        type="button"
+        disabled={disabled}
         className={`hotkey-box${recording ? " recording" : ""}`}
         onClick={() => setRecording(true)}
         onKeyDown={onKeyDown}
@@ -197,10 +221,12 @@ export function HotkeyField({
       >
         {recording ? "Press the keys…" : value || "Off"}
       </button>
-      <button onClick={() => onChange(reset)} disabled={value === reset}>
-        Reset
-      </button>
-      <button onClick={() => onChange("")} disabled={value === ""}>
+      {reset !== null && (
+        <button type="button" onClick={() => onChange(reset)} disabled={disabled || value === reset}>
+          Reset
+        </button>
+      )}
+      <button type="button" onClick={() => onChange("")} disabled={disabled || value === ""}>
         Turn off
       </button>
       {hint && <span className="muted small">{hint}</span>}

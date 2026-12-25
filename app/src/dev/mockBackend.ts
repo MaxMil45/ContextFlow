@@ -4,6 +4,8 @@
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
+import type { AutoBackupStatus } from "../bindings/AutoBackupStatus";
+import type { HotkeyStatusDto } from "../bindings/HotkeyStatusDto";
 import type { RemovalDto } from "../bindings/RemovalDto";
 import type { RestoredBackup } from "../bindings/RestoredBackup";
 import type {
@@ -27,6 +29,7 @@ import type {
   SnapshotEntry,
   WorkspaceCommandsDto,
   WorkspaceSummary,
+  WorkspaceUpdate,
 } from "../ipc/client";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -58,12 +61,13 @@ const workspace = (id: string, name: string, extra: Partial<WorkspaceSummary> = 
   latest: history[id]?.[0] ?? null,
   isActive: false,
   saveMode: "auto",
+  hotkey: null,
   ...extra,
 });
 
 const workspaces: WorkspaceSummary[] = [
   workspace("5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90", "Spider", { isActive: true, description: "The crawler project" }),
-  workspace("a93e17f4-2c5b-4d8e-b061-7c2f9e3d5a18", "Uni", { saveMode: "notify" }),
+  workspace("a93e17f4-2c5b-4d8e-b061-7c2f9e3d5a18", "Uni", { saveMode: "notify", hotkey: "Ctrl+Alt+2" }),
   workspace("1e7b4c90-d6a3-4f25-8b1e-93c0a5f2d764", "Chess", { pinnedVersion: 1, saveMode: "fixed" }),
   workspace("c4f2e8a1-7d3b-49c6-a5e0-2b8d1f6c9a37", "Brand new workspace"),
 ];
@@ -155,6 +159,7 @@ const settings: Settings = {
     matchDisplaySetup: true,
     restoreLayoutOnDisplayChange: false,
     minimizeOnSwitch: true,
+    automaticBackups: true,
   },
   logLevel: "info",
 };
@@ -467,7 +472,19 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
     case "save_settings":
       return (args.settings as Settings | undefined) ?? settings;
     case "get_hotkey_status":
-      return { capture: null, switcher: null };
+      return { capture: null, switcher: null, workspaces: [] } satisfies HotkeyStatusDto;
+    case "record_hotkey":
+      return null;
+    case "update_workspace": {
+      const w = find(args.workspace);
+      const updated = {
+        ...w,
+        name: args.name as string,
+        description: args.description as string | null,
+        hotkey: args.hotkey === undefined ? w.hotkey : (args.hotkey as string) || null,
+      };
+      return { workspace: withMode(updated), iconError: null } satisfies WorkspaceUpdate;
+    }
     case "get_browser_status":
       return browser;
     case "health_check":
@@ -502,6 +519,8 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       const note = what.map((r) => `Removed ${r.kind === "app" ? r.applicationId : r.kind}`).join("; ");
       return { version: from + 1, fromVersion: (args.version as number | null) ?? from, note, pinned: w.pinnedVersion };
     }
+    case "get_auto_backup_status":
+      return { lastMade: ago(60 * 5), problem: null } satisfies AutoBackupStatus;
     case "restore_backup":
       return {
         workspaces: workspaces.length,

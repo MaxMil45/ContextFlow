@@ -1,13 +1,14 @@
 // The interface against the sample backend. Each test guards something that
 // was fixed by looking at the real screens, so it can't quietly come back.
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { mockCalls } from "./dev/mockBackend";
-import { api } from "./ipc/client";
+import { api, type Settings } from "./ipc/client";
 
 /** Open the app and pick a workspace in the sidebar by name. */
 async function open(name: string) {
@@ -484,6 +485,53 @@ describe("Keyboard and screen readers", () => {
   });
 });
 
+describe("Automatic backups", () => {
+  async function openData() {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Your data" }));
+    return user;
+  }
+
+  it("shows when the last one was made and what is in it, and can be switched off", async () => {
+    const user = await openData();
+    expect(await screen.findByText(/Last made/)).toHaveTextContent("5 hours ago");
+    expect(screen.getByText(/same private information/)).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: /Back up automatically/ });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => {
+      const saved = mockCalls.filter((c) => c.cmd === "save_settings").at(-1);
+      expect((saved?.args as { settings: Settings }).settings.app.automaticBackups).toBe(false);
+    });
+  });
+
+  it("says that one failed, and never that it worked", async () => {
+    const status = vi
+      .spyOn(api, "getAutoBackupStatus")
+      .mockResolvedValue({ lastMade: null, problem: "the disk is full" });
+    try {
+      await openData();
+      expect(await screen.findByText(/last automatic backup failed: the disk is full/)).toBeInTheDocument();
+      expect(screen.getByText(/None made yet/)).toBeInTheDocument();
+      expect(screen.queryByText(/Last made/)).not.toBeInTheDocument();
+    } finally {
+      status.mockRestore();
+    }
+  });
+
+  it("restores one with the same question as any backup", async () => {
+    const user = await openData();
+    await user.click(await screen.findByRole("button", { name: "Restore an automatic backup…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Restore a backup?" });
+    expect(mockCalls.some((c) => c.cmd === "restore_backup")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Choose a backup…" }));
+    expect(await screen.findByText(/Your data from before is in/)).toBeInTheDocument();
+    expect(mockCalls.find((c) => c.cmd === "restore_backup")?.args).toEqual({ automatic: true });
+  });
+});
+
 describe("Restoring a backup", () => {
   it("asks first, then says where the data from before is", async () => {
     const user = await open("Spider");
@@ -533,5 +581,81 @@ describe("Settings tabs and dirty state", () => {
     await user.click(screen.getByRole("button", { name: "Capture" }));
     await screen.findByText("Browser extension");
     expect(mockCalls.filter((c) => c.cmd === "get_browser_status").length).toBe(beforeSettings + 1);
+  });
+});
+
+describe("A workspace's own shortcut", () => {
+  const editing = async (name: string) => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByText(name, { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: new RegExp(`^${name}`) });
+    await user.keyboard("{F2}");
+    return { user, dialog: await screen.findByRole("dialog", { name: "Edit workspace" }) };
+  };
+  const saved = () => mockCalls.filter((c) => c.cmd === "update_workspace").map((c) => c.args.hotkey);
+
+  it("is off until it is set where the workspace is edited", async () => {
+    const { user, dialog } = await editing("Spider");
+    const box = within(dialog).getByRole("button", { name: "Shortcut: Off" });
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(box);
+    fireEvent.keyDown(box, { key: "1", code: "Digit1", ctrlKey: true, altKey: true });
+    expect(within(dialog).getByRole("button", { name: "Shortcut: Ctrl+Alt+1" })).toBeInTheDocument();
+    expect(saved()).toEqual([]); // nothing until Save
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saved()).toEqual(["Ctrl+Alt+1"]));
+  });
+
+  it("can be turned off again, and shows on the workspace's page", async () => {
+    const { user, dialog } = await editing("Uni");
+    expect(screen.getByText("Ctrl+Alt+2", { selector: "kbd" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saved()).toEqual([""]));
+  });
+
+  it("takes keys ContextFlow already owns instead of letting them switch workspace", async () => {
+    const { user, dialog } = await editing("Spider");
+    await user.click(within(dialog).getByRole("button", { name: "Shortcut: Off" }));
+    await waitFor(() =>
+      expect(mockCalls.filter((c) => c.cmd === "record_hotkey").map((c) => c.args.on)).toEqual([true]),
+    );
+    await act(() => emit("hotkey://recorded", "Ctrl+Alt+2"));
+    expect(await within(dialog).findByRole("button", { name: "Shortcut: Ctrl+Alt+2" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockCalls.filter((c) => c.cmd === "record_hotkey").map((c) => c.args.on)).toEqual([true, false]),
+    );
+  });
+
+  it("cancels only the recording on Escape, not the dialog with its edits", async () => {
+    const { user, dialog } = await editing("Uni");
+    await user.click(within(dialog).getByRole("button", { name: "Shortcut: Ctrl+Alt+2" }));
+    await user.keyboard("{Escape}");
+    expect(within(dialog).getByRole("button", { name: "Shortcut: Ctrl+Alt+2" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Edit workspace" })).not.toBeInTheDocument();
+  });
+
+  it("stays open and says who has the shortcut when it is taken", async () => {
+    const { user, dialog } = await editing("Uni");
+    vi.spyOn(api, "updateWorkspace").mockRejectedValueOnce({
+      code: "conflict",
+      message: "Ctrl+Alt+2 is already the shortcut of the workspace “Chess”. Choose a different combination.",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/shortcut of the workspace “Chess”/)).toBeInTheDocument();
+  });
+
+  it("says in the dialog why a saved shortcut isn't working", async () => {
+    const uni = (await api.listWorkspaces(true)).find((w) => w.name === "Uni")!;
+    vi.spyOn(api, "getHotkeyStatus").mockResolvedValue({
+      capture: null,
+      switcher: null,
+      workspaces: [{ workspaceId: uni.id, message: "Ctrl+Alt+2 (“Uni”) is already used by another program." }],
+    });
+    const { dialog } = await editing("Uni");
+    expect(await within(dialog).findByText(/already used by another program/)).toBeInTheDocument();
   });
 });

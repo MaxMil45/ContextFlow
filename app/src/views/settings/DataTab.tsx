@@ -1,5 +1,9 @@
+import { useEffect } from "react";
+
 import { NumberField, Toggle } from "../../components/settingsControls";
-import { plural } from "../../format";
+import { Notice } from "../../components/ui";
+import { absoluteTime, plural, relativeTime } from "../../format";
+import { useCommand } from "../../hooks";
 import {
   api,
   toCommandError,
@@ -33,11 +37,25 @@ export function DataTab({
   verify: VerifyResult | undefined;
   setVerify: (v: VerifyResult) => void;
   setRetention: (r: RetentionResult) => void;
-  setDataDialog: (d: "export" | "import" | "restore") => void;
+  setDataDialog: (d: "export" | "import" | "restore" | "restoreAutomatic") => void;
   clearNotice: () => void;
   action: SettingsAction;
   onError: (e: CommandError) => void;
 }) {
+  const { data: automatic, reload } = useCommand(() => api.getAutoBackupStatus(), []);
+  useEffect(() => {
+    let gone = false;
+    let unlisten: (() => void) | undefined;
+    void api.onAutoBackup(reload).then((fn) => {
+      if (gone) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [reload]);
+
   return (
     <>
       <section className="card">
@@ -86,6 +104,34 @@ export function DataTab({
       </section>
 
       <section className="card">
+        <h3>Automatic backups</h3>
+        <Toggle
+          checked={draft.app.automaticBackups}
+          onChange={(v) => set((s) => ({ ...s, app: { ...s.app, automaticBackups: v } }))}
+          hint="While ContextFlow runs, at most once a day and only when something changed. The newest 7 are kept on this computer, next to the database. Backups you make yourself are never replaced or deleted."
+        >
+          Back up automatically
+        </Toggle>
+        {automatic?.problem && (
+          <Notice tone="warn">
+            The last automatic backup failed: {automatic.problem}. ContextFlow tries again every hour.
+          </Notice>
+        )}
+        {automatic && (
+          <p className="muted small">
+            {automatic.lastMade
+              ? `Last made: ${absoluteTime(automatic.lastMade)} (${relativeTime(automatic.lastMade)})`
+              : "None made yet."}
+          </p>
+        )}
+        <div className="actions left">
+          <button disabled={!automatic?.lastMade} onClick={() => setDataDialog("restoreAutomatic")}>
+            Restore an automatic backup…
+          </button>
+        </div>
+      </section>
+
+      <section className="card">
         <h3>Your data</h3>
         {info && (
           <dl className="paths">
@@ -125,6 +171,10 @@ export function DataTab({
           <button onClick={() => setDataDialog("export")}>Export all workspaces…</button>
           <button onClick={() => setDataDialog("import")}>Import workspaces…</button>
         </div>
+        <p className="muted small">
+          A backup is not encrypted and holds the same private information as ContextFlow itself: window titles, web
+          addresses, folder paths and notes. Environment variables are left out.
+        </p>
         {verify && !verify.ok && (
           <div className="banner banner-bad">
             <div>

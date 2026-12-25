@@ -84,6 +84,8 @@ pub struct AppSettings {
     pub restore_layout_on_display_change: bool,
     /// After switching, minimize the windows of the workspace being left.
     pub minimize_on_switch: bool,
+    /// Keep a copy of the saved data, at most one a day and the newest seven.
+    pub automatic_backups: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -297,6 +299,17 @@ pub struct CompareResult {
     pub groups: Vec<DiffGroup>,
 }
 
+/// How the automatic backups are doing.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct AutoBackupStatus {
+    /// When the newest one was made; `null` when there is none.
+    pub last_made: Option<String>,
+    /// Why the newest try failed; `null` when it didn't.
+    pub problem: Option<String>,
+}
+
 /// Which global shortcuts work. `null` = working (or switched off); otherwise why not.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -304,4 +317,15 @@ pub struct CompareResult {
 pub struct HotkeyStatusDto {
     pub capture: Option<String>,
     pub switcher: Option<String>,
+    /// Only the workspaces whose shortcut isn't working.
+    pub workspaces: Vec<WorkspaceHotkeyProblem>,
+}
+
+/// Why a workspace's own shortcut isn't working.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct WorkspaceHotkeyProblem {
+    pub workspace_id: String,
+    pub message: String,
 }

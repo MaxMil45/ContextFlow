@@ -8,6 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AppInfo } from "../bindings/AppInfo";
 import type { CaptureReport } from "../bindings/CaptureReport";
 import type { CaptureRequest } from "../bindings/CaptureRequest";
+import type { AutoBackupStatus } from "../bindings/AutoBackupStatus";
 import type { BrowserStatus } from "../bindings/BrowserStatus";
 import type { CaptureDiscovery } from "../bindings/CaptureDiscovery";
 import type { CleanupConfig } from "../bindings/CleanupConfig";
@@ -131,8 +132,13 @@ export const api = {
   resetWorkspaceIcon: (workspace: string) => call<IconUpdate>("reset_workspace_icon", { workspace }),
 
   /** Change name and description together; desktop icons follow a rename. */
-  updateWorkspace: (workspace: string, name: string, description: string | null) =>
-    call<WorkspaceUpdate>("update_workspace", { workspace, name, description }),
+  updateWorkspace: (
+    workspace: string,
+    name: string,
+    description: string | null,
+    /** The shortcut that opens it from anywhere; "" for none. Left out: kept as it is. */
+    hotkey?: string,
+  ) => call<WorkspaceUpdate>("update_workspace", { workspace, name, description, hotkey }),
 
   /** What happens to the workspace when you switch away: save, save and tell me, or keep as captured. */
   setSaveMode: (workspace: string, mode: SaveMode) => call<WorkspaceSummary>("set_save_mode", { workspace, mode }),
@@ -251,6 +257,10 @@ export const api = {
   getSettings: () => call<Settings>("get_settings"),
   /** Which global shortcuts work; a message for each one that is taken. */
   getHotkeyStatus: () => call<HotkeyStatusDto>("get_hotkey_status"),
+  /** While on, a ContextFlow shortcut pressed in this window goes to `onHotkeyRecorded` instead of acting. */
+  recordHotkey: (on: boolean) => call<void>("record_hotkey", { on }),
+  onHotkeyRecorded: (handler: (keys: string) => void): Promise<UnlistenFn> =>
+    listen<string>("hotkey://recorded", (e) => handler(e.payload)),
   saveSettings: (settings: Settings) => call<Settings>("save_settings", { settings }),
   getBrowserStatus: () => call<BrowserStatus>("get_browser_status"),
   installBrowserIntegration: () => call<BrowserStatus>("install_browser_integration"),
@@ -259,7 +269,10 @@ export const api = {
   /** Each of these opens a Windows file dialog; `null` = the user cancelled it. */
   backupNow: () => call<FileResult | null>("backup_now"),
   /** Replaces all data with the backup chosen; the data from before is kept. */
-  restoreBackup: () => call<RestoredBackup | null>("restore_backup"),
+  restoreBackup: (automatic = false) => call<RestoredBackup | null>("restore_backup", { automatic }),
+  getAutoBackupStatus: () => call<AutoBackupStatus>("get_auto_backup_status"),
+  /** An automatic backup was made or failed. */
+  onAutoBackup: (handler: () => void): Promise<UnlistenFn> => listen("backup://automatic", () => handler()),
   /** Optionally protected with a passphrase; `null` = cancelled. */
   exportWorkspaces: (workspaces?: string[], passphrase?: string) =>
     call<FileResult | null>("export_workspaces", { workspaces: workspaces ?? null, passphrase: passphrase ?? null }),
@@ -287,6 +300,7 @@ export const api = {
 };
 
 export type {
+  AutoBackupStatus,
   RemovedOutcome,
   CommandRun,
   CommandSpecDto,

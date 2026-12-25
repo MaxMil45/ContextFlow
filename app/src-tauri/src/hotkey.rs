@@ -1,6 +1,9 @@
 //! Quick capture: a global key combination (default `Ctrl+Alt+X`) saves the
 //! active workspace from anywhere, with no window in the way, like a screen-
 //! clipping shortcut. A notification says what was saved.
+//!
+//! The switcher's shortcut and the ones that open a single workspace are set up
+//! here too, so that every clash is found in one place.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -9,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use cf_core::Context;
+use cf_core::{Context, ContextId};
 use cf_storage::Database;
 
 use crate::commands::capture_report_from;
@@ -40,29 +43,138 @@ pub fn parse(hotkey: &str) -> Result<Shortcut, String> {
     Ok(shortcut)
 }
 
+/// A workspace's own shortcut, as saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceKey {
+    pub id: String,
+    pub name: String,
+    pub hotkey: String,
+    /// Whether pressing it should do anything: not for an archived workspace or
+    /// one that still has to be approved.
+    pub live: bool,
+}
+
+/// Every workspace that has a shortcut, archived ones too, by name.
+pub fn workspace_keys(db: &Database) -> CmdResult<Vec<WorkspaceKey>> {
+    let mut keys: Vec<WorkspaceKey> = (db.list_overview(true)?.into_iter())
+        .filter_map(|o| {
+            Some(WorkspaceKey {
+                id: o.context.id.to_string(),
+                hotkey: o.hotkey?,
+                live: !o.context.is_archived && o.is_trusted,
+                name: o.context.name,
+            })
+        })
+        .collect();
+    // The list is by last use; which of two equal ones works must not depend on that.
+    keys.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    Ok(keys)
+}
+
+/// What in ContextFlow already uses `hotkey`, as a message; `None` when it is free.
+fn clash(
+    hotkey: &str,
+    capture: &str,
+    switcher: &str,
+    workspaces: &[WorkspaceKey],
+) -> Option<String> {
+    let wanted = parse(hotkey).ok()?;
+    // Compared as keys, not as text: “alt+ctrl+1” is “Ctrl+Alt+1”.
+    let same = |other: &str| parse(other).is_ok_and(|o| o == wanted);
+    let user = if same(capture) {
+        "ContextFlow's quick capture shortcut".to_string()
+    } else if same(switcher) {
+        "ContextFlow's switcher shortcut".to_string()
+    } else {
+        let w = workspaces.iter().find(|w| same(&w.hotkey))?;
+        format!("the shortcut of the workspace “{}”", w.name)
+    };
+    Some(format!(
+        "{hotkey} is already {user}. Choose a different combination."
+    ))
+}
+
+/// Refuse a shortcut for workspace `id` that can't work: not a key combination,
+/// or one ContextFlow already uses.
+fn check_for_workspace(
+    db: &Database,
+    id: &str,
+    hotkey: &str,
+    capture: &str,
+    switcher: &str,
+) -> CmdResult<()> {
+    if hotkey.trim().is_empty() {
+        return Ok(());
+    }
+    let mut others = workspace_keys(db)?;
+    others.retain(|w| w.id != id);
+    let problem = match parse(hotkey) {
+        Ok(_) => clash(hotkey, capture, switcher, &others),
+        Err(e) => Some(e),
+    };
+    match problem {
+        Some(p) => Err(CommandError::new(ErrorCode::Conflict, p)),
+        None => Ok(()),
+    }
+}
+
+/// Refuse one of the app's own shortcuts when a workspace already uses it.
+pub fn check_for_app(db: &Database, hotkey: &str) -> CmdResult<()> {
+    match clash(hotkey, "", "", &workspace_keys(db)?) {
+        Some(p) => Err(CommandError::new(ErrorCode::Conflict, p)),
+        None => Ok(()),
+    }
+}
+
 /// Whether each global shortcut is working; `Some(message)` when it isn't.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HotkeyStatus {
     pub capture: Option<String>,
     pub switcher: Option<String>,
+    /// The workspaces whose shortcut isn't working: id and why.
+    pub workspaces: Vec<(String, String)>,
 }
 
 impl HotkeyStatus {
-    /// One line for a notification, or `None` when both work.
+    /// One line for a notification, or `None` when all work.
     pub fn summary(&self) -> Option<String> {
         let parts: Vec<&str> = [self.capture.as_deref(), self.switcher.as_deref()]
             .into_iter()
             .flatten()
+            .chain(self.workspaces.iter().map(|(_, why)| why.as_str()))
             .collect();
         (!parts.is_empty()).then(|| parts.join(" "))
     }
+}
+
+/// While the window asks for a new shortcut, one ContextFlow already owns goes to
+/// it instead of acting: Windows never passes those keys on to the window.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+/// The shortcut pressed while recording, sent to the window.
+const EVENT_RECORDED: &str = "hotkey://recorded";
+
+/// The window started or stopped asking for a new shortcut.
+#[tauri::command]
+pub async fn record_hotkey(on: bool) -> CmdResult<()> {
+    RECORDING.store(on, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Hand a pressed shortcut to the window if it is asking for one.
+fn recorded(app: &AppHandle, hotkey: &str) -> bool {
+    RECORDING.load(Ordering::SeqCst)
+        && app
+            .get_webview_window(crate::ui::MAIN)
+            .is_some_and(|w| w.is_focused().unwrap_or(false))
+        && app.emit_to(crate::ui::MAIN, EVENT_RECORDED, hotkey).is_ok()
 }
 
 fn register_one(
     app: &AppHandle,
     hotkey: &str,
     what: &str,
-    action: fn(&AppHandle),
+    change_in: &str,
+    action: impl Fn(&AppHandle) + Send + Sync + 'static,
 ) -> Option<String> {
     if hotkey.trim().is_empty() {
         return None;
@@ -71,38 +183,137 @@ fn register_one(
         Ok(s) => s,
         Err(e) => return Some(e),
     };
+    let keys = hotkey.to_string();
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
+            if event.state == ShortcutState::Pressed && !recorded(app, &keys) {
                 action(app);
             }
         })
         .err()
         .map(|e| {
-            tracing::warn!("{what} shortcut {hotkey} not available: {e}");
+            tracing::warn!("a shortcut is not available: {e}");
             format!(
-                "{hotkey} ({what}) is already used by another program. Choose a different combination in Settings → General."
+                "{hotkey} ({what}) is already used by another program. Choose a different combination in {change_in}."
             )
         })
 }
 
 /// Make `capture` the quick-capture shortcut and `switcher` the workspace-switcher
-/// shortcut (an empty one is off). Everything ContextFlow registered before is
-/// replaced. Each one is set up on its own, so one being taken never stops the other.
+/// shortcut (an empty one is off), and set up the shortcuts of the workspaces.
+/// Everything ContextFlow registered before is replaced. Each one is set up on its
+/// own, so one being taken never stops the others.
 pub fn register(app: &AppHandle, capture: &str, switcher: &str) -> HotkeyStatus {
+    // One at a time: two at once could each release what the other just set up.
+    static REGISTERING: Mutex<()> = Mutex::new(());
+    let _one = REGISTERING.lock().unwrap_or_else(|p| p.into_inner());
+
+    let state = app.state::<AppState>();
+    let workspaces = crate::state::open_db(&state.paths.db)
+        .map_err(CommandError::from)
+        .and_then(|db| workspace_keys(&db))
+        .unwrap_or_else(|e| {
+            tracing::warn!("could not read the workspaces' shortcuts: {}", e.message);
+            Vec::new()
+        });
     if let Err(e) = app.global_shortcut().unregister_all() {
         tracing::warn!("could not release the old shortcuts: {e}");
     }
-    let status = HotkeyStatus {
-        capture: register_one(app, capture, "quick capture", |app| {
+    const SETTINGS: &str = "Settings → General";
+    let mut status = HotkeyStatus {
+        capture: register_one(app, capture, "quick capture", SETTINGS, |app| {
             quick_capture(app.clone())
         }),
-        switcher: register_one(app, switcher, "switcher", crate::switcher::toggle),
+        switcher: register_one(app, switcher, "switcher", SETTINGS, crate::switcher::toggle),
+        workspaces: Vec::new(),
     };
-    if let Ok(mut slot) = app.state::<AppState>().hotkeys.lock() {
+    let live: Vec<WorkspaceKey> = workspaces.into_iter().filter(|w| w.live).collect();
+    for (i, w) in live.iter().enumerate() {
+        let problem = clash(&w.hotkey, capture, switcher, &live[..i]).or_else(|| {
+            let (id, hotkey) = (w.id.clone(), w.hotkey.clone());
+            register_one(
+                app,
+                &w.hotkey,
+                &format!("“{}”", w.name),
+                "Edit workspace",
+                move |app| open_workspace(app.clone(), id.clone(), hotkey.clone()),
+            )
+        });
+        if let Some(problem) = problem {
+            status.workspaces.push((w.id.clone(), problem));
+        }
+    }
+    if let Ok(mut slot) = state.hotkeys.lock() {
         *slot = status.clone();
     }
     status
+}
+
+/// Set the shortcuts up again after the workspaces changed.
+pub fn refresh(app: &AppHandle) -> HotkeyStatus {
+    let keys = app.state::<AppState>().config().app;
+    register(app, &keys.capture_hotkey, &keys.switcher_hotkey)
+}
+
+/// Give workspace `id` the shortcut `hotkey` (blank: none) and start using it.
+/// When it can't be used, the old one stays and the error says why.
+pub fn set_for_workspace(
+    app: &AppHandle,
+    db: &Database,
+    id: ContextId,
+    hotkey: &str,
+) -> CmdResult<()> {
+    let old = db.hotkey(id)?;
+    if old.as_deref().unwrap_or_default() == hotkey.trim() {
+        return Ok(());
+    }
+    let keys = app.state::<AppState>().config().app;
+    let text = id.to_string();
+    check_for_workspace(
+        db,
+        &text,
+        hotkey,
+        &keys.capture_hotkey,
+        &keys.switcher_hotkey,
+    )?;
+    db.set_hotkey(id, Some(hotkey))?;
+    let status = refresh(app);
+    if let Some((_, problem)) = status.workspaces.into_iter().find(|(w, _)| *w == text) {
+        db.set_hotkey(id, old.as_deref())?;
+        refresh(app);
+        return Err(CommandError::new(ErrorCode::Conflict, problem));
+    }
+    Ok(())
+}
+
+/// Whether `hotkey` still opens workspace `id`: the command line may have
+/// deleted or archived it, or put a backup back, since the shortcut was set up.
+fn still_opens(db: &Database, id: &str, hotkey: &str) -> bool {
+    // Not knowing is no reason to refuse: the switch itself reports what is wrong.
+    workspace_keys(db).map_or(true, |keys| {
+        keys.iter()
+            .any(|w| w.id == id && w.hotkey == hotkey && w.live)
+    })
+}
+
+/// A workspace's shortcut was pressed: switch to it, as from the switcher.
+fn open_workspace(app: AppHandle, id: String, hotkey: String) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let known = crate::state::open_db(&state.paths.db).map(|db| still_opens(&db, &id, &hotkey));
+        if let Ok(false) = known {
+            refresh(&app);
+            crate::overlay::show(
+                &app,
+                "error",
+                "Nothing was opened",
+                &format!("The workspace {hotkey} opened was changed, archived or deleted."),
+            );
+            return;
+        }
+        // While another switch runs this does nothing: its card is on screen.
+        crate::switcher::start_switch(&app, id, None);
+    });
 }
 
 /// The workspace a quick capture saves into: the one you are in; if none (or
@@ -270,5 +481,96 @@ mod tests {
         // list, which no longer includes it.
         db.set_archived(a.id, true).unwrap();
         assert_eq!(target_workspace(&db).unwrap().id, b.id);
+    }
+
+    /// Two workspaces with a shortcut: `Uni` on Ctrl+Alt+1, `Work` on Ctrl+Alt+2.
+    fn desk() -> (Database, ContextId, ContextId) {
+        let db = Database::open_in_memory().unwrap();
+        let uni = db.create_context("Uni", None).unwrap().id;
+        let work = db.create_context("Work", None).unwrap().id;
+        db.set_hotkey(uni, Some("Ctrl+Alt+1")).unwrap();
+        db.set_hotkey(work, Some("Ctrl+Alt+2")).unwrap();
+        (db, uni, work)
+    }
+
+    #[test]
+    fn a_workspace_shortcut_must_be_free_and_the_message_says_who_has_it() {
+        let (db, uni, work) = desk();
+        let check = |id: ContextId, keys: &str| {
+            check_for_workspace(&db, &id.to_string(), keys, "Ctrl+Alt+X", "Ctrl+Alt+W")
+                .map_err(|e| e.message)
+        };
+        check(uni, "Ctrl+Alt+3").unwrap();
+        check(uni, "Ctrl+Alt+1").unwrap(); // its own
+        check(uni, "").unwrap(); // clearing it
+
+        // However it is written, the same keys are the same shortcut.
+        let taken = check(uni, "alt+control+2").unwrap_err();
+        assert!(taken.contains("“Work”"), "{taken}");
+        let own = check(uni, "ctrl+alt+x").unwrap_err();
+        assert!(own.contains("quick capture"), "{own}");
+        let own = check(uni, "Ctrl+Alt+W").unwrap_err();
+        assert!(own.contains("switcher"), "{own}");
+        for m in [&taken, &own] {
+            assert!(!m.contains("another program"), "{m}");
+        }
+        assert!(check(uni, "1").is_err(), "it would trigger while typing");
+
+        // An archived workspace keeps its shortcut for when it comes back.
+        db.set_archived(work, true).unwrap();
+        assert!(check(uni, "Ctrl+Alt+2").unwrap_err().contains("“Work”"));
+        db.rename_context(work, "Job").unwrap();
+        assert!(check(uni, "Ctrl+Alt+2").unwrap_err().contains("“Job”"));
+        db.delete_context(work).unwrap();
+        check(uni, "Ctrl+Alt+2").unwrap();
+    }
+
+    #[test]
+    fn the_apps_own_shortcuts_cannot_take_a_workspaces() {
+        let (db, ..) = desk();
+        let taken = check_for_app(&db, "Ctrl+Alt+1").unwrap_err().message;
+        assert!(taken.contains("“Uni”"), "{taken}");
+        check_for_app(&db, "Ctrl+Alt+9").unwrap();
+        check_for_app(&db, "").unwrap();
+    }
+
+    #[test]
+    fn only_workspaces_that_can_be_opened_get_their_shortcut() {
+        let (db, uni, work) = desk();
+        let live = |db: &Database| -> Vec<String> {
+            (workspace_keys(db).unwrap().into_iter())
+                .filter(|w| w.live)
+                .map(|w| w.name)
+                .collect()
+        };
+        assert_eq!(live(&db), ["Uni", "Work"]);
+        db.set_archived(work, true).unwrap();
+        db.set_trusted(uni, false).unwrap();
+        assert!(live(&db).is_empty());
+    }
+
+    #[test]
+    fn a_press_opens_nothing_once_the_shortcut_is_no_longer_that_workspaces() {
+        let (db, uni, work) = desk();
+        assert!(still_opens(&db, &uni.to_string(), "Ctrl+Alt+1"));
+        db.rename_context(uni, "University").unwrap();
+        assert!(still_opens(&db, &uni.to_string(), "Ctrl+Alt+1"), "renamed");
+        db.set_hotkey(uni, Some("Ctrl+Alt+5")).unwrap();
+        assert!(!still_opens(&db, &uni.to_string(), "Ctrl+Alt+1"), "changed");
+        db.set_archived(work, true).unwrap();
+        assert!(!still_opens(&db, &work.to_string(), "Ctrl+Alt+2"));
+        db.delete_context(work).unwrap();
+        assert!(!still_opens(&db, &work.to_string(), "Ctrl+Alt+2"));
+    }
+
+    #[test]
+    fn every_shortcut_that_does_not_work_is_in_the_summary() {
+        assert_eq!(HotkeyStatus::default().summary(), None);
+        let status = HotkeyStatus {
+            capture: Some("One.".into()),
+            switcher: None,
+            workspaces: vec![("id".into(), "Two.".into())],
+        };
+        assert_eq!(status.summary().as_deref(), Some("One. Two."));
     }
 }

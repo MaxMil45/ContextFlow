@@ -172,6 +172,9 @@ fn upgrading_a_v1_database_backfills_version_counter() {
         .unwrap();
     assert_eq!(next.version, 8);
     assert!(db.verify_snapshot(ctx.id, Some(1)).unwrap().ok());
+    assert_eq!(db.hotkey(ctx.id).unwrap(), None);
+    db.set_hotkey(ctx.id, Some("Ctrl+Alt+1")).unwrap();
+    assert!(db.hotkey(ctx.id).unwrap().is_some());
 }
 
 #[test]
@@ -760,6 +763,34 @@ fn workspaces_save_their_changes_unless_told_otherwise() {
 }
 
 #[test]
+fn a_workspace_shortcut_is_kept_until_it_is_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cf.db");
+    let id = {
+        let db = Database::open(&path).unwrap();
+        let id = db.create_context("Uni", None).unwrap().id;
+        assert_eq!(db.hotkey(id).unwrap(), None, "off until it is set");
+        db.set_hotkey(id, Some(" Ctrl+Alt+1 ")).unwrap();
+        id
+    };
+    // After a restart, and after a rename.
+    let db = Database::open(&path).unwrap();
+    db.rename_context(id, "University").unwrap();
+    assert_eq!(db.hotkey(id).unwrap().as_deref(), Some("Ctrl+Alt+1"));
+    let listed = db.list_overview(false).unwrap();
+    assert_eq!(listed[0].hotkey.as_deref(), Some("Ctrl+Alt+1"));
+
+    for none in [Some("  "), None] {
+        db.set_hotkey(id, Some("Ctrl+Alt+1")).unwrap();
+        db.set_hotkey(id, none).unwrap();
+        assert_eq!(db.hotkey(id).unwrap(), None);
+    }
+    let gone = cf_core::ContextId::new();
+    assert!(db.hotkey(gone).is_err());
+    assert!(db.set_hotkey(gone, Some("Ctrl+Alt+1")).is_err());
+}
+
+#[test]
 fn recent_auto_saves_survive_max_age_rule() {
     let (mut db, id) = db_with_versions(1);
     for i in 0..(AUTO_SAVES_KEPT as u32) {
@@ -805,4 +836,50 @@ fn concurrent_open_and_migration_succeeds() {
     for h in handles {
         h.join().unwrap();
     }
+}
+
+/// A shortcut belongs to this PC: a workspace that arrives in a file has none.
+#[test]
+fn an_imported_workspace_has_no_shortcut() {
+    let (mut db, id) = db_with_versions(1);
+    db.set_hotkey(id, Some("Ctrl+Alt+1")).unwrap();
+    let exported = db.export_context(id).unwrap();
+    let copy = db.import_workspace(&exported, Some("copy")).unwrap();
+    assert_eq!(db.hotkey(copy.id).unwrap(), None);
+    assert!(db.hotkey(id).unwrap().is_some(), "the original keeps it");
+}
+
+#[test]
+fn a_backup_has_the_same_content_until_something_worth_saving_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&dir.path().join("live.db")).unwrap();
+    let a = db.create_context("Work", None).unwrap();
+    db.create_snapshot(a.id, SnapshotPayload::default(), CaptureStatus::Complete)
+        .unwrap();
+    db.upsert_workspace_env_var(a.id, "KEY", "value".into())
+        .unwrap();
+    let file = dir.path().join("copy.db");
+    db.backup_to(&file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    assert!(db.same_content(&file).unwrap());
+
+    // What ContextFlow is doing now, and secrets, are not in it.
+    db.set_state_value("session_open", Some("now")).unwrap();
+    db.set_active_context(Some(a.id)).unwrap();
+    db.upsert_workspace_env_var(a.id, "KEY", "other".into())
+        .unwrap();
+    assert!(db.same_content(&file).unwrap());
+
+    db.set_hotkey(a.id, Some("Ctrl+Alt+1")).unwrap();
+    assert!(!db.same_content(&file).unwrap(), "a changed workspace");
+    db.set_hotkey(a.id, None).unwrap();
+    assert!(db.same_content(&file).unwrap());
+    db.create_snapshot(a.id, SnapshotPayload::default(), CaptureStatus::Complete)
+        .unwrap();
+    assert!(!db.same_content(&file).unwrap(), "a new version");
+
+    assert_eq!(std::fs::read(&file).unwrap(), before, "only read");
+    assert!(!dir.path().join("copy.db-wal").exists());
+    std::fs::write(&file, "not a database").unwrap();
+    assert!(db.same_content(&file).is_err());
 }

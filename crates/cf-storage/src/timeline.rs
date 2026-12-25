@@ -281,7 +281,7 @@ mod tests {
             )
             .unwrap();
         db.raw_connection()
-            .pragma_update(None, "user_version", 10)
+            .execute_batch("ALTER TABLE contexts DROP COLUMN hotkey; PRAGMA user_version = 10;")
             .unwrap();
         drop(db);
         for _ in 0..2 {

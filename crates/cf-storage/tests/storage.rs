@@ -209,7 +209,10 @@ fn open_existing_reuses_a_current_database_and_falls_back_otherwise() {
     {
         let db = Database::open(&path).unwrap();
         db.raw_connection()
-            .execute_batch("ALTER TABLE contexts DROP COLUMN env_json")
+            .execute_batch(
+                "ALTER TABLE contexts DROP COLUMN env_json;
+                 ALTER TABLE contexts DROP COLUMN hotkey;",
+            )
             .unwrap();
         db.raw_connection()
             .pragma_update(None, "user_version", 9)
@@ -261,7 +264,10 @@ fn an_older_database_is_copied_before_its_schema_changes() {
         db.create_context("Kept", None).unwrap();
         // Recreate the schema before 0010 introduced env_json.
         db.raw_connection()
-            .execute_batch("ALTER TABLE contexts DROP COLUMN env_json; PRAGMA user_version = 9;")
+            .execute_batch(
+                "ALTER TABLE contexts DROP COLUMN env_json;
+                 ALTER TABLE contexts DROP COLUMN hotkey; PRAGMA user_version = 9;",
+            )
             .unwrap();
     }
     let db = Database::open(&path).unwrap();
@@ -285,7 +291,8 @@ fn work_on_the_older_schema(path: &std::path::Path, workspace: &str) {
     db.create_context(workspace, None).unwrap();
     db.raw_connection()
         .execute_batch(
-            "ALTER TABLE contexts DROP COLUMN env_json; PRAGMA user_version = 9;
+            "ALTER TABLE contexts DROP COLUMN env_json;
+             ALTER TABLE contexts DROP COLUMN hotkey; PRAGMA user_version = 9;
              PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .unwrap();

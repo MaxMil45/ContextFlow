@@ -36,6 +36,9 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- Every update that changes the database first makes a copy of it as it is then.
+  A damaged copy, or an old one from an update you undid, used to stand in its
+  way. Copies already there are never replaced.
 - After Windows restarts or signs you out, ContextFlow offers to bring back the
   workspace you were in. It used to take the shutdown for a normal Quit.
 - Leaving a workspace while the browser extension is disconnected keeps the tabs

@@ -1157,7 +1157,9 @@ Nine numbered SQL migrations, applied in order; the database's
 **refused** rather than opened.
 
 Before a migration changes an existing database, a full copy is written
-next to it (`contextflow.db.before-schema-N.bak`, via `VACUUM INTO`).
+next to it (`contextflow.db.before-schema-N.bak`, via `VACUUM INTO`). If a
+different file has that name, it is kept and the copy is numbered
+(`contextflow.db.before-schema-N.2.bak`).
 
 > **Why refuse a newer schema.** An older ContextFlow writing into a newer
 > schema could corrupt data it doesn't understand.

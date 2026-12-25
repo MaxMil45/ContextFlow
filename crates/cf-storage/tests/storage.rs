@@ -277,3 +277,79 @@ fn an_older_database_is_copied_before_its_schema_changes() {
     let old = Database::open(&backup).unwrap();
     assert!(old.find_context("Kept").is_ok(), "and it has the data");
 }
+
+/// Take the database back to the schema before 0010 introduced env_json, as
+/// after undoing an update, with one more workspace made since.
+fn work_on_the_older_schema(path: &std::path::Path, workspace: &str) {
+    let db = Database::open(path).unwrap();
+    db.create_context(workspace, None).unwrap();
+    db.raw_connection()
+        .execute_batch(
+            "ALTER TABLE contexts DROP COLUMN env_json; PRAGMA user_version = 9;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+}
+
+/// The copies made before an update, by name.
+fn copies(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<_> = (std::fs::read_dir(dir).unwrap().flatten())
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".bak"))
+        .collect();
+    found.sort();
+    found
+}
+
+fn has_workspace(copy: &std::path::Path, name: &str) -> bool {
+    // Opened through a copy: opening it here would update it.
+    let dir = tempfile::tempdir().unwrap();
+    let opened = dir.path().join("opened.db");
+    std::fs::copy(copy, &opened).unwrap();
+    Database::open(&opened).is_ok_and(|db| db.find_context(name).is_ok())
+}
+
+/// An empty or half-written file with the copy's name used to count as the
+/// copy, so the update went ahead without one.
+#[test]
+fn a_damaged_copy_does_not_take_the_place_of_a_good_one() {
+    for left_behind in [&b""[..], &b"SQLite format 3\0 cut short"[..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cf.db");
+        work_on_the_older_schema(&path, "Kept");
+        let latest = Database::latest_schema_version();
+        let first = dir.path().join(format!("cf.db.before-schema-{latest}.bak"));
+        std::fs::write(&first, left_behind).unwrap();
+
+        Database::open(&path).unwrap();
+        let found = copies(dir.path());
+        assert!(found.iter().any(|c| has_workspace(c, "Kept")), "{found:?}");
+        assert_eq!(std::fs::read(&first).unwrap(), left_behind, "left alone");
+    }
+}
+
+/// Undo an update, work on, update again: the first copy lacks that work.
+#[test]
+fn each_update_gets_a_copy_of_what_it_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cf.db");
+    work_on_the_older_schema(&path, "Before");
+    let old = std::fs::read(&path).unwrap();
+    Database::open(&path).unwrap();
+    let [first] = &copies(dir.path())[..] else {
+        panic!("one copy");
+    };
+    let first_bytes = std::fs::read(first).unwrap();
+
+    // The same data again (an update that was cut short): no second copy.
+    std::fs::write(&path, &old).unwrap();
+    Database::open(&path).unwrap();
+    assert_eq!(copies(dir.path()).len(), 1);
+
+    work_on_the_older_schema(&path, "Since");
+    Database::open(&path).unwrap();
+    let found = copies(dir.path());
+    assert!(found.iter().any(|c| has_workspace(c, "Since")), "{found:?}");
+    assert_eq!(found.len(), 2);
+    assert_eq!(std::fs::read(first).unwrap(), first_bytes, "left alone");
+}

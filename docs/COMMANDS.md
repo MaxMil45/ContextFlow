@@ -48,6 +48,7 @@ the folder of each tab in Windows Terminal. Earlier versions are kept.
 | `--no-windows` | Skip window and monitor capture. Programs are found through their windows, so this saves no programs: use it with `--repo` (or `--allow-empty`). |
 | `--allow-empty` | Save even when nothing is found (a workspace that starts empty). Without it an empty capture is refused, so a mistyped `--only` can't become the version the next switch restores. |
 | `--unminimize` | Save minimized windows as normal windows. |
+| `--include-other-workspaces` | Also save windows a switch left open that belong to another workspace. Without it they are left out and counted. |
 | `--dry-run` | Show what would be saved, without saving. |
 
 ```bash

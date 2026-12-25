@@ -100,6 +100,12 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Changed
 
+- Saving a workspace yourself leaves out windows a switch left open that belong
+  to another workspace. The capture review lists them unticked, a quick save
+  says how many it left out, and `contextflow capture` has
+  `--include-other-workspaces`. A window that can't clearly be tied to another
+  workspace is saved as before. What you do save stays in the workspace's
+  automatic saves.
 - Settings added since 0.2.2 are written to `config.toml` only when they differ
   from the default. 0.2.2 and older don't start with a setting they don't know;
   going back to them now works unless you changed one of these: remove

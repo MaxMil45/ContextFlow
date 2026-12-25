@@ -8,4 +8,8 @@ only?: Array<string>,
 /**
  * Git repositories to record (full paths). Default: those of the last snapshot.
  */
-repos?: Array<string>, };
+repos?: Array<string>, 
+/**
+ * Windows of other workspaces to save too (`OtherWindow.key`). Default: none.
+ */
+includeWindows?: Array<string>, };

@@ -8,13 +8,15 @@
 use std::collections::HashSet;
 
 use cf_config::CaptureConfig;
-use cf_core::{ContextId, SnapshotPayload};
+use cf_core::{ContextId, DisplayState, SnapshotPayload};
 use cf_storage::Database;
 
 use crate::autosave::OpenWindow;
+use crate::capture::CaptureResult;
 
 /// Where the windows of workspaces you are not in are kept, as a list of
-/// `["<workspace id>", [<handle>, <process id>, "<app id>"], <put away>]`.
+/// `["<workspace id>", [<handle>, <process id>, "<app id>"], <state before it was
+/// put away, or null>]`.
 const TIES: &str = "switch.windows_of";
 
 /// A window left open that belongs to a workspace you are not in.
@@ -22,8 +24,8 @@ const TIES: &str = "switch.windows_of";
 struct Tie {
     workspace: String,
     window: OpenWindow,
-    /// ContextFlow minimized it (it was on screen before the switch).
-    put_away: bool,
+    /// ContextFlow minimized it, and this is how it was shown before.
+    put_away: Option<DisplayState>,
 }
 
 /// A window on the desktop now.
@@ -31,7 +33,13 @@ struct Tie {
 pub struct Open {
     pub id: OpenWindow,
     pub title: String,
-    pub minimized: bool,
+    pub state: DisplayState,
+}
+
+impl Open {
+    fn minimized(&self) -> bool {
+        self.state == DisplayState::Minimized
+    }
 }
 
 /// The windows open now whose program is known.
@@ -44,7 +52,7 @@ pub fn open_now() -> Vec<Open> {
             Some(Open {
                 id: (w.hwnd, w.process_id, app),
                 title: w.title,
-                minimized: w.display_state == cf_core::DisplayState::Minimized,
+                state: w.display_state,
             })
         })
         .collect()
@@ -94,7 +102,7 @@ pub struct Rules<'a> {
 impl Rules<'_> {
     fn allow(&self, w: &Open) -> bool {
         let app = w.id.2.as_str();
-        !w.minimized
+        !w.minimized()
             && !crate::capture::BUILTIN_EXCLUDED_PROCESSES.contains(&app)
             && !self.closing.contains(app)
             && !self
@@ -110,7 +118,9 @@ fn ties(db: &Database) -> Vec<Tie> {
     db.state_value(TIES)
         .ok()
         .flatten()
-        .and_then(|s| serde_json::from_str::<Vec<(String, OpenWindow, bool)>>(&s).ok())
+        .and_then(|s| {
+            serde_json::from_str::<Vec<(String, OpenWindow, Option<DisplayState>)>>(&s).ok()
+        })
         .unwrap_or_default()
         .into_iter()
         .map(|(workspace, window, put_away)| Tie {
@@ -153,7 +163,10 @@ pub fn bring_back(
 ) {
     let id = workspace.to_string();
     for t in ties(db) {
-        if t.workspace == id && t.put_away && open.iter().any(|w| w.id == t.window && w.minimized) {
+        if t.workspace == id
+            && t.put_away.is_some()
+            && open.iter().any(|w| w.id == t.window && w.minimized())
+        {
             show(t.window.0);
         }
     }
@@ -189,12 +202,12 @@ pub fn settle(
             if !foreign.contains(&w.id) || !left.owns(w) || all.iter().any(|t| t.window == w.id) {
                 continue;
             }
-            let put_away = rules.is_some_and(|r| r.allow(w)) && minimize(w.id.0);
-            count += usize::from(put_away);
+            let away = rules.is_some_and(|r| r.allow(w)) && minimize(w.id.0);
+            count += usize::from(away);
             all.push(Tie {
                 workspace: left.workspace.to_string(),
                 window: w.id.clone(),
-                put_away,
+                put_away: away.then_some(w.state),
             });
         }
     }
@@ -202,11 +215,159 @@ pub fn settle(
     count
 }
 
+/// What a save you ask for does with windows that belong to another workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OtherWindows {
+    /// Leave them out, and say how many.
+    #[default]
+    LeaveOut,
+    /// Take in the ones with these keys ([`key`]), leave the rest out.
+    Include(Vec<String>),
+    /// Take them all in.
+    IncludeAll,
+}
+
+impl OtherWindows {
+    fn includes(&self, w: &OpenWindow) -> bool {
+        match self {
+            Self::LeaveOut => false,
+            Self::Include(keys) => keys.contains(&key(w)),
+            Self::IncludeAll => true,
+        }
+    }
+
+    /// The programs of the windows picked one by one.
+    pub fn picked_apps(&self) -> Vec<String> {
+        let keys = match self {
+            Self::Include(keys) => keys.as_slice(),
+            _ => &[],
+        };
+        keys.iter()
+            .filter_map(|k| k.splitn(3, ':').nth(2).map(str::to_owned))
+            .collect()
+    }
+}
+
+/// Names a window in the capture review, for as long as it is open.
+pub fn key(w: &OpenWindow) -> String {
+    format!("{}:{}:{}", w.0, w.1, w.2)
+}
+
+/// A captured window that belongs to another workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Other {
+    pub window: OpenWindow,
+    pub title: String,
+    /// The name of the workspace it belongs to.
+    pub workspace: String,
+}
+
+/// A capture without the windows of other workspaces.
+pub struct Sorted {
+    /// What was left out.
+    pub others: Vec<Other>,
+    /// The windows still in the capture.
+    pub kept: Vec<OpenWindow>,
+}
+
+/// Take the windows that belong to another workspace out of a capture for
+/// `workspace`, except the `chosen` ones. `only` are the programs asked for by
+/// name, if any: a program that is only there for a chosen window doesn't bring
+/// its other windows along.
+///
+/// A window belongs to another workspace only if a switch recorded it
+/// ([`settle`]) and that workspace still exists. One that ContextFlow minimized
+/// and you opened again since is in use here, so it is kept.
+pub fn leave_out_others(
+    db: &Database,
+    workspace: ContextId,
+    result: &mut CaptureResult,
+    open: &[Open],
+    chosen: &OtherWindows,
+    only: Option<&[String]>,
+) -> Sorted {
+    let id = workspace.to_string();
+    let ties = ties(db);
+    let captured: Vec<OpenWindow> = (result.window_ids.iter().zip(&result.payload.windows))
+        .map(|(&(hwnd, pid), w)| (hwnd, pid, w.application_id.clone()))
+        .collect();
+    let mut others = Vec::new();
+    let mut out: HashSet<OpenWindow> = HashSet::new();
+    for (i, w) in captured.iter().enumerate() {
+        let picked = chosen.includes(w);
+        let asked_for = only.is_none_or(|o| o.contains(&w.2));
+        if !asked_for && !picked {
+            out.insert(w.clone());
+            continue;
+        }
+        let Some(tie) = ties.iter().find(|t| &t.window == w) else {
+            continue;
+        };
+        let minimized = open.iter().any(|o| &o.id == w && o.minimized());
+        if tie.workspace != id && !picked && (tie.put_away.is_none() || minimized) {
+            if let Ok(owner) = db.find_context(&tie.workspace) {
+                others.push(Other {
+                    window: w.clone(),
+                    title: result.payload.windows[i].title.clone(),
+                    workspace: owner.name,
+                });
+                out.insert(w.clone());
+                continue;
+            }
+        }
+        // Saved as it was before the switch minimized it.
+        if let (Some(state), true) = (tie.put_away, minimized) {
+            result.payload.windows[i].display_state = state;
+        }
+    }
+    if !out.is_empty() {
+        crate::autosave::leave_out_foreign(&mut result.payload, &result.window_ids, out.clone());
+        let left = &result.payload.applications;
+        result.browser_tabs.retain_mut(|(name, windows, tabs)| {
+            let state = left
+                .iter()
+                .find(|a| &a.application_id == name)
+                .and_then(|a| cf_browser::BrowserAppState::from_value(&a.adapter_state));
+            state.is_some_and(|s| {
+                (*windows, *tabs) = (s.windows.len(), s.tab_count());
+                true
+            })
+        });
+    }
+    result.minimized_windows = (result.payload.windows.iter())
+        .filter(|w| w.display_state == DisplayState::Minimized)
+        .count();
+    let kept: Vec<_> = captured.into_iter().filter(|w| !out.contains(w)).collect();
+    result.window_ids = kept.iter().map(|w| (w.0, w.1)).collect();
+    Sorted { others, kept }
+}
+
+/// After a save you asked for into the workspace you are in: the windows it
+/// took in are the workspace's own from now on, so its automatic saves keep
+/// them. `first` is set when this save is what made it the active workspace;
+/// every other window open then is not its own.
+pub fn adopt(db: &Database, workspace: ContextId, kept: &[OpenWindow], open: &[Open], first: bool) {
+    let mut all = ties(db);
+    all.retain(|t| !kept.contains(&t.window));
+    store(db, &all);
+    let not_its_own = if first {
+        Some(open.iter().map(|w| w.id.clone()).collect())
+    } else {
+        crate::autosave::open_on_entry(db, workspace)
+    };
+    if let Some(mut others) = not_its_own {
+        others.retain(|w| !kept.contains(w));
+        let mut others: Vec<_> = others.into_iter().collect();
+        others.sort();
+        crate::autosave::remember_entry(db, workspace, &others);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::autosave::{foreign_windows, open_on_entry, remember_entry};
-    use cf_core::{ApplicationState, DisplayState, Rect, WindowState};
+    use cf_core::{ApplicationState, Rect, WindowState};
 
     fn id(hwnd: isize, app: &str) -> OpenWindow {
         (hwnd, 100 + hwnd as u32, app.into())
@@ -216,7 +377,7 @@ mod tests {
         Open {
             id: id(hwnd, app),
             title: title.into(),
-            minimized: false,
+            state: DisplayState::Normal,
         }
     }
 
@@ -267,10 +428,14 @@ mod tests {
         }
         fn set(&mut self, hwnd: isize, minimized: bool) {
             let w = self.0.iter_mut().find(|w| w.id.0 == hwnd).unwrap();
-            w.minimized = minimized;
+            w.state = if minimized {
+                DisplayState::Minimized
+            } else {
+                DisplayState::Normal
+            };
         }
         fn minimized(&self) -> Vec<isize> {
-            (self.0.iter().filter(|w| w.minimized))
+            (self.0.iter().filter(|w| w.minimized()))
                 .map(|w| w.id.0)
                 .collect()
         }
@@ -430,7 +595,7 @@ mod tests {
             open(9, "code", "taken over by B"),
             open(10, "code", "already minimized"),
         ];
-        windows[9].minimized = true;
+        windows[9].state = DisplayState::Minimized;
         let foreign: Vec<_> = (windows.iter().filter(|w| w.id.0 != 9))
             .map(|w| w.id.clone())
             .collect();
@@ -491,6 +656,137 @@ mod tests {
             &mut |_| false,
         );
         assert_eq!(n, 0);
-        assert!(!ties(&db)[0].put_away);
+        assert_eq!(ties(&db)[0].put_away, None);
+    }
+
+    fn captured(windows: &[Open]) -> CaptureResult {
+        let list: Vec<_> = (windows.iter())
+            .map(|w| (w.id.2.as_str(), w.title.as_str()))
+            .collect();
+        let mut payload = saved(&list);
+        for (p, w) in payload.windows.iter_mut().zip(windows) {
+            p.display_state = w.state;
+        }
+        CaptureResult {
+            payload,
+            status: cf_core::CaptureStatus::Complete,
+            warnings: Vec::new(),
+            browser_tabs: Vec::new(),
+            excluded_windows: 0,
+            minimized_windows: 0,
+            window_ids: windows.iter().map(|w| (w.id.0, w.id.1)).collect(),
+            windows_failed: false,
+            failed_repos: Vec::new(),
+            unread_browsers: Vec::new(),
+            unread_profiles: Vec::new(),
+        }
+    }
+
+    /// In B after a switch from A. Windows 1 and 2 are A's (1 was maximized),
+    /// 3 and 4 are B's, 9 is nobody's.
+    fn in_b(on: bool) -> (Database, ContextId, ContextId, Desk) {
+        let db = Database::open_in_memory().unwrap();
+        let a = db.create_context("A", None).unwrap().id;
+        let b = db.create_context("B", None).unwrap().id;
+        let in_a = saved(&[("chrome", "A tabs"), ("code", "A code")]);
+        let in_b = saved(&[("chrome", "B tabs"), ("word", "B doc")]);
+        let mut desk = Desk(vec![
+            open(1, "chrome", "A tabs"),
+            open(2, "code", "A code"),
+            open(9, "steam", "Steam"),
+        ]);
+        desk.switch(&db, None, (a, &in_a), &[1, 2], on);
+        desk.0[0].state = DisplayState::Maximized;
+        desk.0.push(open(3, "chrome", "B tabs"));
+        desk.0.push(open(4, "word", "B doc"));
+        desk.switch(&db, Some((a, &in_a)), (b, &in_b), &[3, 4], on);
+        db.set_active_context(Some(b)).unwrap();
+        (db, a, b, desk)
+    }
+
+    fn hwnds(windows: &[OpenWindow]) -> Vec<isize> {
+        windows.iter().map(|w| w.0).collect()
+    }
+
+    #[test]
+    fn a_save_leaves_out_what_is_known_to_be_another_workspaces() {
+        for on in [true, false] {
+            let (db, _, b, desk) = in_b(on);
+            let mut r = captured(&desk.0);
+            let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None);
+            // Steam can't be tied to a workspace, so it is saved as before.
+            assert_eq!(hwnds(&s.kept), [9, 3, 4], "setting {on}");
+            assert_eq!(s.others.len(), 2);
+            assert!(s.others.iter().all(|o| o.workspace == "A"));
+            let titles: Vec<_> = r.payload.windows.iter().map(|w| &w.title).collect();
+            assert_eq!(titles, ["Steam", "B tabs", "B doc"]);
+            assert_eq!(r.window_ids.len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_window_of_a_deleted_workspace_or_one_you_opened_again_is_kept() {
+        let (db, a, b, mut desk) = in_b(true);
+        desk.set(2, false);
+        let mut r = captured(&desk.0);
+        let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None);
+        assert_eq!(hwnds(&s.kept), [2, 9, 3, 4]);
+
+        db.delete_context(a).unwrap();
+        let mut r = captured(&desk.0);
+        let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None);
+        assert_eq!(hwnds(&s.kept), [1, 2, 9, 3, 4]);
+    }
+
+    #[test]
+    fn a_ticked_window_is_saved_as_it_was_and_stays_in_the_next_automatic_save() {
+        let (db, _, b, desk) = in_b(true);
+        let code = OtherWindows::Include(vec![key(&id(2, "code"))]);
+        assert_eq!(code.picked_apps(), ["code"]);
+        // "code" was not ticked as a program: only that one window comes in.
+        let mut windows = desk.0.clone();
+        windows.push(open(5, "code", "another"));
+        let only = ["chrome".to_string(), "word".to_string()];
+        let mut r = captured(&windows);
+        let s = leave_out_others(&db, b, &mut r, &windows, &code, Some(&only));
+        assert_eq!(hwnds(&s.kept), [2, 3, 4]);
+        assert_eq!(hwnds(&[s.others[0].window.clone()]), [1]);
+        let code = &r.payload.windows[0];
+        assert_eq!(code.display_state, DisplayState::Normal, "not minimized");
+
+        adopt(&db, b, &s.kept, &windows, false);
+        let foreign = open_on_entry(&db, b).unwrap();
+        assert!(!foreign.contains(&id(2, "code")));
+        assert!(foreign.contains(&id(1, "chrome")));
+    }
+
+    /// Saving A while in B must not make every window of A reopen minimized.
+    #[test]
+    fn saving_the_workspace_that_is_away_keeps_how_its_windows_were_shown() {
+        let (db, a, _, desk) = in_b(true);
+        let mut r = captured(&desk.0);
+        let only = ["chrome".to_string(), "code".to_string()];
+        leave_out_others(
+            &db,
+            a,
+            &mut r,
+            &desk.0,
+            &OtherWindows::LeaveOut,
+            Some(&only),
+        );
+        let states: Vec<_> = r.payload.windows.iter().map(|w| w.display_state).collect();
+        assert_eq!(states[..2], [DisplayState::Maximized, DisplayState::Normal]);
+        assert_eq!(r.minimized_windows, 0);
+    }
+
+    #[test]
+    fn the_first_save_of_a_workspace_makes_the_rest_not_its_own() {
+        let (db, a, _, desk) = in_b(true);
+        let c = db.create_context("C", None).unwrap().id;
+        adopt(&db, c, &[id(4, "word")], &desk.0, true);
+        let foreign = open_on_entry(&db, c).unwrap();
+        assert_eq!(foreign.len(), 4);
+        assert!(!foreign.contains(&id(4, "word")));
+        assert_eq!(windows_of(&db, a).len(), 2, "A's are still A's");
     }
 }

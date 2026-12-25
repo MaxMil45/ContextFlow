@@ -11,6 +11,7 @@ use cf_core::{CleanupConfig, Context, ContextId, Snapshot, SnapshotPayload};
 use cf_storage::{Database, StorageError};
 
 use crate::capture::{self, CaptureOptions};
+use crate::put_away::{self, OtherWindows};
 use crate::session;
 
 /// Returned when a capture found nothing to save and `allow_empty` was false.
@@ -64,6 +65,8 @@ pub struct CaptureSaveRequest {
     pub unminimize: bool,
     pub dry_run: bool,
     pub allow_empty: bool,
+    /// Windows that belong to another workspace (see [`crate::put_away`]).
+    pub other_windows: OtherWindows,
 }
 
 /// The result of [`capture_and_save`].
@@ -77,6 +80,8 @@ pub struct CaptureSaveOutcome {
     pub warnings: Vec<String>,
     pub excluded_windows: usize,
     pub minimized_windows: usize,
+    /// Windows not saved because they belong to another workspace.
+    pub left_out_windows: usize,
     pub browser_tabs: Vec<(String, usize, usize)>,
     /// Set when a pinned version differs from the newly saved version.
     pub pinned_version: Option<u32>,
@@ -142,7 +147,15 @@ pub fn capture_and_save_locked(
 
     let only_explicit = req.only.is_some();
     let only = req.only.map(normalize_app_names).unwrap_or_default();
-    let no_programs_chosen = only_explicit && only.is_empty();
+    // The programs of windows picked from another workspace are captured too;
+    // `leave_out_others` takes their other windows out again.
+    let picked = req.other_windows.picked_apps();
+    let no_programs_chosen = only_explicit && only.is_empty() && picked.is_empty();
+    let capture_only: Vec<String> = if only_explicit {
+        only.iter().cloned().chain(picked).collect()
+    } else {
+        Vec::new()
+    };
 
     let notes: Vec<String> = req
         .note
@@ -154,7 +167,7 @@ pub fn capture_and_save_locked(
     let defaults = CaptureOptions::from_config(cfg, &repos, notes);
     let include_windows = defaults.include_windows;
     let mut result = capture::capture(CaptureOptions {
-        only: &only,
+        only: &capture_only,
         unminimize: req.unminimize,
         include_windows: include_windows && !no_programs_chosen,
         ..defaults
@@ -169,6 +182,16 @@ pub fn capture_and_save_locked(
         )
         .into());
     }
+
+    let open = put_away::open_now();
+    let sorted = put_away::leave_out_others(
+        db,
+        ctx.id,
+        &mut result,
+        &open,
+        &req.other_windows,
+        only_explicit.then_some(only.as_slice()),
+    );
 
     // Still record monitors on repo-only / no-windows captures when window capture
     // is enabled in config, so display-matching does not pass over this snapshot.
@@ -193,7 +216,12 @@ pub fn capture_and_save_locked(
             })
             .cloned()
             .collect();
-        let (message, cli_reason) = if !only.is_empty() {
+        let (message, cli_reason) = if !sorted.others.is_empty() {
+            (
+                "The only windows open belong to other workspaces, so nothing was saved.",
+                "the only windows open belong to other workspaces (--include-other-workspaces saves them too)",
+            )
+        } else if !only.is_empty() {
             (
                 "None of the programs you picked are open any more, so nothing was saved.",
                 "none of the programs given with --only is open",
@@ -231,6 +259,7 @@ pub fn capture_and_save_locked(
             warnings: result.warnings,
             excluded_windows: result.excluded_windows,
             minimized_windows: result.minimized_windows,
+            left_out_windows: sorted.others.len(),
             browser_tabs: result.browser_tabs,
             pinned_version: None,
             auto_pruned: Vec::new(),
@@ -243,8 +272,12 @@ pub fn capture_and_save_locked(
 
     // Saving what is open while in no workspace activates this one so the next
     // switch saves it before leaving (consistent between GUI and CLI).
-    if db.active_context()?.is_none() {
+    let active = db.active_context()?;
+    if active.is_none() {
         db.set_active_context(Some(ctx.id))?;
+    }
+    if active.is_none_or(|a| a == ctx.id) {
+        put_away::adopt(db, ctx.id, &sorted.kept, &open, active.is_none());
     }
 
     let auto_pruned = if cfg.retention.auto_prune {
@@ -264,6 +297,7 @@ pub fn capture_and_save_locked(
         warnings: result.warnings,
         excluded_windows: result.excluded_windows,
         minimized_windows: result.minimized_windows,
+        left_out_windows: sorted.others.len(),
         browser_tabs: result.browser_tabs,
         pinned_version,
         auto_pruned,
@@ -589,6 +623,7 @@ mod tests {
                 unminimize: false,
                 dry_run: false,
                 allow_empty: true,
+                other_windows: OtherWindows::LeaveOut,
             },
         ) {
             Ok(_) => panic!("capture_and_save must fail while RESTORE_LOCK is held"),
@@ -644,6 +679,7 @@ mod tests {
                 unminimize: false,
                 dry_run: false,
                 allow_empty: false,
+                other_windows: OtherWindows::LeaveOut,
             },
         ) {
             Ok(out) => out,

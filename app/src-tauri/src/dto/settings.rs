@@ -213,12 +213,27 @@ pub struct DiscoveredApp {
     pub folder_count: u32,
 }
 
+/// An open window that belongs to another workspace.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct OtherWindow {
+    /// Names it in `CaptureRequest.includeWindows`.
+    pub key: String,
+    pub application_id: String,
+    pub title: String,
+    /// The workspace it belongs to.
+    pub workspace: String,
+}
+
 /// What a capture would save right now, to choose from before saving.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]
 pub struct CaptureDiscovery {
     pub apps: Vec<DiscoveredApp>,
+    /// Left out unless picked.
+    pub other_windows: Vec<OtherWindow>,
     pub repositories: Vec<super::RepositoryEntry>,
     pub monitor_count: u32,
     pub warnings: Vec<String>,

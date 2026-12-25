@@ -7,6 +7,10 @@ export type CaptureReport = { snapshot: SnapshotDetail,
  */
 identicalToPrevious: boolean, warnings: Array<string>, excludedWindows: number, minimizedWindows: number, 
 /**
+ * Windows not saved because they belong to another workspace.
+ */
+leftOutWindows: number, 
+/**
  * Restore still uses this version, not the new one.
  */
 pinnedVersion: number | null, autoPruned: Array<number>, };

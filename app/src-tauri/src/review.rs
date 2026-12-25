@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use tauri::State;
 
-use cf_app::capture;
+use cf_app::{capture, put_away};
 use cf_core::Rect;
 #[cfg(test)]
 use cf_core::SnapshotPayload;
@@ -56,6 +56,15 @@ pub async fn discover_capture(
                 "The open windows could not be listed. Try again in a moment.",
             ));
         }
+        let others = put_away::leave_out_others(
+            &db,
+            ctx.id,
+            &mut r,
+            &put_away::open_now(),
+            &put_away::OtherWindows::LeaveOut,
+            None,
+        )
+        .others;
         // A repository that can't be inspected now (its warning says why) is
         // still listed, ticked, with its last known state, so saving from the
         // review doesn't stop tracking it.
@@ -84,6 +93,15 @@ pub async fn discover_capture(
             .collect();
         Ok(CaptureDiscovery {
             apps,
+            other_windows: others
+                .into_iter()
+                .map(|o| OtherWindow {
+                    key: put_away::key(&o.window),
+                    application_id: o.window.2,
+                    title: o.title,
+                    workspace: o.workspace,
+                })
+                .collect(),
             repositories: p.git.iter().map(RepositoryEntry::from).collect(),
             monitor_count: p.monitors.len() as u32,
             warnings: r.warnings,

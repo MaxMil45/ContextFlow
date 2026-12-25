@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { DeleteWorkspaceDialog, TrustDialog } from "./components/dialogs";
+import { CaptureReview } from "./components/CaptureReview";
 import { KeepDialog } from "./components/KeepDialog";
 import { ResumeDialog } from "./components/ResumeDialog";
 import { api, type RestoreReport, type Settings } from "./ipc/client";
@@ -186,6 +187,31 @@ describe("Dialogs", () => {
     rerender(dialog({ ...snapshot, version: snapshot.version + 1 }));
     await user.click(screen.getByRole("button", { name: "Save without 1" }));
     expect(remove).toHaveBeenCalledWith(spider.id, snapshot.version, expect.anything());
+  });
+
+  it("lists windows of another workspace unticked, and saves only the ticked ones", async () => {
+    const other = (key: string, title: string) => ({ key, applicationId: "chrome", title, workspace: "Uni" });
+    vi.spyOn(api, "discoverCapture").mockResolvedValue({
+      apps: [{ applicationId: "code", windowCount: 1, windowTitles: ["main.rs"], tabCount: 0, folderCount: 0 }],
+      otherWindows: [other("1:10:chrome", "Essay"), other("2:10:chrome", "Library")],
+      repositories: [],
+      monitorCount: 1,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+    });
+    const capture = vi.spyOn(api, "capture").mockRejectedValue({ code: "conflict", message: "stop here" });
+    const user = userEvent.setup();
+    render(<CaptureReview workspace="w" label="Spider" onSaved={() => {}} onClose={() => {}} />);
+    const essay = await screen.findByRole("checkbox", { name: /Essay/ });
+    expect(essay).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Library/ })).not.toBeChecked();
+    expect(screen.getAllByText("belongs to “Uni”")).toHaveLength(2);
+    await user.click(essay);
+    await user.click(screen.getByRole("button", { name: "Save snapshot" }));
+    expect(capture).toHaveBeenCalledWith(
+      expect.objectContaining({ only: ["code"], includeWindows: ["1:10:chrome"] }),
+    );
   });
 
   it("counts one app as one app when offering to resume", async () => {

@@ -163,6 +163,7 @@ pub(crate) fn capture_report_from(
         warnings: out.warnings,
         excluded_windows: out.excluded_windows as u32,
         minimized_windows: out.minimized_windows as u32,
+        left_out_windows: out.left_out_windows as u32,
         pinned_version: out.pinned_version,
         auto_pruned: out.auto_pruned,
     })
@@ -190,6 +191,9 @@ pub(crate) fn do_capture(
             unminimize: request.unminimize.unwrap_or(false),
             dry_run: false,
             allow_empty: false,
+            other_windows: cf_app::put_away::OtherWindows::Include(
+                request.include_windows.unwrap_or_default(),
+            ),
         },
     )?;
     capture_report_from(out)

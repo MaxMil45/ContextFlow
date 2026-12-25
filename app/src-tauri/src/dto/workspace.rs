@@ -186,6 +186,10 @@ pub struct CaptureRequest {
     #[serde(default)]
     #[ts(optional)]
     pub repos: Option<Vec<String>>,
+    /// Windows of other workspaces to save too (`OtherWindow.key`). Default: none.
+    #[serde(default)]
+    #[ts(optional)]
+    pub include_windows: Option<Vec<String>>,
 }
 
 /// One thing to take out of a workspace's contents.
@@ -259,6 +263,8 @@ pub struct CaptureReport {
     pub warnings: Vec<String>,
     pub excluded_windows: u32,
     pub minimized_windows: u32,
+    /// Windows not saved because they belong to another workspace.
+    pub left_out_windows: u32,
     /// Restore still uses this version, not the new one.
     pub pinned_version: Option<u32>,
     pub auto_pruned: Vec<u32>,

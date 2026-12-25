@@ -72,7 +72,7 @@ Every download has its SHA-256 in `SHA256SUMS.txt` on the release.
 In the desktop app:
 
 1. Open what you work with, arranged how you like, and press **Save what's open now**.
-2. Set your desk up for something else and save that as a second workspace.
+2. Set your desk up for something else and save that as a second workspace. You are now in that one, and the first keeps its save.
 3. Press **Ctrl+Alt+W**, type a few letters of a workspace's name, and press **Enter**.
 
 The workspace you leave is saved first, the other one comes back, and a card in

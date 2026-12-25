@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DeleteWorkspaceDialog, TrustDialog } from "./components/dialogs";
 import { CaptureReview } from "./components/CaptureReview";
+import { CaptureCard } from "./views/WorkspaceOverview";
 import { KeepDialog } from "./components/KeepDialog";
 import { ResumeDialog } from "./components/ResumeDialog";
 import { api, type RestoreReport, type Settings } from "./ipc/client";
@@ -212,6 +213,38 @@ describe("Dialogs", () => {
     expect(capture).toHaveBeenCalledWith(
       expect.objectContaining({ only: ["code"], includeWindows: ["1:10:chrome"] }),
     );
+  });
+
+  it("says when a save put you in the workspace", async () => {
+    vi.spyOn(api, "discoverCapture").mockResolvedValue({
+      apps: [{ applicationId: "code", windowCount: 1, windowTitles: [], tabCount: 0, folderCount: 0 }],
+      otherWindows: [],
+      repositories: [],
+      monitorCount: 1,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+    });
+    const snapshot = await api.getSnapshot((await workspaceNamed("Spider")).id);
+    const entered = "You are now in “Spider”. “Uni” keeps its last save (v3).";
+    vi.spyOn(api, "capture").mockResolvedValue({
+      snapshot,
+      identicalToPrevious: false,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+      leftOutWindows: 0,
+      entered,
+      pinnedVersion: null,
+      autoPruned: [],
+    });
+    const user = userEvent.setup();
+    render(
+      <CaptureCard workspace="w" label="Spider" disabled={false} first onOpenKeyHandled={() => {}} onCaptured={() => {}} />,
+    );
+    await user.click(screen.getByRole("button", { name: /Capture/ }));
+    await user.click(await screen.findByRole("button", { name: "Save snapshot" }));
+    expect(await screen.findByText(new RegExp(entered.replace(/[().]/g, "\\$&")))).toBeInTheDocument();
   });
 
   it("counts one app as one app when offering to resume", async () => {

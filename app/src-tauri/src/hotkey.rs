@@ -139,6 +139,9 @@ fn saved_message(report: &crate::dto::CaptureReport, workspace: &str) -> (String
         1 => body.push_str(". 1 window of another workspace left out"),
         n => body.push_str(&format!(". {n} windows of other workspaces left out")),
     }
+    if let Some(entered) = &report.entered {
+        body.push_str(&format!(". {}", entered.trim_end_matches('.')));
+    }
     if !report.warnings.is_empty() {
         body.push_str(&format!(
             ". {} warning(s): open ContextFlow to see them",

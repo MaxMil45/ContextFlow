@@ -345,10 +345,30 @@ pub fn leave_out_others(
 /// After a save you asked for into the workspace you are in: the windows it
 /// took in are the workspace's own from now on, so its automatic saves keep
 /// them. `first` is set when this save is what made it the active workspace;
-/// every other window open then is not its own.
-pub fn adopt(db: &Database, workspace: ContextId, kept: &[OpenWindow], open: &[Open], first: bool) {
+/// every other window open then is not its own. The ones that are clearly those
+/// of the workspace this save `left` are recorded as such, as a switch does
+/// ([`settle`]), but nothing is minimized: a save moves no windows.
+pub fn adopt(
+    db: &Database,
+    workspace: ContextId,
+    kept: &[OpenWindow],
+    open: &[Open],
+    first: bool,
+    left: Option<&Left>,
+) {
     let mut all = ties(db);
     all.retain(|t| !kept.contains(&t.window));
+    if let Some(left) = left {
+        for w in open {
+            if left.owns(w) && !kept.contains(&w.id) && !all.iter().any(|t| t.window == w.id) {
+                all.push(Tie {
+                    workspace: left.workspace.to_string(),
+                    window: w.id.clone(),
+                    put_away: None,
+                });
+            }
+        }
+    }
     store(db, &all);
     let not_its_own = if first {
         Some(open.iter().map(|w| w.id.clone()).collect())
@@ -754,7 +774,7 @@ mod tests {
         let code = &r.payload.windows[0];
         assert_eq!(code.display_state, DisplayState::Normal, "not minimized");
 
-        adopt(&db, b, &s.kept, &windows, false);
+        adopt(&db, b, &s.kept, &windows, false, None);
         let foreign = open_on_entry(&db, b).unwrap();
         assert!(!foreign.contains(&id(2, "code")));
         assert!(foreign.contains(&id(1, "chrome")));
@@ -783,7 +803,7 @@ mod tests {
     fn the_first_save_of_a_workspace_makes_the_rest_not_its_own() {
         let (db, a, _, desk) = in_b(true);
         let c = db.create_context("C", None).unwrap().id;
-        adopt(&db, c, &[id(4, "word")], &desk.0, true);
+        adopt(&db, c, &[id(4, "word")], &desk.0, true, None);
         let foreign = open_on_entry(&db, c).unwrap();
         assert_eq!(foreign.len(), 4);
         assert!(!foreign.contains(&id(4, "word")));

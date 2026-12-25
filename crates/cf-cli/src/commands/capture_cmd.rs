@@ -178,6 +178,10 @@ pub(crate) fn capture_cmd(
         }
     );
 
+    if let Some(entered) = &out.entered {
+        println!("{entered}");
+    }
+
     if let Some(pinned) = out.pinned_version {
         println!(
             "Note: restore and the desktop icon still use v{pinned} (pinned). To switch: contextflow pin \"{}\"",

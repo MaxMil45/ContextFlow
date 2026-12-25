@@ -164,6 +164,7 @@ pub(crate) fn capture_report_from(
         excluded_windows: out.excluded_windows as u32,
         minimized_windows: out.minimized_windows as u32,
         left_out_windows: out.left_out_windows as u32,
+        entered: out.entered.map(|e| e.to_string()),
         pinned_version: out.pinned_version,
         auto_pruned: out.auto_pruned,
     })

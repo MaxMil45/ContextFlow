@@ -40,6 +40,11 @@ and their windows, the tabs open in Chrome or Edge (with the extension), the
 folders open in VS Code, Visual Studio, JetBrains IDEs and File Explorer, and
 the folder of each tab in Windows Terminal. Earlier versions are kept.
 
+What is open is now this workspace's desk, so you are in it from then on, and
+the workspace you were in keeps its last save. Nothing else happens: no rules or
+commands run, and no window moves. A save without any programs (`--no-windows`)
+leaves you where you were. The desktop app does the same.
+
 | Option | Meaning |
 |---|---|
 | `--only a,b` | Save only these applications (names as shown by `windows`). |

@@ -697,6 +697,11 @@ switch, a failed save of the workspace being left, a dry run, a retry, a
 layout-only restore or a plain Leave. Entering a workspace first brings back the
 windows put away for it, also those its restored version doesn't list.
 
+A save you ask for enters its workspace too (`cf_app::workspace::enter_saved`),
+new or not: staying in the other one would let its next automatic save record
+this desk over its own. Only the active workspace, the records of whose windows
+are whose and the timeline change; the workspace left is not saved first.
+
 ### 6.3 Auto-save rules (`cf_app::autosave`)
 
 The workspace you leave is captured, then saved **only if it is worth it**:

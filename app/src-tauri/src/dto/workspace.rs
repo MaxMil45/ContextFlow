@@ -265,6 +265,9 @@ pub struct CaptureReport {
     pub minimized_windows: u32,
     /// Windows not saved because they belong to another workspace.
     pub left_out_windows: u32,
+    /// Set when this save put you in the workspace: says so, and what the
+    /// workspace you were in keeps.
+    pub entered: Option<String>,
     /// Restore still uses this version, not the new one.
     pub pinned_version: Option<u32>,
     pub auto_pruned: Vec<u32>,

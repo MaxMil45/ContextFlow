@@ -53,6 +53,14 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **Saving the desk as another workspace puts you in it.** You used to stay in
+  the workspace you were in, so the next switch saved the new desk over it. That
+  one now keeps its last save, and the message says where you are. The same goes
+  for `contextflow capture`. Rules, commands and windows are left alone. A save
+  without any programs doesn't change where you are.
+- An app started on a separate data folder (`CONTEXTFLOW_DB` or
+  `CONTEXTFLOW_CONFIG`) no longer changes the installed app's browser connection
+  or its start with Windows.
 - Every update that changes the database first makes a copy of it as it is then.
   A damaged copy, or an old one from an update you undid, used to stand in its
   way. Copies already there are never replaced.

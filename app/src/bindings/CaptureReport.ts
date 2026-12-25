@@ -11,6 +11,11 @@ identicalToPrevious: boolean, warnings: Array<string>, excludedWindows: number, 
  */
 leftOutWindows: number, 
 /**
+ * Set when this save put you in the workspace: says so, and what the
+ * workspace you were in keeps.
+ */
+entered: string | null, 
+/**
  * Restore still uses this version, not the new one.
  */
 pinnedVersion: number | null, autoPruned: Array<number>, };

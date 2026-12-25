@@ -200,6 +200,9 @@ pub async fn save_settings(
             CommandError::from(e)
         })?;
 
+        if next.app.close_to_tray != old.close_to_tray {
+            crate::ui::close_answered(&app);
+        }
         crate::recovery::notify_config_changed();
         crate::display_watch::notify_config_changed();
         tracing::info!("settings saved");

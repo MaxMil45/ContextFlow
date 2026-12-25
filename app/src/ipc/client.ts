@@ -63,6 +63,7 @@ import type { WorkspaceSummary } from "../bindings/WorkspaceSummary";
 
 export const RESTORE_PROGRESS_EVENT = "restore://progress";
 export const UI_PENDING_EVENT = "ui://pending";
+export const CLOSE_ASKED_EVENT = "ui://close-asked";
 export const CAPTURE_SAVED_EVENT = "capture://saved";
 
 /** Every rejected command is normalised to a `CommandError`. */
@@ -139,6 +140,12 @@ export const api = {
   /** Something the tray or switcher asked the window to do, if it is waiting. */
   takeUiAction: () => call<UiAction | null>("take_ui_action"),
   /** An action is waiting (the window was already open). */
+  /** The window was closed for the first time: ask what closing should do. */
+  onCloseAsked: (handler: () => void): Promise<UnlistenFn> => listen(CLOSE_ASKED_EVENT, () => handler()),
+
+  /** Keep running in the tray, quit, or `null` to leave the window open. */
+  answerCloseQuestion: (keepRunning: boolean | null) => call<void>("answer_close_question", { keepRunning }),
+
   onUiPending: (handler: () => void): Promise<UnlistenFn> => listen(UI_PENDING_EVENT, () => handler()),
 
   getWorkspaceCommands: (workspace: string) => call<WorkspaceCommandsDto>("get_workspace_commands", { workspace }),

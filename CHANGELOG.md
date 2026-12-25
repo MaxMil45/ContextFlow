@@ -32,6 +32,10 @@ All notable changes to ContextFlow are recorded here. The format follows
   (including the layout matching your current screens) without launching closed
   apps, reopening tabs or folders, auto-saving, running Focus rules or commands,
   or changing the active workspace.
+- **Closing the window asks once** whether ContextFlow should keep running in the
+  tray, so the switcher shortcut and the automatic saves keep working. The answer
+  is the existing **Keep running in the tray** setting. It isn't asked if that
+  setting is on, or after you change it in Settings.
 - **Restore a backup**: Settings → Your data → **Restore a backup…**, or
   `contextflow restore-backup FILE --yes`, replaces your data with a backup.
   A copy of what you have now is kept first, and it also works when the

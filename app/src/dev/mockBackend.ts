@@ -484,6 +484,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         { at: ago(60 * 25), kind: "leave", workspaceId: "a93e17f4-2c5b-4d8e-b061-7c2f9e3d5a18", workspace: "Uni", fromId: null, from: null, version: 2, note: "Essay draft half done" },
       ];
     case "take_ui_action":
+    case "answer_close_question":
     case "take_resume":
       return null;
     case "set_save_mode":

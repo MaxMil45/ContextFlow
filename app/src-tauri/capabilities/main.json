@@ -58,6 +58,7 @@
     "allow-apply-retention",
     "allow-refresh-tray-menu",
     "allow-take-ui-action",
+    "allow-answer-close-question",
     "allow-health-check",
     "allow-save-diagnostics",
     "allow-get-workspace-commands",

@@ -444,3 +444,27 @@ describe("A restore while its page isn't showing", () => {
     expect(restore).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Closing the window for the first time", () => {
+  it.each([
+    ["Keep running", true],
+    ["Quit", false],
+  ])("answers with '%s'", async (button, keepRunning) => {
+    const answer = vi.spyOn(api, "answerCloseQuestion").mockResolvedValue(undefined);
+    const user = await open("Spider");
+    await act(() => emit("ui://close-asked"));
+    expect(await screen.findByRole("dialog", { name: "Keep ContextFlow running?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: button }));
+    expect(answer).toHaveBeenCalledWith(keepRunning);
+  });
+
+  it("goes away on Escape, even if the answer can't be sent", async () => {
+    const answer = vi.spyOn(api, "answerCloseQuestion").mockRejectedValue({ code: "internal", message: "no" });
+    const user = await open("Spider");
+    await act(() => emit("ui://close-asked"));
+    await screen.findByRole("dialog", { name: "Keep ContextFlow running?" });
+    await user.keyboard("{Escape}");
+    expect(answer).toHaveBeenCalledWith(null);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+});

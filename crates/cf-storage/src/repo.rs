@@ -300,6 +300,10 @@ fn publish_no_overwrite(tmp: &Path, dest: &Path) -> std::io::Result<()> {
 /// Before a newer ContextFlow changes the schema of an existing database, keep
 /// a consistent copy next to it (`contextflow.db.before-schema-8.bak`), so an
 /// update can always be undone. A new, empty database needs none.
+///
+/// A file already there under that name may be damaged, or from before an
+/// earlier update that was undone. Unless it is this very copy, it is left alone
+/// and the new one gets a number (`contextflow.db.before-schema-8.2.bak`).
 fn backup_before_migrating(conn: &Connection, path: &Path, current: i64) -> Result<()> {
     let latest = migrations::latest_version();
     if current <= 0 || current >= latest {
@@ -309,10 +313,6 @@ fn backup_before_migrating(conn: &Connection, path: &Path, current: i64) -> Resu
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "contextflow.db".into());
-    let dest = path.with_file_name(format!("{name}.before-schema-{latest}.bak"));
-    if dest.exists() {
-        return Ok(());
-    }
     // Write to a unique sibling temp file first so a crash or concurrent opener
     // can never leave a half-written `.bak` file in place.
     let tmp = path.with_file_name(format!(
@@ -352,25 +352,44 @@ fn backup_before_migrating(conn: &Connection, path: &Path, current: i64) -> Resu
             return Err(e.into());
         }
     }
-    match publish_no_overwrite(&tmp, &dest) {
-        Ok(()) => {
-            tracing::info!(
-                from = current,
-                to = latest,
-                backup = %cf_core::redact::home(&dest.display().to_string()),
-                "database copied before updating its schema"
-            );
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || dest.exists() => {
-            // Another process won the race to write the same pre-migration backup.
-            remove_sqlite_files(&tmp);
-        }
-        Err(e) => {
-            remove_sqlite_files(&tmp);
-            return Err(e.into());
+    for number in 1u32.. {
+        let dest = path.with_file_name(match number {
+            1 => format!("{name}.before-schema-{latest}.bak"),
+            n => format!("{name}.before-schema-{latest}.{n}.bak"),
+        });
+        match publish_no_overwrite(&tmp, &dest) {
+            Ok(()) => {
+                tracing::info!(
+                    from = current,
+                    to = latest,
+                    backup = %cf_core::redact::home(&dest.display().to_string()),
+                    "database copied before updating its schema"
+                );
+                return Ok(());
+            }
+            Err(_) if dest.exists() => {
+                // Made by another process just now, or by an update that was
+                // cut short: the same data gives the same file.
+                if same_contents(&tmp, &dest) {
+                    remove_sqlite_files(&tmp);
+                    return Ok(());
+                }
+            }
+            Err(e) => {
+                remove_sqlite_files(&tmp);
+                return Err(e.into());
+            }
         }
     }
     Ok(())
+}
+
+/// Whether two files hold the same bytes. `false` when one can't be read.
+fn same_contents(a: &Path, b: &Path) -> bool {
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    size(a).is_some()
+        && size(a) == size(b)
+        && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 impl Database {

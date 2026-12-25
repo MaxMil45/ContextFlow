@@ -337,6 +337,7 @@ pub fn restore_workspace(
         env: target_env.clone(),
         layout_only: args.layout_only,
         no_focus: args.no_focus,
+        office_documents: args.office_documents,
         ..Default::default()
     };
     // What is open before the new desk comes up: whatever of it the restore

@@ -23,6 +23,12 @@ pub trait Desktop {
     }
     fn monitors(&self) -> Result<Vec<MonitorInfo>, String>;
     fn exe_exists(&self, path: &str) -> bool;
+    /// Whether a saved local document file still exists on disk. Never probes
+    /// network paths. Defaults to `true` for scripted fakes that do not track
+    /// document files separately.
+    fn file_exists(&self, _path: &str) -> bool {
+        true
+    }
     /// Names of the immediate sub-folders of `dir` (empty if it can't be read).
     fn list_dirs(&self, dir: &str) -> Vec<String>;
     fn launch(&self, exe: &str, args: &[String], cwd: Option<&str>) -> Result<u32, String>;
@@ -225,6 +231,9 @@ impl Desktop for Timed<'_> {
     fn exe_exists(&self, path: &str) -> bool {
         self.inner.exe_exists(path)
     }
+    fn file_exists(&self, path: &str) -> bool {
+        self.inner.file_exists(path)
+    }
     fn list_dirs(&self, dir: &str) -> Vec<String> {
         self.inner.list_dirs(dir)
     }
@@ -374,6 +383,10 @@ impl Desktop for WindowsDesktop {
 
     fn exe_exists(&self, path: &str) -> bool {
         Path::new(path).is_file()
+    }
+
+    fn file_exists(&self, path: &str) -> bool {
+        !cf_detect::is_network_path(path) && Path::new(path).is_file()
     }
 
     fn list_dirs(&self, dir: &str) -> Vec<String> {

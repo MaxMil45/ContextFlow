@@ -8,6 +8,13 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- **Microsoft Office documents (opt-in, off by default)**: turn on
+  **Settings → Capture → Microsoft Office documents (Word, Excel, PowerPoint)**
+  (or `office_documents = true` under `[capture]` in `config.toml`) to reopen
+  local Word, Excel and PowerPoint files in their saved window positions using
+  read-only `File MRU` registry lookup. Ambiguous names, unsaved documents,
+  Protected View, missing files, cloud-only URLs and network paths fall back to
+  normal app restore and are reported plainly.
 - **Put windows back**: run **Put windows back** from the command palette
   (**Ctrl+K**) to reposition open windows of the active workspace back to their
   saved layout without launching or closing anything. An opt-in setting in

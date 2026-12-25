@@ -20,4 +20,8 @@ alwaysOn: Array<string>,
 /**
  * Windows whose title contains one of these keep "(hidden)" as their title.
  */
-hiddenTitlePatterns: Array<string>, };
+hiddenTitlePatterns: Array<string>, 
+/**
+ * Reopen open Word, Excel and PowerPoint documents via Office's recent-documents list.
+ */
+officeDocuments: boolean, };

@@ -112,6 +112,10 @@ pub struct CaptureConfig {
     /// their title is stored as "(hidden)": for private documents and pages.
     /// Browser tabs with such a title are not saved.
     pub hidden_title_patterns: Vec<String>,
+    /// Save and reopen open Microsoft Office documents (Word, Excel, PowerPoint)
+    /// by matching window titles against Office's recent-documents list in the
+    /// registry. Off by default.
+    pub office_documents: bool,
 }
 
 impl Default for CaptureConfig {
@@ -122,6 +126,7 @@ impl Default for CaptureConfig {
             excluded_title_patterns: Vec::new(),
             always_on: Vec::new(),
             hidden_title_patterns: Vec::new(),
+            office_documents: false,
         }
     }
 }
@@ -401,6 +406,9 @@ always_on = []
 # title is stored as "(hidden)" (case-insensitive). Browser tabs with such a
 # title are not saved.
 hidden_title_patterns = []
+# Reopen open Word, Excel and PowerPoint documents by matching window titles
+# against Office's recent-documents list in the registry (read-only). Off by default.
+office_documents = false
 
 [retention]
 # A snapshot is pruned only when it breaks every rule set here.
@@ -639,5 +647,23 @@ capture_hotkey = \"\"
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn office_documents_defaults_off_and_old_configs_without_it_load() {
+        assert!(!Config::default().capture.office_documents);
+        // An older config.toml written before `office_documents` existed.
+        let old = r#"
+            [capture]
+            include_windows = true
+            excluded_processes = ["discord"]
+        "#;
+        let loaded = Config::parse(old).unwrap();
+        assert!(!loaded.capture.office_documents);
+        assert_eq!(loaded.capture.excluded_processes, vec!["discord"]);
+
+        let enabled = Config::parse("[capture]\noffice_documents = true\n").unwrap();
+        assert!(enabled.capture.office_documents);
+        assert_eq!(Config::parse(&enabled.to_toml().unwrap()).unwrap(), enabled);
     }
 }

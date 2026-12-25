@@ -77,6 +77,8 @@ struct Fake {
     /// Windows that appear when an app (by id) is launched.
     on_launch: Vec<(String, Vec<DiscoveredWindow>)>,
     missing_exes: HashSet<String>,
+    /// Document paths that no longer exist on disk (for `Desktop::file_exists`).
+    missing_files: HashSet<String>,
     /// How many times a saved path was looked at on disk.
     disk_probes: std::cell::Cell<usize>,
     /// Sub-folders by parent folder, for `list_dirs`: (parent path, folder names).
@@ -165,6 +167,13 @@ impl Desktop for Fake {
             return existing.iter().any(|p| p.eq_ignore_ascii_case(path));
         }
         !self.missing_exes.contains(&application_id(path))
+    }
+    fn file_exists(&self, path: &str) -> bool {
+        !cf_detect::is_network_path(path)
+            && !self
+                .missing_files
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(path))
     }
     fn list_dirs(&self, dir: &str) -> Vec<String> {
         self.disk_probes.set(self.disk_probes.get() + 1);
@@ -1744,3 +1753,4 @@ fn layout_only_with_no_focus_never_steals_focus_and_tracks_moved_windows() {
 }
 
 include!("tests_terminal.rs");
+include!("tests_office.rs");

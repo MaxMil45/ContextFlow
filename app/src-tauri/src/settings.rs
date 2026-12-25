@@ -35,6 +35,7 @@ fn settings_from(cfg: &Config, start_with_windows: bool) -> Settings {
             excluded_title_patterns: cfg.capture.excluded_title_patterns.clone(),
             always_on: cfg.capture.always_on.clone(),
             hidden_title_patterns: cfg.capture.hidden_title_patterns.clone(),
+            office_documents: cfg.capture.office_documents,
         },
         browser: BrowserSettings {
             capture_tabs: cfg.browser.capture_tabs,
@@ -81,6 +82,7 @@ fn apply_settings(base: &Config, s: &Settings) -> Config {
     cfg.capture.excluded_title_patterns = clean(&s.capture.excluded_title_patterns);
     cfg.capture.always_on = clean(&s.capture.always_on);
     cfg.capture.hidden_title_patterns = clean(&s.capture.hidden_title_patterns);
+    cfg.capture.office_documents = s.capture.office_documents;
     cfg.browser.capture_tabs = s.browser.capture_tabs;
     cfg.browser.excluded_url_patterns = clean(&s.browser.excluded_url_patterns);
     cfg.browser.max_tabs_per_window = s.browser.max_tabs_per_window as usize;

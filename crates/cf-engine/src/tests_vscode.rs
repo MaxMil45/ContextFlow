@@ -174,16 +174,18 @@ fn an_editor_state_attached_to_another_program_opens_nothing_for_it() {
     let mut a = code_app(vec![vs_window(ALPHA_TITLE, "Alpha", Some(ALPHA))]);
     a.application_id = "notepad".into();
     a.executable_path = r"C:\Apps\notepad.exe".into();
-    assert!(crate::editors::editor_work(&a).is_none());
+    let d = Fake::default();
+    let opts = RestoreOptions::default();
+    assert!(crate::editors::editor_work(&a, &d, &opts).is_none());
     let real = code_app(vec![vs_window(ALPHA_TITLE, "Alpha", Some(ALPHA))]);
-    assert!(crate::editors::editor_work(&real).is_some());
+    assert!(crate::editors::editor_work(&real, &d, &opts).is_some());
     // A network folder address is not a folder to reopen either.
     let net = code_app(vec![vs_window(
         ALPHA_TITLE,
         "Alpha",
         Some("file://///attacker/share"),
     )]);
-    let work = crate::editors::editor_work(&net).unwrap();
+    let work = crate::editors::editor_work(&net, &d, &opts).unwrap();
     assert!(work.items.is_empty(), "{:?}", work.notes);
 }
 

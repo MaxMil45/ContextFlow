@@ -69,6 +69,20 @@ pub struct CaptureResult {
     /// Open browsers (application ids) whose tabs are unknown because the
     /// extension isn't connected. They are not browsers without tabs.
     pub unread_browsers: Vec<String>,
+    /// The same for single profiles of a browser that is connected in others.
+    pub unread_profiles: Vec<UnreadProfile>,
+}
+
+/// A browser profile that has windows open, but whose extension isn't
+/// connected, so its tabs are unknown. A closed profile has no windows, so it
+/// is never one of these.
+pub struct UnreadProfile {
+    /// The browser's application id.
+    pub browser: String,
+    /// Its profile folder (`Profile 2`).
+    pub folder: String,
+    /// The titles of its open windows.
+    pub titles: Vec<String>,
 }
 
 impl<'a> CaptureOptions<'a> {
@@ -108,6 +122,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     let mut windows_failed = false;
     let mut failed_repos = Vec::new();
     let mut unread_browsers = Vec::new();
+    let mut unread_profiles = Vec::new();
     // The system's handle of each window of `payload.windows`, same order.
     // Handles are only good while the windows live, so they are not saved.
     let mut handles: Vec<isize> = Vec::new();
@@ -232,11 +247,29 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
 
             if opts.include_windows && opts.browser.capture_tabs {
                 if let Some(dir) = &opts.browser_state_dir {
-                    unread_browsers = attach_browser_tabs(
+                    let browser_windows = (payload.windows.iter().zip(&handles))
+                        .filter(|(w, _)| cf_browser::is_browser(&w.application_id))
+                        .map(|(_, &h)| h)
+                        .collect();
+                    let app_ids = cf_windows::window_app_ids(browser_windows);
+                    (unread_browsers, unread_profiles) = attach_browser_tabs(
                         &mut payload,
                         opts.browser,
                         opts.rules,
                         dir,
+                        &ProfileLookup {
+                            of_extension: &|browser, profile_id| {
+                                cf_browser::profiles::profile_folder(
+                                    &cf_browser::profiles::user_data_dir(browser)?,
+                                    cf_browser::install::EXTENSION_ID,
+                                    profile_id,
+                                )
+                            },
+                            of_window: &|browser, i| {
+                                let id = app_ids.get(handles.get(i)?)?;
+                                cf_browser::profiles::folder_of_app_id(browser, id)
+                            },
+                        },
                         &mut warnings,
                         &mut browser_tabs,
                     );
@@ -338,14 +371,17 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         windows_failed,
         failed_repos,
         unread_browsers,
+        unread_profiles,
     }
 }
 
-/// Browsers whose tabs could not be read this time (`result.unread_browsers`)
-/// keep the tabs `previous` has for them. Otherwise an automatic save made
+/// Browsers and profiles whose tabs could not be read this time
+/// (`result.unread_browsers`, `result.unread_profiles`) keep the tabs
+/// `previous` has for them. Otherwise an automatic save made
 /// while the extension is disconnected becomes the newest version, has no tabs,
 /// and restore opens an empty browser. Tabs the settings have since made
-/// private are not carried over.
+/// private are not carried over, and neither are those of a profile that has no
+/// window open any more: it was closed.
 pub fn keep_unread_tabs(
     result: &mut CaptureResult,
     previous: Option<&SnapshotPayload>,
@@ -353,14 +389,22 @@ pub fn keep_unread_tabs(
     rules: &CaptureConfig,
 ) {
     let Some(previous) = previous else { return };
+    let CaptureResult {
+        payload,
+        unread_browsers,
+        unread_profiles,
+        ..
+    } = result;
     let excluded: Vec<String> = cfg
         .excluded_url_patterns
         .iter()
         .map(|s| s.to_lowercase())
         .collect();
     let private = |title: &str| rules.title_is_hidden(title) || rules.title_is_excluded(title);
-    for app in &mut result.payload.applications {
-        if !result.unread_browsers.contains(&app.application_id) {
+    for app in &mut payload.applications {
+        let id = &app.application_id;
+        let whole_browser = unread_browsers.contains(id);
+        if !whole_browser && !unread_profiles.iter().any(|p| p.browser == *id) {
             continue;
         }
         let Some(mut state) = previous
@@ -393,29 +437,80 @@ pub fn keep_unread_tabs(
             }
         }
         state.windows.retain(|w| !w.tabs.is_empty());
-        // Restore finds the place of a window by its title, which has often
-        // changed since: those whose title is gone take the titles left over.
-        let mut titles: Vec<&str> = result
-            .payload
-            .windows
-            .iter()
-            .filter(|w| w.application_id == app.application_id)
+        let open: Vec<&str> = (payload.windows.iter())
+            .filter(|w| w.application_id == *id)
             .map(|w| w.title.as_str())
             .collect();
-        let mut renamed = Vec::new();
-        for w in &mut state.windows {
-            match titles.iter().position(|t| *t == w.window_title) {
-                Some(i) => drop(titles.remove(i)),
-                None => renamed.push(w),
+        if whole_browser {
+            take_current_titles(&mut state.windows, open);
+        } else {
+            // What the connected profiles have now, then the unread ones.
+            let saved = std::mem::take(&mut state.windows);
+            if let Some(now) = cf_browser::BrowserAppState::from_value(&app.adapter_state) {
+                state = now;
             }
-        }
-        for (w, title) in renamed.into_iter().zip(titles) {
-            w.window_title = title.into();
+            state.windows.extend(windows_of_unread_profiles(
+                saved,
+                unread_profiles.iter().filter(|p| p.browser == *id),
+                &open,
+                rules,
+            ));
         }
         if state.tab_count() > 0 {
             app.adapter_id = Some(cf_browser::ADAPTER_ID.to_string());
             app.adapter_state = state.to_value();
         }
+    }
+}
+
+/// The windows of `saved` that were in one of `profiles`. `open` are the titles
+/// of the browser's windows in this capture.
+fn windows_of_unread_profiles<'a>(
+    mut saved: Vec<cf_browser::SavedWindow>,
+    profiles: impl Iterator<Item = &'a UnreadProfile>,
+    open: &[&str],
+    rules: &CaptureConfig,
+) -> Vec<cf_browser::SavedWindow> {
+    let mut kept = Vec::new();
+    for profile in profiles {
+        let titles: Vec<&str> = (profile.titles.iter())
+            .map(|t| match rules.title_is_hidden(t) {
+                true => HIDDEN_TITLE,
+                false => t.as_str(),
+            })
+            // Not in the capture: another workspace's window.
+            .filter(|t| open.contains(t))
+            .collect();
+        if titles.is_empty() {
+            continue;
+        }
+        let (mut mine, others) = saved.into_iter().partition(|w| match &w.profile {
+            Some(folder) => *folder == profile.folder,
+            // Saved without knowing its profile: its title is all there is.
+            None => w.window_title != HIDDEN_TITLE && titles.contains(&w.window_title.as_str()),
+        });
+        saved = others;
+        take_current_titles(&mut mine, titles);
+        for w in &mut mine {
+            w.profile = Some(profile.folder.clone());
+        }
+        kept.append(&mut mine);
+    }
+    kept
+}
+
+/// Restore finds the place of a window by its title, which has often changed
+/// since it was saved: windows whose title is gone take the `titles` left over.
+fn take_current_titles(windows: &mut [cf_browser::SavedWindow], mut titles: Vec<&str>) {
+    let mut renamed = Vec::new();
+    for w in windows {
+        match titles.iter().position(|t| *t == w.window_title) {
+            Some(i) => drop(titles.remove(i)),
+            None => renamed.push(w),
+        }
+    }
+    for (w, title) in renamed.into_iter().zip(titles) {
+        w.window_title = title.into();
     }
 }
 
@@ -558,18 +653,30 @@ pub fn filter_live_tabs(
     }
 }
 
+/// How to tell which profile folder (`Profile 2`) something is in, given the
+/// browser's application id. `None` when it can't be told.
+struct ProfileLookup<'a> {
+    /// By the profile id a connected extension reports.
+    of_extension: &'a dyn Fn(&str, &str) -> Option<String>,
+    /// By the window's index in `payload.windows`.
+    of_window: &'a dyn Fn(&str, usize) -> Option<String>,
+}
+
 /// Attach the tabs open in each captured browser to its windows. Uses the live
 /// state kept by the browser extension; without it only the windows are saved,
-/// and the browser is returned as one whose tabs are unknown.
+/// and the browser, or the profile it isn't connected in, is returned as one
+/// whose tabs are unknown.
 fn attach_browser_tabs(
     payload: &mut SnapshotPayload,
     cfg: &BrowserConfig,
     rules: &CaptureConfig,
     dir: &std::path::Path,
+    profiles: &ProfileLookup<'_>,
     warnings: &mut Vec<String>,
     summary: &mut Vec<(String, usize, usize)>,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<UnreadProfile>) {
     let mut unread = Vec::new();
+    let mut unread_profiles = Vec::new();
     for i in 0..payload.applications.len() {
         let id = payload.applications[i].application_id.clone();
         if !cf_browser::is_browser(&id) {
@@ -594,15 +701,23 @@ fn attach_browser_tabs(
         let desktop = desktop_windows(payload, &id);
         // Which profile folder each window is in, so it reopens there. Looked
         // up once per extension connection (one per profile).
-        let user_data = cf_browser::profiles::user_data_dir(&id);
-        let profile_of = |profile_id: &str| {
-            cf_browser::profiles::profile_folder(
-                user_data.as_deref()?,
-                cf_browser::install::EXTENSION_ID,
-                profile_id,
-            )
-        };
+        let folders: BTreeMap<&str, String> = live
+            .iter()
+            .filter_map(|s| {
+                let folder = (profiles.of_extension)(&id, &s.profile_id)?;
+                Some((s.profile_id.as_str(), folder))
+            })
+            .collect();
+        let profile_of = |profile_id: &str| folders.get(profile_id).cloned();
         let result = cf_browser::saved::match_windows(&id, &desktop, &live, &[], &profile_of);
+        let not_connected = profiles_not_connected(payload, &id, profiles, &folders, &result);
+        if !not_connected.is_empty() {
+            warnings.push(format!(
+                "{name}: the tabs of {} profile(s) were not saved because the ContextFlow extension isn't connected there",
+                not_connected.len()
+            ));
+        }
+        unread_profiles.extend(not_connected);
         let unknown = result
             .state
             .windows
@@ -628,7 +743,41 @@ fn attach_browser_tabs(
             app.adapter_state = result.state.to_value();
         }
     }
-    unread
+    (unread, unread_profiles)
+}
+
+/// The profiles of a browser with a window on the desktop that no connected
+/// extension answers for. `connected` are the folders of those that do.
+fn profiles_not_connected(
+    payload: &SnapshotPayload,
+    browser: &str,
+    profiles: &ProfileLookup<'_>,
+    connected: &BTreeMap<&str, String>,
+    matched: &cf_browser::saved::MatchResult,
+) -> Vec<UnreadProfile> {
+    let windows: Vec<(Option<String>, &str)> = (payload.windows.iter().enumerate())
+        .filter(|(_, w)| w.application_id == browser)
+        .map(|(i, w)| ((profiles.of_window)(browser, i), w.title.as_str()))
+        .collect();
+    // An extension whose folder can't be told is known by the windows it has.
+    let answered = |folder: &String| {
+        connected.values().any(|c| c == folder)
+            || (matched.state.windows.iter().zip(&matched.desktop))
+                .any(|(w, &d)| w.profile.is_none() && windows[d].0.as_ref() == Some(folder))
+    };
+    let mut open: BTreeMap<&String, Vec<String>> = BTreeMap::new();
+    for (folder, title) in &windows {
+        if let Some(folder) = folder.as_ref().filter(|f| !answered(f)) {
+            open.entry(folder).or_default().push((*title).to_string());
+        }
+    }
+    open.into_iter()
+        .map(|(folder, titles)| UnreadProfile {
+            browser: browser.to_string(),
+            folder: folder.clone(),
+            titles,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -760,11 +909,15 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            let unread_browsers = attach_browser_tabs(
+            let (unread_browsers, unread_profiles) = attach_browser_tabs(
                 &mut payload,
                 &cfg.browser,
                 &cfg.capture,
                 live,
+                &ProfileLookup {
+                    of_extension: &|_, _| None,
+                    of_window: &|_, _| None,
+                },
                 &mut Vec::new(),
                 &mut Vec::new(),
             );
@@ -779,6 +932,7 @@ mod tests {
                 windows_failed: false,
                 failed_repos: vec![],
                 unread_browsers,
+                unread_profiles,
             };
             keep_unread_tabs(&mut result, Some(&previous), &cfg.browser, &cfg.capture);
             cf_browser::BrowserAppState::from_value(&result.payload.applications[0].adapter_state)
@@ -806,6 +960,203 @@ mod tests {
         };
         cf_browser::state::write_state(dir.path(), &live).unwrap();
         assert_eq!(tabs_after(&cfg, dir.path()), None);
+    }
+
+    /// What is saved for Chrome when the last save had the windows `saved`
+    /// (title, profile folder; one tab each), the windows `open` (the same) are
+    /// on the desktop, and the extension reports the windows `connected`
+    /// (profile id, titles). Returns (title, first tab, profile) of each window.
+    fn after_a_save(
+        saved: &[(&str, Option<&str>)],
+        open: &[(&str, &str)],
+        connected: &[(&str, &[&str])],
+    ) -> Vec<(String, String, Option<String>)> {
+        let page = |title: &str| format!("https://{}.example/", title.to_lowercase());
+        let shown = |title: &str| format!("{title} - Google Chrome");
+        let chrome = |adapter_state| ApplicationState {
+            application_id: "chrome".into(),
+            executable_path: r"C:\chrome.exe".into(),
+            launch_arguments: vec![],
+            working_directory: None,
+            adapter_id: Some(cf_browser::ADAPTER_ID.to_string()),
+            adapter_state,
+        };
+        let windows = (saved.iter())
+            .map(|(title, profile)| cf_browser::SavedWindow {
+                window_title: shown(title),
+                tabs: vec![cf_browser::SavedTab {
+                    url: page(title),
+                    title: (*title).into(),
+                    pinned: false,
+                    group: None,
+                }],
+                active_tab: Some(0),
+                profile: profile.map(String::from),
+            })
+            .collect();
+        let previous = cf_browser::BrowserAppState {
+            schema_version: 1,
+            browser: "chrome".into(),
+            windows,
+        };
+        let previous = SnapshotPayload {
+            applications: vec![chrome(previous.to_value())],
+            ..Default::default()
+        };
+        let rect = cf_core::Rect {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+        let mut payload = SnapshotPayload {
+            applications: vec![chrome(serde_json::Value::Null)],
+            windows: (open.iter())
+                .map(|(title, _)| WindowState {
+                    application_id: "chrome".into(),
+                    title: shown(title),
+                    window_class: None,
+                    monitor_id: None,
+                    rect,
+                    display_state: DisplayState::Normal,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let live = tempfile::tempdir().unwrap();
+        for (profile_id, titles) in connected {
+            let windows: Vec<_> = (titles.iter())
+                .map(|t| {
+                    serde_json::json!({"focused": false, "state": "normal", "active_title": t,
+                        "tabs": [{"title": t, "url": page(t), "active": true, "pinned": false}]})
+                })
+                .collect();
+            let state: cf_browser::LiveState = serde_json::from_value(serde_json::json!({
+                "browser": "chrome", "profile_id": profile_id,
+                "updated_at": chrono::Utc::now(), "windows": windows
+            }))
+            .unwrap();
+            cf_browser::state::write_state(live.path(), &state).unwrap();
+        }
+        let cfg = cf_config::Config::default();
+        let (unread_browsers, unread_profiles) = attach_browser_tabs(
+            &mut payload,
+            &cfg.browser,
+            &cfg.capture,
+            live.path(),
+            &ProfileLookup {
+                of_extension: &|_, id| match id {
+                    "home-id" => Some("Default".into()),
+                    "work-id" => Some("Profile 2".into()),
+                    _ => None,
+                },
+                of_window: &|_, i| Some(open[i].1.into()),
+            },
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let mut result = CaptureResult {
+            payload,
+            status: CaptureStatus::Complete,
+            warnings: vec![],
+            browser_tabs: vec![],
+            excluded_windows: 0,
+            minimized_windows: 0,
+            window_ids: vec![],
+            windows_failed: false,
+            failed_repos: vec![],
+            unread_browsers,
+            unread_profiles,
+        };
+        keep_unread_tabs(&mut result, Some(&previous), &cfg.browser, &cfg.capture);
+        cf_browser::BrowserAppState::from_value(&result.payload.applications[0].adapter_state)
+            .map_or(Vec::new(), |s| s.windows)
+            .into_iter()
+            .map(|w| {
+                let title = w.window_title.replace(" - Google Chrome", "");
+                (title, w.tabs[0].url.clone(), w.profile)
+            })
+            .collect()
+    }
+
+    fn entry(title: &str, page: &str, profile: Option<&str>) -> (String, String, Option<String>) {
+        let url = format!("https://{page}.example/");
+        (title.into(), url, profile.map(String::from))
+    }
+
+    const HOME: Option<&str> = Some("Default");
+    const WORK: Option<&str> = Some("Profile 2");
+
+    /// Two profiles open, the extension connected in only one of them.
+    #[test]
+    fn a_disconnected_profile_does_not_lose_its_saved_tabs() {
+        let saved = [("Home", HOME), ("Work", WORK)];
+        let home: &[(&str, &[&str])] = &[("home-id", &["Home"])];
+        let both = [entry("Home", "home", HOME), entry("Work", "work", WORK)];
+        let open = [("Home", "Default"), ("Work", "Profile 2")];
+        assert_eq!(after_a_save(&saved, &open, home), both);
+
+        // Its window shows another page by now: kept under the title it has.
+        let renamed = [("Home", "Default"), ("Mail", "Profile 2")];
+        assert_eq!(
+            after_a_save(&saved, &renamed, home),
+            [entry("Home", "home", HOME), entry("Mail", "work", WORK)]
+        );
+
+        // The connected profile has no tabs to save itself.
+        assert_eq!(
+            after_a_save(&saved, &open, &[("home-id", &[])]),
+            [entry("Work", "work", WORK)]
+        );
+
+        // Saved without its profile: known by the title its window still has.
+        let unknown = [("Home", None), ("Work", None)];
+        assert_eq!(after_a_save(&unknown, &open, home), both);
+    }
+
+    #[test]
+    fn a_closed_profile_does_not_come_back() {
+        let saved = [("Home", HOME), ("Work", WORK)];
+        let home: &[(&str, &[&str])] = &[("home-id", &["Home"])];
+        let only_home = [entry("Home", "home", HOME)];
+        assert_eq!(
+            after_a_save(&saved, &[("Home", "Default")], home),
+            only_home
+        );
+
+        // A window of the connected profile that has no tabs to save (a new
+        // tab, a private window) is not one of the closed profile.
+        let and_new_tab = [("Home", "Default"), ("New Tab", "Default")];
+        assert_eq!(after_a_save(&saved, &and_new_tab, home), only_home);
+
+        // A third profile that is disconnected doesn't bring it back either.
+        let and_third = [("Home", "Default"), ("Club", "Profile 3")];
+        assert_eq!(after_a_save(&saved, &and_third, home), only_home);
+
+        // Connected, with one of its windows closed.
+        let two = [("Home", HOME), ("Work", WORK), ("Old", WORK)];
+        assert_eq!(
+            after_a_save(
+                &two,
+                &[("Home", "Default"), ("Work", "Profile 2")],
+                &[("home-id", &["Home"]), ("work-id", &["Work"])],
+            ),
+            [entry("Home", "home", HOME), entry("Work", "work", WORK)]
+        );
+    }
+
+    /// The folder of a connected profile can't always be told. Its old tabs
+    /// must not be saved next to the ones it has now.
+    #[test]
+    fn a_connected_profile_without_a_known_folder_is_not_taken_for_disconnected() {
+        assert_eq!(
+            after_a_save(
+                &[("Old", HOME)],
+                &[("Home", "Default")],
+                &[("unknown-id", &["Home"])],
+            ),
+            [entry("Home", "home", None)]
+        );
     }
 
     #[test]

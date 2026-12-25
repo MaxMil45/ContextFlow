@@ -2,35 +2,14 @@
 //! COM interface.
 //!
 //! Only read-only queries (`IsWindowOnCurrentVirtualDesktop`) are used; they
-//! work across processes for top-level windows. Calls run on a short-lived STA
-//! thread with a bounded timeout so the caller's COM apartment is untouched and
-//! a stalled shell cannot wedge restore.
+//! work across processes for top-level windows.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::time::Duration;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
-
-/// Longest time to wait for `IVirtualDesktopManager` before giving up.
-const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Releases COM on this thread when dropped, if this thread initialised it.
-struct Com(bool);
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: paired with the successful CoInitializeEx below.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
 
 /// Return the subset of `candidates` that Windows reports are not on the
 /// current virtual desktop. Errors (untracked windows, missing shell, timeout)
@@ -39,22 +18,12 @@ pub(crate) fn filter_other_desktop(candidates: Vec<isize>) -> HashSet<isize> {
     if candidates.is_empty() {
         return HashSet::new();
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let spawned = std::thread::Builder::new()
-        .name("virtual-desktop-check".into())
-        .spawn(move || {
-            let _ = tx.send(query(candidates));
-        });
-    if spawned.is_err() {
-        return HashSet::new();
-    }
-    // Intentionally never join on timeout: a stuck RPC call must not hang restore.
-    rx.recv_timeout(SHELL_TIMEOUT).unwrap_or_default()
+    crate::com::on_sta_thread("virtual-desktop-check", move || query(candidates))
+        .unwrap_or_default()
 }
 
 fn query(candidates: Vec<isize>) -> HashSet<isize> {
-    // SAFETY: plain COM calls on a dedicated STA thread that owns its apartment.
-    let _com = Com(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+    // SAFETY: plain COM calls, on a thread where COM is initialised.
     let Ok(vdm): windows::core::Result<IVirtualDesktopManager> =
         (unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER) })
     else {

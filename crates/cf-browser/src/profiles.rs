@@ -351,6 +351,34 @@ pub fn profile_folder(user_data: &Path, extension_id: &str, profile_id: &str) ->
     (found.len() == 1).then(|| found.remove(0))
 }
 
+/// The profile folder in the taskbar id a browser gives its windows
+/// (`Chrome.UserData.Profile2` is `Profile 2`; just `Chrome` is `Default`).
+/// `None` for a web app's own window, or an id that isn't of this form.
+pub fn folder_of_app_id(browser: &str, app_id: &str) -> Option<String> {
+    let base = match browser {
+        "chrome" => "Chrome",
+        "msedge" => "MSEdge",
+        _ => return None,
+    };
+    let rest = app_id.strip_prefix(base)?;
+    if rest.contains("_crx_") {
+        return None;
+    }
+    let folder = match rest.rsplit_once(".UserData.") {
+        // The browser leaves out the space.
+        Some((_, name)) => match name.strip_prefix("Profile") {
+            Some(n) => format!("Profile {n}"),
+            None => name.to_string(),
+        },
+        // An install for one user adds an id of its own: `Chrome.ABC`.
+        None if rest.is_empty() || (rest.starts_with('.') && rest.matches('.').count() == 1) => {
+            "Default".to_string()
+        }
+        None => return None,
+    };
+    is_safe_folder(&folder).then_some(folder)
+}
+
 fn is_number(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
@@ -360,6 +388,36 @@ mod tests {
     use super::*;
 
     const EXT: &str = "dklnklfompfninkhpanjobnohejplfnj";
+
+    #[test]
+    fn a_window_id_names_its_profile_folder() {
+        let folder = |b, id| folder_of_app_id(b, id);
+        assert_eq!(folder("chrome", "Chrome").as_deref(), Some("Default"));
+        assert_eq!(folder("chrome", "Chrome.ABC").as_deref(), Some("Default"));
+        for (browser, id) in [
+            ("chrome", "Chrome.UserData.Profile12"),
+            ("chrome", "Chrome.ABC.UserData.Profile12"),
+            ("msedge", "MSEdge.UserData.Profile12"),
+        ] {
+            assert_eq!(folder(browser, id).as_deref(), Some("Profile 12"), "{id}");
+        }
+        assert_eq!(
+            folder("msedge", "MSEdge.UserData.Default").as_deref(),
+            Some("Default")
+        );
+        for id in [
+            "",
+            "MSEdge",
+            "ChromeBeta",
+            "Chrome._crx_abcdef",
+            "Chrome._crx_abcdef.UserData.Profile2",
+            "Chrome.Other.Profile2",
+            "Chrome.UserData.Profile2x",
+            "Chrome.UserData.GuestProfile",
+        ] {
+            assert_eq!(folder("chrome", id), None, "{id}");
+        }
+    }
 
     /// A `User Data` folder with the given (profile folder, stored text) pairs.
     fn user_data(profiles: &[(&str, Option<&str>)]) -> tempfile::TempDir {

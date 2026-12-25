@@ -44,6 +44,14 @@ uuid = { version = "1", features = ["v4", "serde"] }
 windows = { version = "0.62", default-features = false }
 windows-sys = "0.59"
 
+# Keep file/line numbers in our own crates' crash messages while skipping
+# debug data for dependencies; `test` inherits both from `dev`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

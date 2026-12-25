@@ -30,6 +30,9 @@ Run the desktop app with `cd app; npm run tauri dev`, or just the interface
 with sample data (no Rust, nothing touches your desktop) with
 `npm run preview:mock`.
 
+To reclaim disk space from old builds, run `cargo clean` (or delete
+`target\debug` to keep release installers in `target\release\bundle`).
+
 More in [app/README.md](app/README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Before you open a pull request

@@ -1003,6 +1003,7 @@ mod tests {
             window_ids: vec![(1, 100), (2, 200)],
             failed_repos: Vec::new(),
             unread_browsers: Vec::new(),
+            unread_profiles: Vec::new(),
         };
 
         let t0 = chrono::Utc::now();
@@ -1062,6 +1063,7 @@ mod tests {
                 window_ids: vec![(1, 100)],
                 failed_repos: Vec::new(),
                 unread_browsers: Vec::new(),
+                unread_profiles: Vec::new(),
             };
 
             let t0 = chrono::Utc::now();

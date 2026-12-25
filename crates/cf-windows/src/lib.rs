@@ -14,6 +14,10 @@ use thiserror::Error;
 #[cfg(windows)]
 mod ancestry;
 #[cfg(windows)]
+mod app_id;
+#[cfg(windows)]
+mod com;
+#[cfg(windows)]
 mod control;
 #[cfg(windows)]
 mod display_events;
@@ -201,6 +205,20 @@ pub fn enumerate_other_desktop_windows() -> Result<Vec<DiscoveredWindow>> {
     #[cfg(not(windows))]
     {
         Ok(Vec::new())
+    }
+}
+
+/// The taskbar id (`AppUserModelID`) of each of `windows` that was given one.
+/// Windows without one, or that can't be read, are left out.
+pub fn window_app_ids(windows: Vec<isize>) -> std::collections::HashMap<isize, String> {
+    #[cfg(windows)]
+    {
+        app_id::window_app_ids(windows)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = windows;
+        Default::default()
     }
 }
 

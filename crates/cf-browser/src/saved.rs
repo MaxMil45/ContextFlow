@@ -105,6 +105,8 @@ pub fn page_key(url: &str) -> String {
 
 pub struct MatchResult {
     pub state: BrowserAppState,
+    /// For each of `state.windows`, which desktop window it was matched to.
+    pub desktop: Vec<usize>,
     /// Live windows with web tabs that matched no desktop window.
     pub unmatched_live: usize,
 }
@@ -250,8 +252,9 @@ pub fn match_windows(
     let live_windows: Vec<&LiveWindow> = candidates.iter().map(|(_, w)| *w).collect();
     let paired = pair_windows(desktop, &live_windows);
     let mut windows = Vec::new();
+    let mut matched = Vec::new();
 
-    for (win, live_index) in desktop.iter().zip(&paired) {
+    for (d, (win, live_index)) in desktop.iter().zip(&paired).enumerate() {
         let Some(i) = *live_index else { continue };
         let (profile, live_window) = &candidates[i];
         let kept: Vec<(bool, SavedTab)> = live_window
@@ -276,6 +279,7 @@ pub fn match_windows(
         if kept.is_empty() {
             continue;
         }
+        matched.push(d);
         windows.push(SavedWindow {
             window_title: win.title.clone(),
             active_tab: kept.iter().position(|(active, _)| *active),
@@ -289,6 +293,7 @@ pub fn match_windows(
             browser: browser.into(),
             windows,
         },
+        desktop: matched,
         unmatched_live: candidates.len() - paired.iter().flatten().count(),
     }
 }

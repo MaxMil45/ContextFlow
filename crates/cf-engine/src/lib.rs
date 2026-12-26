@@ -376,14 +376,14 @@ pub fn restore(
         let again = if opts.layout_only || own_windows {
             None
         } else if let Some(plan) = &plan {
-            copies::Copies::new(app, plan, copies::count(&saved) - 1)
+            copies::Copies::new(app, plan, copies::cold_extra_starts(app, &saved))
         } else if folders.is_some() {
             None
         } else {
             let open: Vec<&DiscoveredWindow> = (baseline_windows.iter())
                 .filter(|w| existing.contains(&w.hwnd))
                 .collect();
-            match copies::missing(&saved, &open) {
+            match copies::missing_windows(app, &saved, &open) {
                 0 => None,
                 _ if on_other_desktops(app) > 0 => {
                     notes.push(
@@ -527,7 +527,7 @@ pub fn restore(
             results.push(cancelled_step(l.app), log);
             continue;
         }
-        let started = copies::start(desktop, l.app, &l.plan, opts, log);
+        let started = copies::start(desktop, l.app, &l.plan, false, opts, log);
         match started {
             Ok(()) => {
                 let mut pending = Pending::new(l.app, l.saved, l.baseline, true);

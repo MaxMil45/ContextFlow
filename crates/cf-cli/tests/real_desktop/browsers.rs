@@ -312,6 +312,16 @@ fn run_case(
     }
 
     let ok = passed_cycles == cycles;
+    let summary_ok = said
+        .iter()
+        .all(|s| s.contains("tabs were not saved") && s.contains("can't be told apart"));
+    if ok && !summary_ok {
+        let _ = writeln!(
+            report,
+            "**FAIL** {label}: summary wording missing expected no-extension note\n"
+        );
+    }
+    let ok = ok && summary_ok;
     let status = if ok { "PASS" } else { "FAIL" };
     let header = format!("**{status}** {label}: {passed_cycles} of {cycles} cycles\n");
     println!("{header}");

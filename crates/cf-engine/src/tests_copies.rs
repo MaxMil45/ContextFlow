@@ -382,3 +382,186 @@ fn missing_windows_are_told_apart() {
     assert!(m.contains("a window with a hidden title"), "{m}");
     assert_eq!(DisplayState::Normal, p.windows[0].display_state);
 }
+
+#[test]
+fn only_known_browsers_get_new_window_for_extra_starts() {
+    for id in ["chrome", "msedge"] {
+        let a = app(id);
+        assert!(copies::launch_args(&a, false).is_empty(), "{id}");
+        assert_eq!(copies::launch_args(&a, true), ["--new-window"], "{id}");
+
+        let mut with_arg = app(id);
+        with_arg.launch_arguments = vec!["--new-window".into()];
+        assert_eq!(
+            copies::launch_args(&with_arg, true),
+            ["--new-window"],
+            "{id} should not duplicate --new-window"
+        );
+
+        let mut with_other = app(id);
+        with_other.launch_arguments = vec!["--lang=en".into()];
+        assert_eq!(
+            copies::launch_args(&with_other, true),
+            ["--lang=en", "--new-window"],
+            "{id}"
+        );
+    }
+
+    for id in ["notepad", "mspaint", "code", "explorer", "firefox"] {
+        let mut a = app(id);
+        assert!(copies::launch_args(&a, false).is_empty(), "{id}");
+        assert!(copies::launch_args(&a, true).is_empty(), "{id}");
+        a.launch_arguments = vec!["--flag".into()];
+        assert_eq!(copies::launch_args(&a, true), ["--flag"], "{id}");
+    }
+}
+
+fn browser_no_ext(id: &str, windows: &[(&str, Rect)]) -> SnapshotPayload {
+    SnapshotPayload {
+        applications: vec![app(id)],
+        windows: windows
+            .iter()
+            .map(|&(title, rect)| saved_window(id, title, rect, "M1"))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn browser_window(id: &str, hwnd: isize, title: &str, rect: Rect) -> DiscoveredWindow {
+    DiscoveredWindow {
+        process_id: 100, // all ordinary windows of one browser share one process
+        rect,
+        monitor_id: Some("M1".into()),
+        ..open_window(hwnd, id, title)
+    }
+}
+
+#[test]
+fn browser_without_extension_reopens_both_windows_with_new_window_flag() {
+    for id in ["msedge", "chrome"] {
+        let p = browser_no_ext(id, &[("about:blank", LEFT), ("about:blank", RIGHT)]);
+        let d = desk(
+            vec![],
+            vec![
+                vec![browser_window(id, 1, "about:blank", at(50, 50))],
+                vec![browser_window(id, 2, "about:blank", at(60, 60))],
+            ],
+        );
+        let run = run(&d, &p, &fast());
+        assert_eq!(starts(&d), 2, "{id}");
+        assert_eq!(
+            *d.launched_args.borrow(),
+            vec![Vec::<String>::new(), vec!["--new-window".to_string()]],
+            "{id}"
+        );
+        assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)], "{id}");
+        let step = only(&run);
+        assert_eq!(step.status, RestoreStatus::Success, "{id}: {run:#?}");
+        assert!(
+            step.message.contains("tabs were not saved"),
+            "{id}: {}",
+            step.message
+        );
+        assert!(
+            step.message.contains("can't be told apart"),
+            "{id}: {}",
+            step.message
+        );
+    }
+}
+
+#[test]
+fn browser_without_extension_reuses_open_window_and_adds_only_missing_one() {
+    for id in ["msedge", "chrome"] {
+        let p = browser_no_ext(id, &[("about:blank", LEFT), ("about:blank", RIGHT)]);
+        let d = desk(
+            vec![browser_window(id, 7, "about:blank", at(880, 110))],
+            vec![
+                vec![browser_window(id, 8, "about:blank", RIGHT)],
+                vec![browser_window(id, 9, "about:blank", LEFT)],
+            ],
+        );
+        let run = run(&d, &p, &fast());
+        assert_eq!(starts(&d), 1, "{id}");
+        assert_eq!(
+            *d.launched_args.borrow(),
+            vec![vec!["--new-window".to_string()]],
+            "{id}"
+        );
+        assert_eq!(places(&d), [(7, RIGHT), (8, LEFT)], "{id}");
+        let step = only(&run);
+        assert_eq!(step.status, RestoreStatus::Success, "{id}: {run:#?}");
+        assert!(
+            step.message.contains("already running"),
+            "{id}: {}",
+            step.message
+        );
+        assert!(
+            step.message.contains("tabs were not saved"),
+            "{id}: {}",
+            step.message
+        );
+    }
+}
+
+#[test]
+fn browser_without_extension_starts_nothing_when_all_windows_are_open_or_on_other_desktop() {
+    let p = browser_no_ext("chrome", &[("about:blank", LEFT), ("about:blank", RIGHT)]);
+    let both_open = desk(
+        vec![
+            browser_window("chrome", 1, "about:blank", RIGHT),
+            browser_window("chrome", 2, "about:blank", LEFT),
+        ],
+        vec![vec![browser_window("chrome", 3, "about:blank", LEFT)]],
+    );
+    let r = run(&both_open, &p, &fast());
+    assert_eq!(starts(&both_open), 0);
+    assert_eq!(only(&r).status, RestoreStatus::Success);
+
+    let mut other_desktop = desk(
+        vec![browser_window("chrome", 1, "about:blank", LEFT)],
+        vec![vec![browser_window("chrome", 3, "about:blank", RIGHT)]],
+    );
+    other_desktop.other_desktop = vec![browser_window("chrome", 2, "about:blank", RIGHT)];
+    let r = run(&other_desktop, &p, &fast());
+    assert_eq!(starts(&other_desktop), 0);
+    assert!(
+        only(&r).message.contains("another virtual desktop"),
+        "{}",
+        only(&r).message
+    );
+}
+
+#[test]
+fn browser_without_extension_cold_start_that_opens_both_never_opens_a_third() {
+    let p = browser_no_ext("msedge", &[("about:blank", LEFT), ("about:blank", RIGHT)]);
+    let d = desk(
+        vec![],
+        vec![
+            vec![
+                browser_window("msedge", 1, "about:blank", at(50, 50)),
+                browser_window("msedge", 2, "about:blank", at(60, 60)),
+            ],
+            vec![browser_window("msedge", 3, "about:blank", LEFT)],
+        ],
+    );
+    let r = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 1);
+    assert_eq!(only(&r).status, RestoreStatus::Success, "{r:#?}");
+}
+
+#[test]
+fn non_browser_with_shared_process_is_unchanged() {
+    let p = saved(&[("Fir", LEFT, None), ("Oak", RIGHT, None)]);
+    let d = desk(
+        vec![],
+        vec![
+            vec![window(1, "Fir", at(50, 50))],
+            vec![window(2, "Oak", at(60, 60))],
+        ],
+    );
+    let r = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 1);
+    assert_eq!(*d.launched_args.borrow(), vec![Vec::<String>::new()]);
+    assert!(!only(&r).message.contains("tabs were not saved"));
+}

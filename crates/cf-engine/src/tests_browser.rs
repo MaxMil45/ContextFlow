@@ -862,9 +862,49 @@ fn a_page_cut_by_the_tab_limit_is_not_asked_to_be_pinned() {
         max_tabs_per_window: 1,
         ..fast()
     };
-    run(&d, &payload, &opts);
+    let result = run(&d, &payload, &opts);
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
     assert_eq!(
         *d.pin_requests.borrow(),
         vec![("chrome".to_string(), vec!["https://app.example/#a".to_string()])]
     );
+}
+
+#[test]
+fn browser_with_extension_tabs_never_uses_plain_copy_launches() {
+    // Closed browser with two saved windows and saved tabs: only
+    // `open_browser_window` runs, never bare `launch` or `--new-window` copies.
+    let closed = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        browser_windows: RefCell::new(vec![
+            open_window(11, "chrome", "Drive - Google Chrome"),
+            open_window(12, "chrome", "Docs - Google Chrome"),
+        ]),
+        ..Default::default()
+    };
+    let result = run(&closed, &chrome_payload(), &fast());
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    assert!(closed.launched.borrow().is_empty());
+    assert_eq!(closed.browser_opens.borrow().len(), 2);
+    assert!(!result.steps[0].message.contains("tabs were not saved"));
+
+    // Running browser with one window open and all saved tabs already open:
+    // neither `launch` nor `open_browser_window` is called (never duplicates
+    // tabs or triggers the no-extension copy path).
+    let running = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(1, "chrome", "Docs - Google Chrome")]),
+        live_urls: Some(vec![
+            "https://drive.google.com/drive/x".into(),
+            "https://mail.google.com".into(),
+            "https://docs.rs".into(),
+        ]),
+        ..Default::default()
+    };
+    let result = run(&running, &chrome_payload(), &fast());
+    assert_eq!(result.overall, RestoreStatus::PartialSuccess, "{result:#?}");
+    assert_eq!(result.steps[0].code, Some("FEWER_WINDOWS"));
+    assert!(running.launched.borrow().is_empty());
+    assert!(running.browser_opens.borrow().is_empty());
+    assert!(!result.steps[0].message.contains("tabs were not saved"));
 }

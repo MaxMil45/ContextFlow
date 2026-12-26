@@ -18,6 +18,13 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **A second Edge or Chrome window didn't come back without the extension**:
+  browsers keep all ordinary windows in one process, so a restore opened only
+  one window (or none if one was still open). It now reuses open windows and
+  starts only the missing ones with `--new-window`, saying plainly that the
+  windows came back without their saved tabs and that without the extension,
+  other profiles, installed web app windows and private windows can't be told
+  apart.
 - **A program that was open twice came back once**: when the same program ran
   as two or more separate copies, a restore started it only once, or not at all
   if one copy was still open. It now starts the missing copies one after

@@ -66,6 +66,7 @@ jobs:
           Set-ItemProperty $edge StartupBoostEnabled 0 -Type DWord
           Set-ItemProperty $edge, $chrome BrowserSignin 0 -Type DWord
           Set-ItemProperty $edge, $chrome BackgroundModeEnabled 0 -Type DWord
+          Set-ItemProperty $edge, $chrome DefaultBrowserSettingEnabled 0 -Type DWord
           $used = "$env:LOCALAPPDATA\Google\Chrome\User Data"
           New-Item -Force -ItemType Directory $used | Out-Null
           New-Item -Force "$used\First Run" | Out-Null

@@ -799,6 +799,7 @@ mod tests {
                     height: 600,
                 },
                 display_state: cf_core::DisplayState::Normal,
+                process_group: None,
             });
             open.push(put_away::Open {
                 id: (*hwnd, *hwnd as u32, (*app).into()),

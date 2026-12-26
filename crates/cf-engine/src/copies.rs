@@ -1,0 +1,164 @@
+//! Programs that were open more than once: one process per window, or a few.
+//!
+//! Starting such a program once brings back only the windows of one process.
+//! It has to be started again for each of the others, but never too often: some
+//! programs open several windows by themselves, and some turn a second start
+//! into a window of the first process, or into nothing. So the copies are
+//! started one after another, the next only when the windows of the last have
+//! settled and there are still fewer than were saved. A start that shows no new
+//! window is the last one.
+
+use std::collections::HashSet;
+
+use cf_core::{ApplicationState, Rect, WindowState};
+use cf_windows::DiscoveredWindow;
+
+use crate::plan::{is_env_target, LaunchPlan};
+use crate::{application_id, pairing, Desktop, RestoreOptions};
+
+/// Most further starts of one program. A snapshot can come from someone else's
+/// file, and must not be able to fill the screen.
+const MOST_STARTS: usize = 19;
+
+/// The further starts of a program.
+pub(crate) struct Copies {
+    pub(crate) plan: LaunchPlan,
+    /// How many more starts are allowed.
+    pub(crate) left: usize,
+    /// Starts made so far, not counting the first of a program that wasn't
+    /// running.
+    pub(crate) started: usize,
+    /// How many windows there were at the latest of those starts.
+    pub(crate) before: usize,
+}
+
+impl Copies {
+    /// `None` when there is nothing to start again.
+    pub(crate) fn new(app: &ApplicationState, plan: &LaunchPlan, left: usize) -> Option<Self> {
+        // A program behind another one (Steam) is started through that, and
+        // runs once however often it is started.
+        let own = match plan {
+            LaunchPlan::Exe(exe) => application_id(exe) == app.application_id,
+            LaunchPlan::Packaged(_) => true,
+        };
+        (own && left > 0).then(|| Self {
+            plan: plan.clone(),
+            left: left.min(MOST_STARTS),
+            started: 0,
+            before: 0,
+        })
+    }
+}
+
+/// How many processes had the windows `saved`; 1 if that wasn't recorded.
+pub(crate) fn count(saved: &[&WindowState]) -> usize {
+    let groups: HashSet<Option<u32>> = saved.iter().map(|w| w.process_group).collect();
+    groups.len().max(1)
+}
+
+/// How many of those processes have none of their windows among `open`.
+pub(crate) fn missing(saved: &[&WindowState], open: &[&DiscoveredWindow]) -> usize {
+    if count(saved) < 2 {
+        return 0;
+    }
+    let there: HashSet<Option<u32>> = pair(saved, open, &[])
+        .into_iter()
+        .map(|(s, _)| saved[s].process_group)
+        .collect();
+    count(saved) - there.len()
+}
+
+/// Which open window goes to which saved place, as [`pairing::pair`] says, but
+/// those of `kept` (saved index, window) stay together.
+pub(crate) fn pair(
+    saved: &[&WindowState],
+    open: &[&DiscoveredWindow],
+    kept: &[(usize, isize)],
+) -> Vec<(usize, usize)> {
+    let mut pairs: Vec<(usize, usize)> = kept
+        .iter()
+        .filter_map(|&(s, hwnd)| Some((s, open.iter().position(|w| w.hwnd == hwnd)?)))
+        .collect();
+    let free_saved: Vec<usize> = (0..saved.len())
+        .filter(|s| !pairs.iter().any(|(x, _)| x == s))
+        .collect();
+    let free_open: Vec<usize> = (0..open.len())
+        .filter(|o| !pairs.iter().any(|(_, x)| x == o))
+        .collect();
+    let s: Vec<(&str, Rect)> = (free_saved.iter())
+        .map(|&i| (saved[i].title.as_str(), saved[i].rect))
+        .collect();
+    let o: Vec<(&str, Rect)> = (free_open.iter())
+        .map(|&i| (open[i].title.as_str(), open[i].rect))
+        .collect();
+    pairs.extend(
+        pairing::pair(&s, &o)
+            .into_iter()
+            .map(|(s, o)| (free_saved[s], free_open[o])),
+    );
+    pairs.sort_unstable();
+    pairs
+}
+
+/// Start `app` as planned, with the workspace's environment if it may have it.
+pub(crate) fn start(
+    desktop: &dyn Desktop,
+    app: &ApplicationState,
+    plan: &LaunchPlan,
+    opts: &RestoreOptions,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    log(&format!("starting {}", app.application_id));
+    let env = opts.env.as_pairs();
+    let send_env = !env.is_empty() && is_env_target(app);
+    let (args, dir) = (&app.launch_arguments, app.working_directory.as_deref());
+    match plan {
+        LaunchPlan::Exe(exe) if send_env => desktop.launch_with_env(exe, args, dir, &env).map(drop),
+        LaunchPlan::Exe(exe) => desktop.launch(exe, args, dir).map(drop),
+        LaunchPlan::Packaged(id) => {
+            if send_env {
+                log(&format!(
+                    "note: {} is a Microsoft Store app and cannot receive workspace environment variables",
+                    app.application_id
+                ));
+            }
+            desktop.launch_packaged(id)
+        }
+    }
+}
+
+/// The saved windows `which`, for a message: by title, and by place where the
+/// title alone doesn't say which one.
+pub(crate) fn names(saved: &[&WindowState], which: &[usize]) -> String {
+    /// More than these don't help anyone.
+    const MOST: usize = 5;
+    let mut names: Vec<String> = which
+        .iter()
+        .take(MOST)
+        .map(|&i| {
+            let w = saved[i];
+            let hidden = w.title == cf_core::HIDDEN_TITLE;
+            let name = if hidden {
+                "a window with a hidden title".to_string()
+            } else if w.title.trim().is_empty() {
+                "a window without a title".to_string()
+            } else if w.title.chars().count() > 80 {
+                format!("“{}…”", w.title.chars().take(79).collect::<String>())
+            } else {
+                format!("“{}”", w.title)
+            };
+            if saved.iter().filter(|o| o.title == w.title).count() > 1 {
+                format!("{name} (at {}, {})", w.rect.x, w.rect.y)
+            } else {
+                name
+            }
+        })
+        .collect();
+    if which.len() > MOST {
+        names.push(format!("{} more", which.len() - MOST));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}

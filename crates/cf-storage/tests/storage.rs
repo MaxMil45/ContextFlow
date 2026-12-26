@@ -15,6 +15,7 @@ fn sample_payload(note: &str) -> SnapshotPayload {
             height: 1000,
         },
         display_state: DisplayState::Normal,
+        process_group: None,
     });
     p.git.push(GitState {
         repository_path: r"C:\src\contextflow".into(),

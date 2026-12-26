@@ -39,7 +39,7 @@ cargo test --workspace
 | `cf-app` automatic backups | At most one a day and only after a change, the newest seven kept, files with any other name left alone, a failure reported with nothing removed, gone or empty data never pushing out good copies |
 | `cf-app` | Capture, auto-save rules, the switch session (cleanup alongside the restore), start and stop commands, the service the app serves |
 | `cf-ipc` | The pipe: protocol, access checks, a server dying mid-request |
-| `cf-cli/tests/real_desktop` | Real windows on a real desktop: saved, closed, restored by the `contextflow` program 20 times and measured to 2 pixels; also a moved, closed and doubled window noticed, a leftover window, a slow one and a missing program. Only runs on GitHub (the **Real desktop** workflow, started by hand or by a pull request that touches the crates); anywhere else it says it was skipped, because it opens and closes windows |
+| `cf-cli/tests/real_desktop` | Real windows on a real desktop: saved, closed, restored by the `contextflow` program 20 times and measured to 2 pixels; also a moved, closed and doubled window noticed, a leftover window, a slow one and a missing program; the same program started two and three times; and what comes back of programs already on the machine (Notepad, Paint, Command Prompt, File Explorer, Edge, Chrome), which is reported but never fails the run. Only runs on GitHub (the **Real desktop** workflow, started by hand or by a pull request that touches the crates); anywhere else it says it was skipped, because it opens and closes windows |
 
 For a longer crash run (the plan's 100-iteration target):
 

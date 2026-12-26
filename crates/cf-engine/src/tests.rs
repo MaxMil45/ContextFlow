@@ -8,7 +8,7 @@ use cf_windows::DiscoveredWindow;
 
 use super::*;
 
-fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
+pub(crate) fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
     Rect {
         x,
         y,
@@ -17,7 +17,7 @@ fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
     }
 }
 
-fn app(id: &str) -> ApplicationState {
+pub(crate) fn app(id: &str) -> ApplicationState {
     ApplicationState {
         application_id: id.into(),
         executable_path: format!(r"C:\Apps\{id}.exe"),
@@ -28,7 +28,7 @@ fn app(id: &str) -> ApplicationState {
     }
 }
 
-fn saved_window(app: &str, title: &str, rect: Rect, monitor: &str) -> WindowState {
+pub(crate) fn saved_window(app: &str, title: &str, rect: Rect, monitor: &str) -> WindowState {
     WindowState {
         application_id: app.into(),
         title: title.into(),
@@ -36,10 +36,11 @@ fn saved_window(app: &str, title: &str, rect: Rect, monitor: &str) -> WindowStat
         monitor_id: Some(monitor.into()),
         rect,
         display_state: DisplayState::Normal,
+        process_group: None,
     }
 }
 
-fn open_window(hwnd: isize, app: &str, title: &str) -> DiscoveredWindow {
+pub(crate) fn open_window(hwnd: isize, app: &str, title: &str) -> DiscoveredWindow {
     DiscoveredWindow {
         hwnd,
         process_id: hwnd as u32,
@@ -52,7 +53,7 @@ fn open_window(hwnd: isize, app: &str, title: &str) -> DiscoveredWindow {
     }
 }
 
-fn monitor(id: &str, primary: bool, rect: Rect) -> MonitorInfo {
+pub(crate) fn monitor(id: &str, primary: bool, rect: Rect) -> MonitorInfo {
     MonitorInfo {
         id: id.into(),
         primary,
@@ -62,74 +63,76 @@ fn monitor(id: &str, primary: bool, rect: Rect) -> MonitorInfo {
     }
 }
 
-type EnvLaunch = (String, Vec<(String, String)>);
+pub(crate) type EnvLaunch = (String, Vec<(String, String)>);
 
 /// A scripted desktop. Launching an app makes its configured windows appear.
 #[derive(Default)]
-struct Fake {
-    monitors: Vec<MonitorInfo>,
+pub(crate) struct Fake {
+    pub(crate) monitors: Vec<MonitorInfo>,
     /// Windows already open before restore.
-    open: RefCell<Vec<DiscoveredWindow>>,
+    pub(crate) open: RefCell<Vec<DiscoveredWindow>>,
     /// Windows open on other virtual desktops before restore.
-    other_desktop: Vec<DiscoveredWindow>,
+    pub(crate) other_desktop: Vec<DiscoveredWindow>,
     /// If true, `other_desktop_windows()` returns an error.
-    other_desktop_fails: bool,
+    pub(crate) other_desktop_fails: bool,
     /// Windows that appear when an app (by id) is launched.
-    on_launch: Vec<(String, Vec<DiscoveredWindow>)>,
-    missing_exes: HashSet<String>,
+    pub(crate) on_launch: Vec<(String, Vec<DiscoveredWindow>)>,
+    /// When set, each start of any app shows the next of these instead.
+    pub(crate) starts: Option<RefCell<Vec<Vec<DiscoveredWindow>>>>,
+    pub(crate) missing_exes: HashSet<String>,
     /// Document paths that no longer exist on disk (for `Desktop::file_exists`).
-    missing_files: HashSet<String>,
+    pub(crate) missing_files: HashSet<String>,
     /// How many times a saved path was looked at on disk.
-    disk_probes: std::cell::Cell<usize>,
+    pub(crate) disk_probes: std::cell::Cell<usize>,
     /// Sub-folders by parent folder, for `list_dirs`: (parent path, folder names).
-    dirs: Vec<(String, Vec<String>)>,
+    pub(crate) dirs: Vec<(String, Vec<String>)>,
     /// When set, only these exact paths exist (overrides `missing_exes`).
-    existing_paths: Option<HashSet<String>>,
+    pub(crate) existing_paths: Option<HashSet<String>>,
     /// Full path of every executable launched.
-    launched_paths: RefCell<Vec<String>>,
+    pub(crate) launched_paths: RefCell<Vec<String>>,
     /// Everything done, in order: "launch:<app>", "open:<number of urls>"
     /// and "place:<window>".
-    events: RefCell<Vec<String>>,
-    launch_fails: HashSet<String>,
+    pub(crate) events: RefCell<Vec<String>>,
+    pub(crate) launch_fails: HashSet<String>,
     /// Store apps the fake knows: (application id, package id).
-    packaged: Vec<(String, String)>,
-    packaged_launched: RefCell<Vec<String>>,
+    pub(crate) packaged: Vec<(String, String)>,
+    pub(crate) packaged_launched: RefCell<Vec<String>>,
     /// Tabs open in the running browser, as the extension reports (None = no extension).
-    live_urls: Option<Vec<String>>,
+    pub(crate) live_urls: Option<Vec<String>>,
     /// Open tabs with the profile folder each is in (wins over `live_urls`).
-    live_profile_urls: Option<Vec<(Option<String>, String)>>,
+    pub(crate) live_profile_urls: Option<Vec<(Option<String>, String)>>,
     /// The profile each pin request was for.
-    pin_profiles: RefCell<Vec<Option<String>>>,
+    pub(crate) pin_profiles: RefCell<Vec<Option<String>>>,
     /// Windows that appear, one per call, when a browser window is opened.
-    browser_windows: RefCell<Vec<DiscoveredWindow>>,
-    browser_opens: RefCell<Vec<Vec<String>>>,
+    pub(crate) browser_windows: RefCell<Vec<DiscoveredWindow>>,
+    pub(crate) browser_opens: RefCell<Vec<Vec<String>>>,
     /// The profile each browser window was opened in, in the same order.
-    browser_profiles: RefCell<Vec<Option<String>>>,
+    pub(crate) browser_profiles: RefCell<Vec<Option<String>>>,
     /// The groups asked for with each request, in the same order.
-    group_requests: RefCell<Vec<Vec<cf_browser::request::GroupRequest>>>,
+    pub(crate) group_requests: RefCell<Vec<Vec<cf_browser::request::GroupRequest>>>,
     /// Pin requests left for the extension: (browser, addresses).
-    pin_requests: RefCell<Vec<(String, Vec<String>)>>,
+    pub(crate) pin_requests: RefCell<Vec<(String, Vec<String>)>>,
     /// Arguments of every `open_app_window` call (e.g. VS Code folders).
-    app_window_opens: RefCell<Vec<Vec<String>>>,
+    pub(crate) app_window_opens: RefCell<Vec<Vec<String>>>,
     /// Environment passed to each `launch_with_env` / `open_app_window_with_env`: (app_id, env).
-    launched_envs: RefCell<Vec<EnvLaunch>>,
-    denied: HashSet<isize>,
-    launched: RefCell<Vec<String>>,
-    placed: RefCell<Vec<(isize, Rect, DisplayState)>>,
+    pub(crate) launched_envs: RefCell<Vec<EnvLaunch>>,
+    pub(crate) denied: HashSet<isize>,
+    pub(crate) launched: RefCell<Vec<String>>,
+    pub(crate) placed: RefCell<Vec<(isize, Rect, DisplayState)>>,
     /// Windows raised, in order, and windows given the focus.
-    raised: RefCell<Vec<isize>>,
-    focused: RefCell<Vec<isize>>,
+    pub(crate) raised: RefCell<Vec<isize>>,
+    pub(crate) focused: RefCell<Vec<isize>>,
     /// When set, a launched app's windows appear this long after the launch
     /// instead of at once (a slow-starting program).
-    appear_after: Option<Duration>,
+    pub(crate) appear_after: Option<Duration>,
     /// Windows launched but not shown yet: (when they appear, the window).
-    late: RefCell<Vec<(std::time::Instant, DiscoveredWindow)>>,
+    pub(crate) late: RefCell<Vec<(std::time::Instant, DiscoveredWindow)>>,
     /// When true, placing a window moves it in `open`, as on a real desktop.
-    place_moves: bool,
+    pub(crate) place_moves: bool,
     /// This window is moved a little by its app just after it is first placed
     /// (as browsers sometimes do), so the second placement has work to do.
-    nudged_by_app: Option<isize>,
-    nudge_pending: RefCell<bool>,
+    pub(crate) nudged_by_app: Option<isize>,
+    pub(crate) nudge_pending: RefCell<bool>,
 }
 
 impl Desktop for Fake {
@@ -300,6 +303,12 @@ impl Desktop for Fake {
         self.launched.borrow_mut().push(id.clone());
         self.launched_paths.borrow_mut().push(exe.to_string());
         self.events.borrow_mut().push(format!("launch:{id}"));
+        if let Some(starts) = &self.starts {
+            let mut starts = starts.borrow_mut();
+            if !starts.is_empty() {
+                self.open.borrow_mut().extend(starts.remove(0));
+            }
+        }
         for (app, wins) in &self.on_launch {
             if *app == id {
                 match self.appear_after {
@@ -340,7 +349,7 @@ impl Desktop for Fake {
     }
 }
 
-fn fast() -> RestoreOptions {
+pub(crate) fn fast() -> RestoreOptions {
     RestoreOptions {
         timeout: Duration::from_millis(300),
         settle: Duration::from_millis(20),
@@ -348,7 +357,7 @@ fn fast() -> RestoreOptions {
     }
 }
 
-fn payload() -> SnapshotPayload {
+pub(crate) fn payload() -> SnapshotPayload {
     SnapshotPayload {
         applications: vec![app("code"), app("chrome"), app("notes")],
         windows: vec![
@@ -360,11 +369,11 @@ fn payload() -> SnapshotPayload {
     }
 }
 
-fn run(d: &Fake, p: &SnapshotPayload, o: &RestoreOptions) -> RestoreRun {
+pub(crate) fn run(d: &Fake, p: &SnapshotPayload, o: &RestoreOptions) -> RestoreRun {
     restore(d, p, o, &mut |_| {})
 }
 
-fn step<'a>(run: &'a RestoreRun, app: &str) -> &'a StepReport {
+pub(crate) fn step<'a>(run: &'a RestoreRun, app: &str) -> &'a StepReport {
     run.steps.iter().find(|s| s.application_id == app).unwrap()
 }
 

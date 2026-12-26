@@ -11,6 +11,7 @@
 //! nothing is ever force-closed. Every application gets an explicit result.
 
 mod browser;
+mod copies;
 mod desktop;
 mod editors;
 mod pairing;
@@ -219,8 +220,24 @@ pub fn restore(
         log(&format!("warning: could not read open windows ({e})"));
         Vec::new()
     });
-    // Lazily queried once, only if an app has no window on the current desktop.
+    // Lazily queried once, only if an app has windows missing from the current
+    // desktop.
     let mut other_desktop_windows: Option<Vec<DiscoveredWindow>> = None;
+    let mut on_other_desktops = |app: &ApplicationState| {
+        let others = other_desktop_windows.get_or_insert_with(|| {
+            desktop.other_desktop_windows().unwrap_or_else(|e| {
+                tracing::debug!(
+                    error = %e,
+                    "could not check windows on other virtual desktops"
+                );
+                Vec::new()
+            })
+        });
+        others
+            .iter()
+            .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
+            .count()
+    };
 
     let budget = Budget::new(opts);
     let only: Vec<String> = opts.only.iter().map(|s| s.to_lowercase()).collect();
@@ -299,19 +316,7 @@ pub fn restore(
             let other_count = if app.application_id == "explorer" {
                 0
             } else {
-                let others = other_desktop_windows.get_or_insert_with(|| {
-                    desktop.other_desktop_windows().unwrap_or_else(|e| {
-                        tracing::debug!(
-                            error = %e,
-                            "could not check windows on other virtual desktops"
-                        );
-                        Vec::new()
-                    })
-                });
-                others
-                    .iter()
-                    .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
-                    .count()
+                on_other_desktops(app)
             };
             if other_count > 0 {
                 let extra = if opts.layout_only {
@@ -364,6 +369,39 @@ pub fn restore(
             None
         };
 
+        // A program that was open more than once is started again for each copy
+        // that isn't there. Browsers and editors open their own windows.
+        let mut notes = Vec::new();
+        let own_windows = tabs.is_some() || folders.as_ref().is_some_and(|f| !f.items.is_empty());
+        let again = if opts.layout_only || own_windows {
+            None
+        } else if let Some(plan) = &plan {
+            copies::Copies::new(app, plan, copies::count(&saved) - 1)
+        } else if folders.is_some() {
+            None
+        } else {
+            let open: Vec<&DiscoveredWindow> = (baseline_windows.iter())
+                .filter(|w| existing.contains(&w.hwnd))
+                .collect();
+            match copies::missing(&saved, &open) {
+                0 => None,
+                _ if on_other_desktops(app) > 0 => {
+                    notes.push(
+                        "it also has a window on another virtual desktop, so it wasn't started again"
+                            .to_string(),
+                    );
+                    None
+                }
+                missing => match plan_launch(desktop, app) {
+                    Ok(plan) => copies::Copies::new(app, &plan, missing),
+                    Err((_, _, why)) => {
+                        notes.push(why);
+                        None
+                    }
+                },
+            }
+        };
+
         if opts.dry_run {
             let msg = if opts.layout_only {
                 "already running; its windows would be repositioned".to_string()
@@ -386,10 +424,17 @@ pub fn restore(
                         f.count(),
                         f.wording.noun
                     ),
-                    (Some(_), None, None) => "would be started".to_string(),
-                    (None, None, None) => {
-                        "already running; its windows would be repositioned".to_string()
-                    }
+                    (Some(_), None, None) => match &again {
+                        Some(c) => format!("would be started {} times", c.left + 1),
+                        None => "would be started".to_string(),
+                    },
+                    (None, None, None) => match &again {
+                        Some(c) => format!(
+                            "already running; its windows would be repositioned and it would be started {} more time(s)",
+                            c.left
+                        ),
+                        None => "already running; its windows would be repositioned".to_string(),
+                    },
                 }
             };
             results.push(step(RestoreStatus::Skipped, Some("DRY_RUN"), msg), log);
@@ -446,8 +491,14 @@ pub fn restore(
                 baseline: existing,
                 began,
                 notes: folders.map(|f| f.notes).unwrap_or_default(),
+                copies: again,
             }),
-            (None, None, None) => waiting.apps.push(Pending::new(app, saved, existing, false)),
+            (None, None, None) => {
+                let mut pending = Pending::new(app, saved, existing, false);
+                pending.notes = notes;
+                pending.copies = again;
+                waiting.apps.push(pending);
+            }
             (None, tabs, folders) => running_work.push(RunningWork {
                 app,
                 saved,
@@ -476,38 +527,12 @@ pub fn restore(
             results.push(cancelled_step(l.app), log);
             continue;
         }
-        log(&format!("starting {}", l.app.application_id));
-        let send_env = !env_pairs.is_empty() && is_env_target(l.app);
-        let started = match &l.plan {
-            LaunchPlan::Exe(exe) if send_env => desktop
-                .launch_with_env(
-                    exe,
-                    &l.app.launch_arguments,
-                    l.app.working_directory.as_deref(),
-                    &env_pairs,
-                )
-                .map(drop),
-            LaunchPlan::Exe(exe) => desktop
-                .launch(
-                    exe,
-                    &l.app.launch_arguments,
-                    l.app.working_directory.as_deref(),
-                )
-                .map(drop),
-            LaunchPlan::Packaged(id) => {
-                if send_env {
-                    log(&format!(
-                        "note: {} is a Microsoft Store app and cannot receive workspace environment variables",
-                        l.app.application_id
-                    ));
-                }
-                desktop.launch_packaged(id)
-            }
-        };
+        let started = copies::start(desktop, l.app, &l.plan, opts, log);
         match started {
             Ok(()) => {
                 let mut pending = Pending::new(l.app, l.saved, l.baseline, true);
                 pending.notes = l.notes;
+                pending.copies = l.copies;
                 waiting.apps.push(pending);
             }
             Err(e) => results.push(
@@ -743,3 +768,5 @@ pub fn restore(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_copies;

@@ -257,6 +257,9 @@ impl DisplayState {
     }
 }
 
+/// What is saved as the title of a window whose own title is private.
+pub const HIDDEN_TITLE: &str = "(hidden)";
+
 /// Geometry and identity of a top-level window. Window handles are *not*
 /// stored: they are temporary OS references.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -269,6 +272,12 @@ pub struct WindowState {
     pub monitor_id: Option<String>,
     pub rect: Rect,
     pub display_state: DisplayState,
+    /// Which copy of the program the window belonged to, when it was open more
+    /// than once: windows with the same number shared a process. Numbered from
+    /// 0 within the application. `None` when one process had all its windows
+    /// (the usual case), and in snapshots saved before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_group: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

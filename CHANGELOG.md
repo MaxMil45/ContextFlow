@@ -13,8 +13,18 @@ All notable changes to ContextFlow are recorded here. The format follows
   instead of starting with "Restored" and listing the failure last. The message
   of a desktop shortcut does the same, and the app lists those programs first.
 
+- **A restore names the windows that didn't come back**, by their titles,
+  instead of only saying how many.
+
 ### Fixed
 
+- **A program that was open twice came back once**: when the same program ran
+  as two or more separate copies, a restore started it only once, or not at all
+  if one copy was still open. It now starts the missing copies one after
+  another and puts each window in its own place; a copy that is still open
+  keeps its place. If a program doesn't open another window when started again,
+  the restore says which window is missing. Workspaces saved before this
+  version need to be saved once more first.
 - **A second window that opened more slowly than usual was left where it was**:
   ContextFlow learns how long a program takes to open its windows, and stopped
   waiting after that time even when a saved window was still missing. It now

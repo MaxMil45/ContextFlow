@@ -353,6 +353,7 @@ mod tests {
                 height: 600,
             },
             display_state: DisplayState::Normal,
+            process_group: None,
         }
     }
 

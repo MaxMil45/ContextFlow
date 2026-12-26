@@ -2,8 +2,14 @@ name: Real desktop
 
 # Saves, closes and restores real windows on the runner's own desktop.
 on:
-  push:
-    branches: [test/real-restore-cycles]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/**"
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/real-desktop.yml
 
 permissions:
   contents: read

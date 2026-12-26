@@ -246,6 +246,26 @@ fn leftover(b: &Bench) -> Outcome {
     }
 }
 
+/// A second window takes longer than it did every time before. ContextFlow has
+/// learned by now how long this program usually takes; the late window still
+/// has to be put back. 1.2 s is within the 1.5 s it waits before it has learned.
+fn slower_than_usual(b: &Bench) -> Outcome {
+    let apps = desk_apps();
+    let saved = b.save_a_desk(1)?;
+    desk::close(&apps)?;
+    let slow = b.exe(&DESK[1]).with_file_name("slow.txt");
+    fs::write(&slow, "1200").map_err(|e| e.to_string())?;
+    let text = b.restore();
+    let v = b.verdict(&apps, &saved, apps.len());
+    fs::remove_file(&slow).map_err(|e| e.to_string())?;
+    let text = text?;
+    if v.passed() && text.contains("Result: success") {
+        Ok(())
+    } else {
+        Err(format!("{}\n\n```text\n{text}```", v.problems.join("; ")))
+    }
+}
+
 /// One program is no longer installed. The others come back, and the result
 /// starts with the one that didn't and what to do about it.
 fn missing(b: &Bench, report: &mut String) -> Outcome {
@@ -456,6 +476,8 @@ pub fn all() -> i32 {
     passed &= note(&mut report, &format!("{good} of {cycles} cycles"), all);
 
     passed &= note(&mut report, "a program left open", leftover(&b));
+    let outcome = slower_than_usual(&b);
+    passed &= note(&mut report, "a window slower than usual", outcome);
 
     for (name, case) in [
         (

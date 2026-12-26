@@ -20,6 +20,7 @@ pub struct App {
     /// How long it takes to show its first window.
     pub first_ms: u64,
     /// How long each further window takes after the one before.
+    /// A `slow.txt` beside the program, holding a number, replaces it.
     pub next_ms: u64,
     color: u32,
 }
@@ -70,6 +71,10 @@ pub fn run_as_test_window() -> bool {
     let Some(app) = DESK.iter().chain([&TWICE]).find(|a| a.id == stem) else {
         return false;
     };
+    let next_ms = std::fs::read_to_string(exe.with_file_name("slow.txt"))
+        .ok()
+        .and_then(|ms| ms.trim().parse().ok())
+        .unwrap_or(app.next_ms);
     cf_windows::init_dpi_awareness();
     std::thread::sleep(Duration::from_millis(app.first_ms));
     // SAFETY: standard window creation and message loop on this thread.
@@ -108,7 +113,7 @@ pub fn run_as_test_window() -> bool {
         open(app.titles[0]);
         let mut rest = app.titles[1..].iter();
         if app.titles.len() > 1 {
-            SetTimer(null_mut(), 0, app.next_ms as u32, None);
+            SetTimer(null_mut(), 0, next_ms as u32, None);
         }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

@@ -399,7 +399,14 @@ describe("A restore while its page isn't showing", () => {
     });
     const restore = vi.spyOn(api, "restore").mockReturnValue(promise);
     const progress = (message: string) => act(() => emit("restore://progress", { workspace: spider.id, message }));
-    return { report, finish, fail, restore, progress };
+    const waiting = (...windows: string[]) =>
+      act(() =>
+        emit("restore://waiting", {
+          workspace: spider.id,
+          windows: windows.map((w, i) => ({ applicationId: `notes${i}`, windows: w })),
+        }),
+      );
+    return { report, finish, fail, restore, progress, waiting };
   }
 
   type User = ReturnType<typeof userEvent.setup>;
@@ -442,6 +449,36 @@ describe("A restore while its page isn't showing", () => {
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
+  });
+
+  it("names what it is waiting for and finishes without it from the keyboard, once", async () => {
+    const { waiting } = await held();
+    const ask = vi.spyOn(api, "finishRestore");
+    const user = await startSpider();
+    expect(screen.queryByRole("button", { name: /^Finish without/ })).not.toBeInTheDocument();
+
+    await waiting("“Oak”");
+    const button = screen.getByRole("button", { name: "Finish without it" });
+    // Read out: inside the panel's live region, and describing the button.
+    expect(button.closest("[aria-live='polite']")).not.toBeNull();
+    expect(button).toHaveAccessibleDescription(/Still waiting for:.*“Oak”/);
+    for (let i = 0; i < 60 && document.activeElement !== button; i++) await user.tab();
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Finishing…" })).toBeDisabled();
+  });
+
+  it("takes the offer back when the window arrives, and words it for several", async () => {
+    const { waiting } = await held();
+    await startSpider();
+    await waiting("“Oak”", "“Elm”");
+    expect(screen.getByRole("button", { name: "Finish without them" })).toBeEnabled();
+    await waiting();
+    expect(screen.queryByRole("button", { name: /^Finish/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Still waiting for:")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
   it("says when it finished elsewhere, and keeps the report until closed", async () => {

@@ -606,6 +606,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       return report;
     }
     case "cancel_restore":
+    case "finish_restore":
       return false;
     case "refresh_tray_menu":
     case "delete_snapshot":

@@ -25,6 +25,7 @@ cf-cleanup.workspace = true
 cf-app.workspace = true
 cf-config.workspace = true
 cf-core.workspace = true
+cf-engine.workspace = true
 cf-diff.workspace = true
 cf-ipc.workspace = true
 cf-storage.workspace = true

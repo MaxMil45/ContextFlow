@@ -57,6 +57,7 @@ type Props = {
   restore?: Restore;
   onRestore: (run: RestoreRun) => void;
   onCancelRestore: () => void;
+  onFinishRestore: () => void;
   onCloseRestore: () => void;
 };
 
@@ -76,6 +77,7 @@ export function WorkspaceView({
   restore,
   onRestore,
   onCancelRestore,
+  onFinishRestore,
   onCloseRestore,
 }: Props) {
   const { id, name } = workspace;
@@ -346,6 +348,7 @@ export function WorkspaceView({
             label={name}
             restore={restore}
             onCancel={onCancelRestore}
+            onFinish={onFinishRestore}
             onStart={(previewed) => onRestore({ dryRun: false, mode: restore.mode, version: previewed, key: Date.now() })}
             onRetry={(ids, ranVersion) =>
               onRestore({ dryRun: false, mode: "restore", version: ranVersion, only: ids, key: Date.now() })

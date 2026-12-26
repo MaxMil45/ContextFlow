@@ -599,6 +599,10 @@ tr:first-child td { border-top: none; }
 .compare-group h4 { margin: 0 0 4px; }
 .compare-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .compare-detail { margin-left: 4px; }
+.waiting { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s3); }
+.waiting ul { margin: var(--s1) 0; padding-left: 18px; }
+.waiting p { margin: 0; }
+.waiting button { flex: none; }
 .log { margin: var(--s2) 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; max-height: 140px; overflow-y: auto; }
 .log li.current { color: var(--text); font-weight: 500; }
 .progress-bar { height: 4px; border-radius: 2px; background: var(--muted-bg); overflow: hidden; margin: var(--s2) 0; }

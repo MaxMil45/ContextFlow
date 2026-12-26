@@ -175,10 +175,15 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
 }
 
 /// Show the picker, or hide it if it is already visible (the shortcut toggles).
-/// While a switch from the picker is running, the shortcut cancels it instead.
+/// While a switch from the picker is running, the shortcut cancels it instead,
+/// or, once it is only waiting for missing windows, finishes without them.
 pub fn toggle(app: &AppHandle) {
     if SWITCHING.load(Ordering::SeqCst) {
         let state = app.state::<AppState>();
+        // Waiting only for windows that haven't come: finish, don't cancel.
+        if crate::commands::finish_waiting(&state).unwrap_or(false) {
+            return;
+        }
         if let Ok(slot) = state.restore_cancel.lock() {
             if let Some(flag) = slot.as_ref() {
                 flag.store(true, Ordering::Relaxed);

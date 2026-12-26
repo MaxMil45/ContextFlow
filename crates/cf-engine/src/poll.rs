@@ -9,7 +9,7 @@ use cf_windows::DiscoveredWindow;
 use crate::plan::{cancelled_step, settle_for, window_app_id, Budget, LaunchPlan};
 use crate::{
     browser, copies, editors, window_open, Desktop, Observation, PlaceError, RestoreOptions,
-    StepReport,
+    StepReport, WaitingFor,
 };
 
 pub(crate) struct Pending<'a> {
@@ -40,6 +40,9 @@ pub(crate) struct Pending<'a> {
     pub(crate) kept: Vec<(usize, isize)>,
     /// When it was last started; `started` until it is started again.
     pub(crate) last_start: Instant,
+    /// The saved windows (by index) the latest placing put in place, and what
+    /// it reported. `None` until its windows were first placed.
+    arranged: Option<(Vec<usize>, RestoreStatus)>,
 }
 
 impl<'a> Pending<'a> {
@@ -66,6 +69,7 @@ impl<'a> Pending<'a> {
             copies: None,
             kept: Vec::new(),
             last_start: now,
+            arranged: None,
         }
     }
 
@@ -111,6 +115,14 @@ impl<'a> Pending<'a> {
         self.last_start = Instant::now();
         self.last_change = self.last_start;
         true
+    }
+
+    /// The saved windows not put in place (yet).
+    fn missing(&self) -> Vec<usize> {
+        let arranged = self.arranged.as_ref().map(|(a, _)| a.as_slice());
+        (0..self.saved.len())
+            .filter(|i| !arranged.is_some_and(|a| a.contains(i)))
+            .collect()
     }
 
     /// How long its windows must stay unchanged before they count as all
@@ -560,7 +572,7 @@ pub(crate) fn place_ready<'a>(
 
         if ready && !budget.expired() && p.copies.as_ref().is_some_and(|c| c.left > 0) {
             // What is there goes into place before the next one is started.
-            let _ = finish(desktop, &p, &current, monitors, opts);
+            finish(desktop, &mut p, &current, monitors, opts);
             if p.start_again(desktop, &current, opts, log) {
                 still_waiting.push(p);
                 continue;
@@ -583,7 +595,7 @@ pub(crate) fn place_ready<'a>(
                     ms: p.last_change.saturating_duration_since(first).as_millis() as u64,
                 });
             }
-            let mut report = finish(desktop, &p, &current, monitors, opts);
+            let mut report = finish(desktop, &mut p, &current, monitors, opts);
             if !p.notes.is_empty() {
                 report.message = format!("{}; {}", report.message, p.notes.join("; "));
             }
@@ -597,7 +609,7 @@ pub(crate) fn place_ready<'a>(
             // shows, not only once they have settled. They are placed again,
             // and reported, when they have (a splash screen may come first).
             if starting && p.shown(new_count) && !p.placed_early {
-                let _ = finish(desktop, &p, &current, monitors, opts);
+                finish(desktop, &mut p, &current, monitors, opts);
                 p.placed_early = true;
             }
             still_waiting.push(p);
@@ -607,22 +619,164 @@ pub(crate) fn place_ready<'a>(
     progressed
 }
 
-/// Place the windows of one app and produce its report.
+/// The windows a restore is waiting for, once that is all it is doing: nothing
+/// is settling or due to be placed again, and none of the latest starts has
+/// shown a window for `offer_finish_after`.
+pub(crate) fn waiting_for(waiting: &Waiting<'_>, opts: &RestoreOptions) -> Vec<WaitingFor> {
+    let long = |since: Instant| since.elapsed() >= opts.offer_finish_after;
+    let apps_waiting = waiting
+        .apps
+        .iter()
+        .all(|p| (p.launched || p.again()) && !p.shown(p.last_count) && long(p.last_start));
+    let sequences_waiting = waiting.sequences.iter().all(|s| {
+        s.active
+            .as_ref()
+            .is_some_and(|(job, deadline)| long(*deadline - job.wait))
+    });
+    if !waiting.rechecks.is_empty() || !apps_waiting || !sequences_waiting {
+        return Vec::new();
+    }
+    let apps = waiting.apps.iter().map(|p| {
+        let missing = p.missing();
+        WaitingFor {
+            application_id: p.app.application_id.clone(),
+            windows: if missing.is_empty() {
+                "its window".into()
+            } else {
+                copies::names(&p.saved, &missing)
+            },
+        }
+    });
+    let sequences = waiting.sequences.iter().map(|s| {
+        let (job, _) = s.active.as_ref().expect("checked above");
+        let mut windows = match job.saved {
+            Some((_, saved)) => copies::names(&[saved], &[0]),
+            None => job.what.clone(),
+        };
+        if !s.jobs.is_empty() {
+            windows = format!("{windows} and {} more", s.jobs.len());
+        }
+        WaitingFor {
+            application_id: s.app.application_id.clone(),
+            windows,
+        }
+    });
+    apps.chain(sequences).collect()
+}
+
+/// End the wait at the user's request. Nothing more is started, and no window
+/// the restore was still waiting for is moved, even one that has just appeared.
+pub(crate) fn finish_now<'a>(
+    desktop: &dyn Desktop,
+    waiting: &mut Waiting<'a>,
+    results: &mut Results,
+    monitors: &[MonitorInfo],
+    opts: &RestoreOptions,
+    budget: &Budget,
+    log: &mut dyn FnMut(&str),
+) {
+    waiting.rechecks.clear();
+    for mut seq in std::mem::take(&mut waiting.sequences) {
+        if let Some((job, _)) = seq.active.take() {
+            let more = match seq.jobs.len() {
+                0 => String::new(),
+                n => format!(" (and {n} more were not opened)"),
+            };
+            seq.out
+                .failures
+                .push(format!("you finished before {} appeared{more}", job.what));
+        }
+        seq.jobs.clear();
+        if seq.running {
+            finish_running_sequence(seq, waiting);
+        } else {
+            let mut report = browser::started_report(
+                &seq.app.application_id,
+                seq.wording,
+                &seq.out,
+                seq.began,
+                budget.expired(),
+                false,
+            );
+            report.code = Some("FINISHED_EARLY");
+            results.push(report, log);
+        }
+    }
+    let windows = desktop.windows().unwrap_or_default();
+    for mut p in std::mem::take(&mut waiting.apps) {
+        // A running browser or editor whose tabs or folders were still being
+        // added has not had the windows that were already open arranged yet.
+        if !p.launched && p.arranged.is_none() {
+            let open: Vec<&DiscoveredWindow> = windows
+                .iter()
+                .filter(|w| p.baseline.contains(&w.hwnd))
+                .collect();
+            finish(desktop, &mut p, &open, monitors, opts);
+        }
+        let missing = p.missing();
+        let placed = p.saved.len() - missing.len();
+        let (status, mut message) = match &p.arranged {
+            Some((_, status)) if missing.is_empty() && !p.saved.is_empty() => {
+                (*status, format!("{placed} window(s) arranged"))
+            }
+            _ if p.saved.is_empty() => (
+                RestoreStatus::PartialSuccess,
+                "you finished before a window appeared".into(),
+            ),
+            arranged => {
+                let status = match arranged {
+                    Some((_, RestoreStatus::RequiresUserIntervention)) => {
+                        RestoreStatus::RequiresUserIntervention
+                    }
+                    _ if placed == 0 && p.tabs.is_none() => RestoreStatus::Failed,
+                    _ => RestoreStatus::PartialSuccess,
+                };
+                let names = copies::names(&p.saved, &missing);
+                (
+                    status,
+                    format!(
+                        "arranged {placed} of {} saved window(s); you finished without {names}",
+                        p.saved.len()
+                    ),
+                )
+            }
+        };
+        if !p.notes.is_empty() {
+            message = format!("{message}; {}", p.notes.join("; "));
+        }
+        let report = StepReport {
+            application_id: p.app.application_id.clone(),
+            status,
+            code: (status != RestoreStatus::Success).then_some("FINISHED_EARLY"),
+            message,
+            duration_ms: p.started.elapsed().as_millis() as u64,
+        };
+        let report = match &p.tabs {
+            Some(t) => browser::merge_into(report, p.wording, t),
+            None => report,
+        };
+        results.push(report, log);
+    }
+}
+
+/// Place the windows of one app, note which saved ones are now in place, and
+/// produce its report.
 fn finish(
     desktop: &dyn Desktop,
-    p: &Pending<'_>,
+    p: &mut Pending<'_>,
     current: &[&DiscoveredWindow],
     monitors: &[MonitorInfo],
     opts: &RestoreOptions,
 ) -> StepReport {
     let timeout = opts.timeout;
     let app_id = p.app.application_id.clone();
+    let started = p.started;
     let report = |status, code, message: String| StepReport {
         application_id: app_id.clone(),
         status,
         code,
         message,
-        duration_ms: p.started.elapsed().as_millis() as u64,
+        duration_ms: started.elapsed().as_millis() as u64,
     };
 
     if current.is_empty() {
@@ -656,6 +810,7 @@ fn finish(
     // Pair saved windows with open ones: the same title first, and where
     // several fit (twins, or titles that changed) the nearest one.
     let pairs = copies::pair(&p.saved, current, &p.kept);
+    let mut done = Vec::new();
 
     let (mut placed, mut denied, mut stuck) = (0usize, 0usize, Vec::new());
     for &(index, open) in &pairs {
@@ -668,6 +823,7 @@ fn finish(
         // at its target rect, state and monitor needs no placement call.
         if (p.placed_early || p.again() || opts.layout_only) && already_in_place {
             placed += 1;
+            done.push(index);
             desktop.placed(saved, win.hwnd);
             continue;
         }
@@ -681,6 +837,7 @@ fn finish(
         match res {
             Ok(moved) => {
                 placed += 1;
+                done.push(index);
                 desktop.placed(saved, win.hwnd);
                 if moved {
                     desktop.moved(win.hwnd);
@@ -693,6 +850,13 @@ fn finish(
             }
         }
     }
+
+    let status = if denied > 0 {
+        RestoreStatus::RequiresUserIntervention
+    } else {
+        RestoreStatus::Success
+    };
+    p.arranged = Some((done, status));
 
     let total = p.saved.len();
     let missing: Vec<usize> = (0..total)

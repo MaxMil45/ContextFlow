@@ -106,6 +106,7 @@ pub fn run() {
             switcher::quick_switch,
             switcher::hide_switcher,
             commands::cancel_restore,
+            commands::finish_restore,
             icon_commands::create_shortcut,
             icon_commands::get_workspace_icon,
             icon_commands::set_workspace_icon,

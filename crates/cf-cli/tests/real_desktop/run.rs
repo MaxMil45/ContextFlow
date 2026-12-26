@@ -399,6 +399,8 @@ pub fn all() -> i32 {
     let _ = writeln!(report, "- allowed difference: {} px\n", b.tolerance);
     println!("{report}");
     b.install().expect("copy the test programs");
+    b.contextflow(&["create", WORKSPACE])
+        .expect("create the workspace");
 
     if !note(
         &mut report,

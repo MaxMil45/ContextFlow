@@ -647,6 +647,15 @@ cf_engine::restore(payload):
   report per app, in the snapshot's order; timings per phase; first-window time
 ```
 
+**A program that was open more than once** (`process_group`, `copies.rs`) is
+started once per missing copy, one after another: the next start waits until the
+windows of the last have settled, and is skipped once as many are open as were
+saved, because some programs open several windows by themselves. A start that
+shows no new window within the timeout is the last one, since a single-instance
+program hands it to the copy that is already running. Windows that were already
+open are paired with their saved places first and keep them. Nothing is started
+again when the program also has a window on another virtual desktop.
+
 Why each stage is where it is:
 
 | Stage | Why here |
@@ -764,7 +773,8 @@ SnapshotPayload {
   } ]
   windows: [ WindowState {               ← in z-order, top first
       application_id, title, window_class, monitor_id,
-      rect {x,y,width,height} (physical pixels), display_state
+      rect {x,y,width,height} (physical pixels), display_state,
+      process_group       which copy of the program, only if it ran more than once
   } ]
   monitors: [ MonitorInfo { id, primary, rect, work_area, dpi } ]
   git:      [ GitState { path, branch, head, staged, modified, untracked, … } ]
@@ -777,6 +787,9 @@ What is deliberately **not** stored:
 
 * **Window handles** (`HWND`). They are temporary OS references, invalid
   after a restart. Windows are found again by application and title.
+* **Process ids**, for the same reason. When a program ran as several separate
+  processes, its windows are numbered by copy (`process_group`), so a restore
+  knows how often to start it.
 * **Credentials, cookies, page content, history.** The extension never reads
   them, and nothing else could.
 * **Start and stop commands** are stored on the workspace, not in snapshots,

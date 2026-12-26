@@ -8,7 +8,7 @@ use cf_windows::DiscoveredWindow;
 
 use crate::plan::{cancelled_step, settle_for, window_app_id, Budget, LaunchPlan};
 use crate::{
-    browser, editors, pairing, window_open, Desktop, Observation, PlaceError, RestoreOptions,
+    browser, copies, editors, window_open, Desktop, Observation, PlaceError, RestoreOptions,
     StepReport,
 };
 
@@ -32,6 +32,13 @@ pub(crate) struct Pending<'a> {
     /// Notes carried over when an adapter skipped unsafe or missing items and
     /// fell back to a plain launch.
     pub(crate) notes: Vec<String>,
+    /// The further starts of a program that was open more than once.
+    pub(crate) copies: Option<copies::Copies>,
+    /// Windows that were open before a further start: (saved index, window).
+    /// They keep their places, whatever the new ones are called.
+    pub(crate) kept: Vec<(usize, isize)>,
+    /// When it was last started; `started` until it is started again.
+    pub(crate) last_start: Instant,
 }
 
 impl<'a> Pending<'a> {
@@ -55,7 +62,54 @@ impl<'a> Pending<'a> {
             placed_early: false,
             first_seen: None,
             notes: Vec::new(),
+            copies: None,
+            kept: Vec::new(),
+            last_start: now,
         }
+    }
+
+    /// Started again at least once.
+    fn again(&self) -> bool {
+        self.copies.as_ref().is_some_and(|c| c.started > 0)
+    }
+
+    /// Windows of its latest start are out: this many are more than there were.
+    fn shown(&self, count: usize) -> bool {
+        count > self.copies.as_ref().map_or(0, |c| c.before)
+    }
+
+    /// Start it once more. `false` if that isn't needed, allowed or possible.
+    fn start_again(
+        &mut self,
+        desktop: &dyn Desktop,
+        current: &[&DiscoveredWindow],
+        opts: &RestoreOptions,
+        log: &mut dyn FnMut(&str),
+    ) -> bool {
+        let Some(c) = &mut self.copies else {
+            return false;
+        };
+        if c.left == 0 || self.last_count >= self.saved.len() {
+            return false;
+        }
+        if let Err(e) = copies::start(desktop, self.app, &c.plan, opts, log) {
+            c.left = 0;
+            self.notes.push(format!("could not start it again: {e}"));
+            return false;
+        }
+        c.left -= 1;
+        c.started += 1;
+        c.before = self.last_count;
+        if !self.launched && self.kept.is_empty() {
+            self.kept = copies::pair(&self.saved, current, &[])
+                .into_iter()
+                .map(|(s, o)| (s, current[o].hwnd))
+                .collect();
+        }
+        self.placed_early = false;
+        self.last_start = Instant::now();
+        self.last_change = self.last_start;
+        true
     }
 
     /// How long its windows must stay unchanged before they count as all
@@ -196,7 +250,7 @@ impl Waiting<'_> {
         let app_min = self
             .apps
             .iter()
-            .filter(|p| p.launched && p.last_count > 0)
+            .filter(|p| (p.launched || p.again()) && p.shown(p.last_count))
             .map(|p| (p.last_change + p.settle(opts)).saturating_duration_since(now))
             .fold(recheck_min, Duration::min);
         self.sequences
@@ -244,6 +298,7 @@ pub(crate) struct Launch<'a> {
     pub(crate) baseline: HashSet<isize>,
     pub(crate) began: Instant,
     pub(crate) notes: Vec<String>,
+    pub(crate) copies: Option<copies::Copies>,
 }
 
 /// The finished applications, and a progress line as each one finishes
@@ -435,7 +490,7 @@ pub(crate) fn place_ready<'a>(
     }
     let mut still_waiting = Vec::new();
     for mut p in waiting.apps.drain(..) {
-        let timed_out = now.duration_since(p.started) >= opts.timeout || budget.expired();
+        let timed_out = now.duration_since(p.last_start) >= opts.timeout || budget.expired();
         let windows = match &indexed_windows {
             Some(w) => w,
             None => {
@@ -487,15 +542,26 @@ pub(crate) fn place_ready<'a>(
             p.first_seen = Some(now);
         }
         let app_settle = p.settle(opts);
+        let starting = p.launched || p.again();
         let ready =
-            !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= app_settle);
-        if cancelled && !ready {
+            !starting || (p.shown(new_count) && now.duration_since(p.last_change) >= app_settle);
+        // What came back before a further start was cancelled is still reported.
+        if cancelled && !ready && !p.again() {
             results.push(cancelled_step(p.app), log);
             continue;
         }
 
+        if ready && !budget.expired() && p.copies.as_ref().is_some_and(|c| c.left > 0) {
+            // What is there goes into place before the next one is started.
+            let _ = finish(desktop, &p, &current, monitors, opts);
+            if p.start_again(desktop, &current, opts, log) {
+                still_waiting.push(p);
+                continue;
+            }
+        }
         if ready || timed_out {
-            if let (true, Some(first)) = (p.launched, p.first_seen) {
+            // Several starts say nothing about how long one takes to settle.
+            if let (true, false, Some(first)) = (p.launched, p.again(), p.first_seen) {
                 // A shortened (learned) settle cannot see a window that comes
                 // later than it, so such a run must not teach a shorter one.
                 let status = match (ready, app_settle < opts.settle) {
@@ -523,7 +589,7 @@ pub(crate) fn place_ready<'a>(
             // A started app's windows go into place as soon as the first one
             // shows, not only once they have settled. They are placed again,
             // and reported, when they have (a splash screen may come first).
-            if p.launched && new_count > 0 && !p.placed_early {
+            if starting && p.shown(new_count) && !p.placed_early {
                 let _ = finish(desktop, &p, &current, monitors, opts);
                 p.placed_early = true;
             }
@@ -582,25 +648,18 @@ fn finish(
 
     // Pair saved windows with open ones: the same title first, and where
     // several fit (twins, or titles that changed) the nearest one.
-    let saved_windows: Vec<(&str, cf_core::Rect)> =
-        p.saved.iter().map(|w| (w.title.as_str(), w.rect)).collect();
-    let open_windows: Vec<(&str, cf_core::Rect)> =
-        current.iter().map(|w| (w.title.as_str(), w.rect)).collect();
-    let pairs: Vec<(&WindowState, &DiscoveredWindow)> =
-        pairing::pair(&saved_windows, &open_windows)
-            .into_iter()
-            .map(|(s, o)| (p.saved[s], current[o]))
-            .collect();
+    let pairs = copies::pair(&p.saved, current, &p.kept);
 
-    let (mut placed, mut denied, mut failed) = (0usize, 0usize, 0usize);
-    for (saved, win) in &pairs {
+    let (mut placed, mut denied, mut stuck) = (0usize, 0usize, Vec::new());
+    for &(index, open) in &pairs {
+        let (saved, win) = (p.saved[index], current[open]);
         let target = window_open::resolved_target(saved, monitors);
         let already_in_place = win.rect == target
             && win.display_state == saved.display_state
             && (saved.monitor_id.is_none() || win.monitor_id == saved.monitor_id);
         // After an early placement, or in a layout-only pass, a window already
         // at its target rect, state and monitor needs no placement call.
-        if (p.placed_early || opts.layout_only) && already_in_place {
+        if (p.placed_early || p.again() || opts.layout_only) && already_in_place {
             placed += 1;
             desktop.placed(saved, win.hwnd);
             continue;
@@ -623,36 +682,58 @@ fn finish(
             Err(PlaceError::AccessDenied) => denied += 1,
             Err(PlaceError::Other(e)) => {
                 tracing::warn!(app = %app_id, error = %e, "could not place window");
-                failed += 1;
+                stuck.push(index);
             }
         }
     }
 
     let total = p.saved.len();
+    let missing: Vec<usize> = (0..total)
+        .filter(|i| !pairs.iter().any(|(s, _)| s == i))
+        .collect();
+    let not_back = (!missing.is_empty())
+        .then(|| format!("did not come back: {}", copies::names(&p.saved, &missing)));
     if denied > 0 {
+        let mut message = format!(
+            "{denied} window(s) belong to an app running as administrator and can't be moved; run ContextFlow as administrator or move them yourself"
+        );
+        if let Some(not_back) = not_back {
+            message = format!("{message}; {not_back}");
+        }
         return report(
             RestoreStatus::RequiresUserIntervention,
             Some("ACCESS_DENIED"),
-            format!(
-                "{denied} window(s) belong to an app running as administrator and can't be moved; run ContextFlow as administrator or move them yourself"
-            ),
+            message,
         );
     }
-    if failed > 0 && placed == 0 {
+    if !stuck.is_empty() && placed == 0 && missing.is_empty() {
         return report(
             RestoreStatus::Failed,
             Some("PLACE_FAILED"),
             "the windows opened but could not be moved".into(),
         );
     }
-    if failed > 0 || placed < total {
+    if !stuck.is_empty() || placed < total {
+        let mut message = format!("arranged {placed} of {total} saved window(s)");
+        if !stuck.is_empty() {
+            let names = copies::names(&p.saved, &stuck);
+            message = format!("{message}; opened but could not be moved: {names}");
+        }
+        if let Some(not_back) = not_back {
+            message = format!("{message}; {not_back}");
+            if p.again() && !p.shown(current.len()) {
+                message = format!("{message}; it was started again, but no new window appeared");
+            } else {
+                message = format!(
+                    "{message}; the app only opened {} (ContextFlow can't yet reopen individual documents or tabs)",
+                    current.len()
+                );
+            }
+        }
         return report(
             RestoreStatus::PartialSuccess,
             Some("FEWER_WINDOWS"),
-            format!(
-                "arranged {placed} of {total} saved window(s); the app only opened {} (ContextFlow can't yet reopen individual documents or tabs)",
-                current.len()
-            ),
+            message,
         );
     }
     report(

@@ -24,9 +24,20 @@ env:
 
 jobs:
   cycles:
-    name: 20 restore cycles (Windows desktop)
+    name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
+    # Each part has a desktop to itself, so they can run side by side.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: desk
+            name: 20 restore cycles (Windows desktop)
+          - part: copies
+            name: Same program more than once (Windows desktop)
+          - part: programs
+            name: Notepad, Explorer, browsers (Windows desktop)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -41,10 +52,27 @@ jobs:
       - name: Build
         run: cargo test -p cf-cli --test real_desktop --locked --no-run
 
+      # A browser nobody has used yet shows a welcome window instead of its own,
+      # and keeps running after its last window is closed.
+      - name: Set up the browsers as if they had been used before
+        if: matrix.part == 'programs'
+        run: |
+          $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          $chrome = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+          New-Item -Force $edge, $chrome | Out-Null
+          Set-ItemProperty $edge HideFirstRunExperience 1 -Type DWord
+          Set-ItemProperty $edge StartupBoostEnabled 0 -Type DWord
+          Set-ItemProperty $edge, $chrome BrowserSignin 0 -Type DWord
+          Set-ItemProperty $edge, $chrome BackgroundModeEnabled 0 -Type DWord
+          $used = "$env:LOCALAPPDATA\Google\Chrome\User Data"
+          New-Item -Force -ItemType Directory $used | Out-Null
+          New-Item -Force "$used\First Run" | Out-Null
+
       - name: Save, close, restore, compare
         run: cargo test -p cf-cli --test real_desktop --locked
         env:
           CONTEXTFLOW_REAL_DESKTOP: 1
+          CONTEXTFLOW_REAL_DESKTOP_PART: ${{ matrix.part }}
           CONTEXTFLOW_REAL_DESKTOP_OUT: ${{ github.workspace }}\real-desktop
 
       - name: Show the report
@@ -55,5 +83,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: real-desktop
+          name: real-desktop-${{ matrix.part }}
           path: real-desktop

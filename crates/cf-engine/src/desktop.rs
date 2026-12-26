@@ -612,6 +612,7 @@ mod stack_tests {
                 height: 600,
             },
             display_state,
+            process_group: None,
         }
     }
 

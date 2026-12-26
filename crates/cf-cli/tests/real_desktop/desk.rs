@@ -96,9 +96,7 @@ pub fn look(apps: &[&App]) -> Vec<Seen> {
             GetWindowThreadProcessId(hwnd, &mut pid);
             let Some(exe) = exe_of(pid) else { continue };
             let app = exe.file_stem().unwrap_or_default().to_string_lossy();
-            if !apps.iter().any(|a| a.id == app) {
-                continue;
-            }
+            let app = app.to_lowercase();
             let mut buf = [0u16; 256];
             let title = {
                 let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 256);
@@ -106,6 +104,9 @@ pub fn look(apps: &[&App]) -> Vec<Seen> {
             };
             let n = GetClassNameW(hwnd, buf.as_mut_ptr(), 256);
             let class = text(&buf, n);
+            if !apps.iter().any(|a| a.id == app && a.class == class) {
+                continue;
+            }
             let mut live: RECT = std::mem::zeroed();
             GetWindowRect(hwnd, &mut live);
             let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
@@ -133,7 +134,7 @@ pub fn look(apps: &[&App]) -> Vec<Seen> {
             let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(0);
             out.push(Seen {
                 hwnd: hwnd as isize,
-                app: app.into_owned(),
+                app,
                 title,
                 class,
                 rect: rect(&live),
@@ -172,16 +173,21 @@ fn look_until(apps: &[&App], done: impl Fn(&[Seen]) -> bool) -> Vec<Seen> {
     }
 }
 
+/// [`look_until`], where not getting there is an error.
+pub fn wait_until(apps: &[&App], done: impl Fn(&[Seen]) -> bool) -> Result<(), String> {
+    let seen = look_until(apps, &done);
+    if done(&seen) {
+        Ok(())
+    } else {
+        Err(format!("still {} windows open after 20 s", seen.len()))
+    }
+}
+
 /// Start each of `apps` once and wait for all their windows.
 pub fn open(apps: &[&App], exe: impl Fn(&App) -> PathBuf) -> Result<Vec<Seen>, String> {
     let before = look(apps).len();
     for app in apps {
-        Command::new(exe(app))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("could not start {}: {e}", app.id))?;
+        start(&exe(app), &[])?;
     }
     let want = before + apps.iter().map(|a| a.titles.len()).sum::<usize>();
     let seen = look_until(apps, |s| s.len() == want);
@@ -189,6 +195,35 @@ pub fn open(apps: &[&App], exe: impl Fn(&App) -> PathBuf) -> Result<Vec<Seen>, S
         Ok(seen)
     } else {
         Err(format!("{} windows opened, expected {want}", seen.len()))
+    }
+}
+
+pub fn start(exe: &Path, args: &[&str]) -> Result<(), String> {
+    Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("could not start {}: {e}", exe.display()))
+}
+
+/// Start `app` once for each of `titles`, giving it that title, and wait for
+/// all the windows.
+pub fn open_copies(app: &App, exe: &Path, titles: &[&str]) -> Result<Vec<Seen>, String> {
+    for title in titles {
+        start(exe, &[title])?;
+    }
+    let seen = look_until(&[app], |s| s.len() == titles.len());
+    if seen.len() == titles.len() {
+        Ok(seen)
+    } else {
+        Err(format!(
+            "{} windows opened, expected {}",
+            seen.len(),
+            titles.len()
+        ))
     }
 }
 
@@ -206,6 +241,17 @@ pub fn close(apps: &[&App]) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    Ok(())
+}
+
+/// Close every window of `apps`, for programs that go on running without one.
+pub fn close_windows(apps: &[&App]) -> Result<(), String> {
+    for w in look(apps) {
+        close_window(w.hwnd);
+    }
+    wait_until(apps, <[Seen]>::is_empty)?;
+    // Some end only a moment later, and a start before that goes wrong.
+    std::thread::sleep(Duration::from_millis(1500));
     Ok(())
 }
 

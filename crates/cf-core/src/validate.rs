@@ -145,6 +145,7 @@ mod tests {
                 height: 10,
             },
             display_state: DisplayState::Normal,
+            process_group: None,
         });
         assert!(payload(&p).is_err());
     }

@@ -29,6 +29,7 @@ fn heavy_payload(i: u64) -> SnapshotPayload {
                 height: 480,
             },
             display_state: DisplayState::Normal,
+            process_group: None,
         });
     }
     p.git.push(GitState {

@@ -10,7 +10,12 @@ use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::desk;
+
 pub const CLASS: &str = "DisposableDeskWindow";
+
+/// Asks a program that runs only once for another window.
+const ANOTHER_WINDOW: u32 = WM_APP + 1;
 
 pub struct App {
     /// File name without `.exe`; ContextFlow's id for the program.
@@ -23,6 +28,23 @@ pub struct App {
     /// A `slow.txt` beside the program, holding a number, replaces it.
     pub next_ms: u64,
     color: u32,
+    /// Only windows of this class: some programs have others that aren't theirs
+    /// to the user (the taskbar belongs to Explorer).
+    pub class: &'static str,
+}
+
+impl App {
+    /// A program that is on the machine already.
+    pub const fn installed(id: &'static str, class: &'static str) -> Self {
+        App {
+            id,
+            titles: &[],
+            first_ms: 0,
+            next_ms: 0,
+            color: 0,
+            class,
+        }
+    }
 }
 
 /// An ordinary program, one with two windows, and one that is slow to appear.
@@ -33,6 +55,7 @@ pub const DESK: [App; 3] = [
         first_ms: 0,
         next_ms: 0,
         color: 0x0066_BBFF,
+        class: CLASS,
     },
     App {
         id: "birchnotes",
@@ -40,6 +63,7 @@ pub const DESK: [App; 3] = [
         first_ms: 0,
         next_ms: 400,
         color: 0x0099_CC99,
+        class: CLASS,
     },
     App {
         id: "cedarboard",
@@ -47,16 +71,23 @@ pub const DESK: [App; 3] = [
         first_ms: 3000,
         next_ms: 0,
         color: 0x00CC_9966,
+        class: CLASS,
     },
 ];
 
-/// One window per start; opened twice for the "same program twice" case.
+/// One window per start, titled by its first argument; for the cases where the
+/// same program was started more than once.
+///
+/// A `single.txt` beside it makes it a program that runs only once: a second
+/// start ends at once, after asking the first for another window if the file
+/// says `window`.
 pub const TWICE: App = App {
     id: "dovepad",
     titles: &["Dove Pad"],
     first_ms: 0,
     next_ms: 0,
     color: 0x00CC_99CC,
+    class: CLASS,
 };
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -71,6 +102,15 @@ pub fn run_as_test_window() -> bool {
     let Some(app) = DESK.iter().chain([&TWICE]).find(|a| a.id == stem) else {
         return false;
     };
+    if let Ok(how) = std::fs::read_to_string(exe.with_file_name("single.txt")) {
+        if let Some(first) = desk::look(&[app]).first() {
+            if how.trim() == "window" {
+                // SAFETY: posting to a window that is gone fails harmlessly.
+                unsafe { PostMessageW(first.hwnd as HWND, ANOTHER_WINDOW, 0, 0) };
+            }
+            return true;
+        }
+    }
     let next_ms = std::fs::read_to_string(exe.with_file_name("slow.txt"))
         .ok()
         .and_then(|ms| ms.trim().parse().ok())
@@ -94,23 +134,8 @@ pub fn run_as_test_window() -> bool {
             lpszClassName: class.as_ptr(),
         };
         RegisterClassW(&wc);
-        let open = |title: &str| {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                wide(title).as_ptr(),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                420,
-                300,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            )
-        };
-        open(app.titles[0]);
+        let first_title = std::env::args().nth(1);
+        open(first_title.as_deref().unwrap_or(app.titles[0]));
         let mut rest = app.titles[1..].iter();
         if app.titles.len() > 1 {
             SetTimer(null_mut(), 0, next_ms as u32, None);
@@ -131,7 +156,28 @@ pub fn run_as_test_window() -> bool {
     true
 }
 
+unsafe fn open(title: &str) -> HWND {
+    CreateWindowExW(
+        0,
+        wide(CLASS).as_ptr(),
+        wide(title).as_ptr(),
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        420,
+        300,
+        null_mut(),
+        null_mut(),
+        GetModuleHandleW(null()),
+        null(),
+    )
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == ANOTHER_WINDOW {
+        open(TWICE.titles[0]);
+        return 0;
+    }
     if msg == WM_DESTROY {
         // The last window closes the program.
         let class = wide(CLASS);

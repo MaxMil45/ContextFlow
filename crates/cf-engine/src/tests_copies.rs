@@ -1,0 +1,384 @@
+//! A program that was open more than once (one process per window), saved and
+//! brought back. Everything here is one program, `notes`, with a window at
+//! [`LEFT`], [`RIGHT`] and sometimes [`BELOW`].
+
+use std::cell::Cell;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use super::tests::*;
+use super::*;
+use cf_core::{DisplayState, Rect};
+
+const fn at(x: i32, y: i32) -> Rect {
+    Rect {
+        x,
+        y,
+        width: 400,
+        height: 300,
+    }
+}
+const LEFT: Rect = at(0, 0);
+const RIGHT: Rect = at(900, 100);
+const BELOW: Rect = at(300, 600);
+
+/// `notes` with these windows, each from the process of that number.
+fn saved(windows: &[(&str, Rect, Option<u32>)]) -> SnapshotPayload {
+    SnapshotPayload {
+        applications: vec![app("notes")],
+        windows: windows
+            .iter()
+            .map(|&(title, rect, process_group)| WindowState {
+                process_group,
+                ..saved_window("notes", title, rect, "M1")
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn window(hwnd: isize, title: &str, rect: Rect) -> DiscoveredWindow {
+    DiscoveredWindow {
+        rect,
+        monitor_id: Some("M1".into()),
+        ..open_window(hwnd, "notes", title)
+    }
+}
+
+/// A desktop with `open` on it, where each start shows the next of `starts`.
+fn desk(open: Vec<DiscoveredWindow>, starts: Vec<Vec<DiscoveredWindow>>) -> Fake {
+    Fake {
+        monitors: vec![monitor("M1", true, at(0, 0).with_size(1920, 1080))],
+        open: open.into(),
+        starts: Some(starts.into()),
+        place_moves: true,
+        ..Default::default()
+    }
+}
+
+trait WithSize {
+    fn with_size(self, width: i32, height: i32) -> Self;
+}
+impl WithSize for Rect {
+    fn with_size(self, width: i32, height: i32) -> Self {
+        Rect {
+            width,
+            height,
+            ..self
+        }
+    }
+}
+
+fn starts(d: &Fake) -> usize {
+    d.launched.borrow().len()
+}
+
+/// Where each window is now, by handle.
+fn places(d: &Fake) -> Vec<(isize, Rect)> {
+    let mut at: Vec<_> = (d.open.borrow().iter()).map(|w| (w.hwnd, w.rect)).collect();
+    at.sort_unstable_by_key(|(h, _)| *h);
+    at
+}
+
+fn only(run: &RestoreRun) -> &StepReport {
+    assert_eq!(run.steps.len(), 1, "{run:#?}");
+    &run.steps[0]
+}
+
+#[test]
+fn both_closed_come_back_each_in_its_place() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Oak", RIGHT, Some(1))]);
+    let d = desk(
+        vec![],
+        vec![
+            vec![window(1, "Fir", at(50, 50))],
+            vec![window(2, "Oak", at(60, 60))],
+        ],
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 2);
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+    assert_eq!(only(&run).status, RestoreStatus::Success, "{run:#?}");
+}
+
+#[test]
+fn both_closed_with_the_same_title_come_back() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Fir", RIGHT, Some(1))]);
+    // The second opens right on the first one's place.
+    let d = desk(
+        vec![],
+        vec![vec![window(1, "Fir", LEFT)], vec![window(2, "Fir", LEFT)]],
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 2);
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+    assert_eq!(only(&run).status, RestoreStatus::Success, "{run:#?}");
+}
+
+#[test]
+fn three_copies_come_back() {
+    let p = saved(&[
+        ("Fir", LEFT, Some(0)),
+        ("Fir", RIGHT, Some(1)),
+        ("Fir", BELOW, Some(2)),
+    ]);
+    let d = desk(
+        vec![],
+        (1..=4)
+            .map(|h| vec![window(h, "Fir", at(50, 50))])
+            .collect(),
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 3, "never a fourth");
+    let mut rects: Vec<_> = places(&d).into_iter().map(|(_, r)| (r.x, r.y)).collect();
+    rects.sort_unstable();
+    assert_eq!(rects, [(0, 0), (300, 600), (900, 100)]);
+    assert_eq!(only(&run).status, RestoreStatus::Success, "{run:#?}");
+}
+
+#[test]
+fn a_snapshot_cannot_ask_for_any_number_of_copies() {
+    let many: Vec<_> = (0..60).map(|n| ("Fir", LEFT, Some(n))).collect();
+    let d = desk(
+        vec![],
+        (1..=60).map(|h| vec![window(h, "Fir", LEFT)]).collect(),
+    );
+    let o = RestoreOptions {
+        settle: Duration::from_millis(1),
+        ..fast()
+    };
+    run(&d, &saved(&many), &o);
+    assert_eq!(starts(&d), 20);
+}
+
+#[test]
+fn an_open_copy_keeps_its_place_and_only_the_other_is_started() {
+    for titles in [["Fir", "Oak"], ["Fir", "Fir"]] {
+        let p = saved(&[(titles[0], LEFT, Some(0)), (titles[1], RIGHT, Some(1))]);
+        // The right one is still open, moved a little since.
+        let d = desk(
+            vec![window(7, titles[1], at(880, 110))],
+            vec![
+                vec![window(8, titles[0], RIGHT)],
+                vec![window(9, titles[0], LEFT)],
+            ],
+        );
+        let run = run(&d, &p, &fast());
+        assert_eq!(starts(&d), 1, "{titles:?}");
+        assert_eq!(places(&d), [(7, RIGHT), (8, LEFT)], "{titles:?}");
+        assert_eq!(only(&run).status, RestoreStatus::Success, "{run:#?}");
+    }
+}
+
+#[test]
+fn an_open_copy_is_not_swapped_for_a_new_one_with_its_old_title() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Oak", RIGHT, Some(1))]);
+    // The open one is where "Oak" was, but shows something else now, and the
+    // new one starts with the title the open one had.
+    let d = desk(
+        vec![window(7, "Elm", RIGHT)],
+        vec![vec![window(8, "Oak", at(50, 50))]],
+    );
+    run(&d, &p, &fast());
+    assert_eq!(places(&d), [(7, RIGHT), (8, LEFT)]);
+    let moved: Vec<isize> = d.placed.borrow().iter().map(|(h, ..)| *h).collect();
+    let far = d
+        .placed
+        .borrow()
+        .iter()
+        .any(|(h, r, _)| *h == 7 && *r == LEFT);
+    assert!(!far, "never moved over, not even for a moment: {moved:?}");
+}
+
+#[test]
+fn everything_open_starts_nothing() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Fir", RIGHT, Some(1))]);
+    let d = desk(
+        vec![window(1, "Fir", RIGHT), window(2, "Fir", LEFT)],
+        vec![vec![window(3, "Fir", LEFT)]],
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 0);
+    assert_eq!(places(&d), [(1, RIGHT), (2, LEFT)]);
+    assert_eq!(only(&run).status, RestoreStatus::Success);
+}
+
+#[test]
+fn a_second_start_that_opens_a_window_in_the_first_process_counts() {
+    // The engine sees windows, not processes: it only matters that one came.
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Fir", RIGHT, Some(1))]);
+    let mut second = window(2, "Fir", at(50, 50));
+    second.process_id = 1;
+    let d = desk(
+        vec![],
+        vec![vec![window(1, "Fir", at(50, 50))], vec![second]],
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 2);
+    assert_eq!(only(&run).status, RestoreStatus::Success, "{run:#?}");
+}
+
+#[test]
+fn a_second_start_that_shows_nothing_ends_and_names_the_missing_window() {
+    let p = saved(&[
+        ("Fir", LEFT, Some(0)),
+        ("Oak", RIGHT, Some(1)),
+        ("Elm", BELOW, Some(2)),
+    ]);
+    let d = desk(
+        vec![],
+        vec![vec![window(1, "Fir", at(50, 50))], vec![], vec![]],
+    );
+    let began = Instant::now();
+    let run = run(&d, &p, &fast());
+    assert!(began.elapsed() < Duration::from_secs(3), "never for ever");
+    assert_eq!(starts(&d), 2, "not tried a third time");
+    let step = only(&run);
+    assert_eq!(step.status, RestoreStatus::PartialSuccess);
+    assert_eq!(step.code, Some("FEWER_WINDOWS"));
+    let m = &step.message;
+    assert!(m.contains("arranged 1 of 3"), "{m}");
+    assert!(m.contains("“Oak”") && m.contains("“Elm”"), "{m}");
+    assert!(!m.contains("“Fir”"), "{m}");
+    assert!(m.contains("started again, but no new window"), "{m}");
+}
+
+#[test]
+fn one_start_that_brings_everything_is_the_only_one() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Oak", RIGHT, Some(1))]);
+    let both = vec![window(1, "Fir", at(50, 50)), window(2, "Oak", at(60, 60))];
+    let d = desk(vec![], vec![both, vec![window(3, "Fir", LEFT)]]);
+    run(&d, &p, &fast());
+    assert_eq!(starts(&d), 1);
+}
+
+#[test]
+fn one_process_with_several_windows_is_started_once() {
+    let p = saved(&[("Fir", LEFT, None), ("Oak", RIGHT, None)]);
+    let d = desk(
+        vec![],
+        vec![
+            vec![window(1, "Fir", at(50, 50))],
+            vec![window(2, "Oak", at(60, 60))],
+        ],
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 1);
+    let m = &only(&run).message;
+    assert!(m.contains("arranged 1 of 2") && m.contains("“Oak”"), "{m}");
+}
+
+#[test]
+fn a_process_with_a_window_open_is_not_started_for_its_other_one() {
+    // Process 0 had two windows, one of them is open; process 1 is closed.
+    let p = saved(&[
+        ("Fir", LEFT, Some(0)),
+        ("Oak", RIGHT, Some(0)),
+        ("Elm", BELOW, Some(1)),
+    ]);
+    let d = desk(
+        vec![window(1, "Fir", LEFT)],
+        vec![
+            vec![window(2, "Elm", at(50, 50))],
+            vec![window(3, "Oak", at(50, 50))],
+        ],
+    );
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 1);
+    assert_eq!(places(&d), [(1, LEFT), (2, BELOW)]);
+    assert!(only(&run).message.contains("“Oak”"), "{run:#?}");
+}
+
+#[test]
+fn a_copy_on_another_virtual_desktop_is_not_started_again() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Oak", RIGHT, Some(1))]);
+    let mut d = desk(
+        vec![window(1, "Fir", LEFT)],
+        vec![vec![window(3, "Oak", at(50, 50))]],
+    );
+    d.other_desktop = vec![window(2, "Oak", RIGHT)];
+    let run = run(&d, &p, &fast());
+    assert_eq!(starts(&d), 0);
+    let m = &only(&run).message;
+    assert!(
+        m.contains("“Oak”") && m.contains("another virtual desktop"),
+        "{m}"
+    );
+}
+
+#[test]
+fn layout_only_and_dry_run_start_nothing() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Oak", RIGHT, Some(1))]);
+    let desk = || {
+        desk(
+            vec![window(1, "Fir", at(20, 20))],
+            vec![vec![window(2, "Oak", at(50, 50))]],
+        )
+    };
+    let d = desk();
+    let o = RestoreOptions {
+        layout_only: true,
+        ..fast()
+    };
+    run(&d, &p, &o);
+    assert_eq!((starts(&d), places(&d)), (0, vec![(1, LEFT)]));
+
+    let d = desk();
+    let o = RestoreOptions {
+        dry_run: true,
+        ..fast()
+    };
+    let r = run(&d, &p, &o);
+    assert_eq!((starts(&d), places(&d)), (0, vec![(1, at(20, 20))]));
+    let m = &only(&r).message;
+    assert!(m.contains("started 1 more time"), "{m}");
+
+    d.open.borrow_mut().clear();
+    let r = run(&d, &p, &o);
+    let m = &only(&r).message;
+    assert!(m.contains("would be started 2 times"), "{m}");
+}
+
+#[test]
+fn cancelling_starts_no_further_copy() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Oak", RIGHT, Some(1))]);
+    let d = desk(vec![], vec![vec![window(1, "Fir", at(50, 50))], vec![]]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let o = RestoreOptions {
+        cancel: Some(cancel.clone()),
+        timeout: Duration::from_secs(60),
+        ..fast()
+    };
+    // Cancelled while the second one is being waited for.
+    let lines = Cell::new(0);
+    let began = Instant::now();
+    let r = restore(&d, &p, &o, &mut |l| {
+        if l.starts_with("starting notes") {
+            lines.set(lines.get() + 1);
+            if lines.get() == 2 {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    });
+    assert_eq!(lines.get(), 2);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(places(&d), [(1, LEFT)]);
+    assert!(only(&r).message.contains("“Oak”"), "{r:#?}");
+}
+
+#[test]
+fn missing_windows_are_told_apart() {
+    let p = saved(&[
+        ("Fir", LEFT, None),
+        ("Fir", RIGHT, None),
+        ("Fir", BELOW, None),
+        ("(hidden)", at(10, 700), None),
+    ]);
+    let d = desk(vec![], vec![vec![window(1, "Fir", LEFT)]]);
+    let run = run(&d, &p, &fast());
+    let m = &only(&run).message;
+    assert!(m.contains("“Fir” (at 900, 100)"), "{m}");
+    assert!(m.contains("“Fir” (at 300, 600)"), "{m}");
+    assert!(m.contains("a window with a hidden title"), "{m}");
+    assert_eq!(DisplayState::Normal, p.windows[0].display_state);
+}

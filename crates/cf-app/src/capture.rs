@@ -12,7 +12,7 @@ use cf_config::{BrowserConfig, CaptureConfig};
 use cf_core::{ApplicationState, CaptureStatus, DisplayState, SnapshotPayload, WindowState};
 
 /// What a private window title is stored as.
-pub const HIDDEN_TITLE: &str = "(hidden)";
+pub use cf_core::HIDDEN_TITLE;
 
 /// Shell / system processes whose windows are never part of a workspace.
 pub(crate) const BUILTIN_EXCLUDED_PROCESSES: &[&str] = &[
@@ -114,6 +114,26 @@ impl<'a> CaptureOptions<'a> {
 }
 
 pub use cf_engine::application_id;
+
+/// Say which windows belonged to which copy of a program that is open more than
+/// once. `processes` has the process of each window, in the same order; the
+/// process ids themselves mean nothing later, so they are not saved.
+fn number_copies(windows: &mut [WindowState], processes: &[u32]) {
+    let mut copies: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    for (w, &process) in windows.iter().zip(processes) {
+        let of_app = copies.entry(w.application_id.clone()).or_default();
+        if !of_app.contains(&process) {
+            of_app.push(process);
+        }
+    }
+    for (w, process) in windows.iter_mut().zip(processes) {
+        let of_app = &copies[&w.application_id];
+        w.process_group = (of_app.len() > 1)
+            .then(|| of_app.iter().position(|p| p == process))
+            .flatten()
+            .map(|n| n as u32);
+    }
+}
 
 pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     let started = Instant::now();
@@ -237,8 +257,10 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                                 monitor_id: w.monitor_id,
                                 rect: w.rect,
                                 display_state,
+                                process_group: None,
                             });
                         }
+                        number_copies(&mut payload.windows, &processes);
                         payload.applications = apps.into_values().collect();
                     }
                     Err(e) => {
@@ -927,6 +949,7 @@ mod tests {
                         height: 600,
                     },
                     display_state: DisplayState::Normal,
+                    process_group: None,
                 }],
                 ..Default::default()
             };
@@ -1040,6 +1063,7 @@ mod tests {
                     monitor_id: None,
                     rect,
                     display_state: DisplayState::Normal,
+                    process_group: None,
                 })
                 .collect(),
             ..Default::default()
@@ -1181,6 +1205,38 @@ mod tests {
     }
 
     #[test]
+    fn windows_say_which_copy_of_a_program_they_belonged_to() {
+        let window = |app: &str| WindowState {
+            application_id: app.into(),
+            title: "Fir".into(),
+            window_class: None,
+            monitor_id: None,
+            rect: cf_core::Rect {
+                x: 0,
+                y: 0,
+                width: 400,
+                height: 300,
+            },
+            display_state: DisplayState::Normal,
+            process_group: None,
+        };
+        // `notes` runs twice, one copy with two windows; `code` runs once.
+        let mut windows = ["notes", "code", "notes", "code", "notes"].map(window);
+        number_copies(&mut windows, &[900, 40, 70, 40, 900]);
+        let groups = windows.each_ref().map(|w| w.process_group);
+        assert_eq!(groups, [Some(0), None, Some(1), None, Some(0)]);
+
+        // Nothing is written for a program with one process, so its snapshots
+        // stay byte for byte what they were.
+        let json = |w: &WindowState| serde_json::to_string(w).unwrap();
+        assert!(!json(&windows[1]).contains("process_group"));
+        // The same desk later, with other process ids, is the same snapshot.
+        let mut later = ["notes", "code", "notes", "code", "notes"].map(window);
+        number_copies(&mut later, &[12, 8, 5000, 8, 12]);
+        assert_eq!(later, windows);
+    }
+
+    #[test]
     fn application_ids_are_lowercase_stems() {
         assert_eq!(
             application_id(r"C:\Program Files\Microsoft VS Code\Code.exe"),
@@ -1212,6 +1268,7 @@ mod tests {
             monitor_id: mon.map(String::from),
             rect: rect(x),
             display_state: DisplayState::Normal,
+            process_group: None,
         };
         let payload = SnapshotPayload {
             monitors: vec![monitor("HI", Some(144)), monitor("LO", Some(96))],
@@ -1345,6 +1402,7 @@ mod tests {
                         height: 600,
                     },
                     display_state: DisplayState::Normal,
+                    process_group: None,
                 })
                 .collect(),
             ..Default::default()

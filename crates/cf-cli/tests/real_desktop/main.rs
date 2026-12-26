@@ -22,6 +22,8 @@ mod check;
 #[cfg(windows)]
 mod desk;
 #[cfg(windows)]
+mod programs;
+#[cfg(windows)]
 mod run;
 
 #[cfg(windows)]

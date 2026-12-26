@@ -104,6 +104,7 @@ impl Budget {
 }
 
 /// How an application that is not running gets started.
+#[derive(Clone)]
 pub(crate) enum LaunchPlan {
     /// Run this executable (the saved path, or the same program in a newer
     /// version folder if the app updated).

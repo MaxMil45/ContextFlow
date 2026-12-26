@@ -652,9 +652,14 @@ started once per missing copy, one after another: the next start waits until the
 windows of the last have settled, and is skipped once as many are open as were
 saved, because some programs open several windows by themselves. A start that
 shows no new window within the timeout is the last one, since a single-instance
-program hands it to the copy that is already running. Windows that were already
-open are paired with their saved places first and keep them. Nothing is started
-again when the program also has a window on another virtual desktop.
+program hands it to the copy that is already running. Known browsers (Chrome and
+Edge) without saved tab state keep all ordinary windows in one process, so they
+count missing windows instead of `process_group`s and pass `--new-window` for
+each additional start; the summary says that tabs were not saved. Without the
+extension, other profiles, installed web apps and private windows can't be told
+apart, so they come back as ordinary windows. Windows that were already open are paired with
+their saved places first and keep them. Nothing is started again when the
+program also has a window on another virtual desktop.
 
 Why each stage is where it is:
 

@@ -90,6 +90,8 @@ pub(crate) struct Fake {
     pub(crate) existing_paths: Option<HashSet<String>>,
     /// Full path of every executable launched.
     pub(crate) launched_paths: RefCell<Vec<String>>,
+    /// Arguments passed to every `launch` call, in order.
+    pub(crate) launched_args: RefCell<Vec<Vec<String>>>,
     /// Everything done, in order: "launch:<app>", "open:<number of urls>"
     /// and "place:<window>".
     pub(crate) events: RefCell<Vec<String>>,
@@ -295,13 +297,14 @@ impl Desktop for Fake {
             .push((application_id(exe), env.to_vec()));
         self.launch(exe, args, cwd)
     }
-    fn launch(&self, exe: &str, _args: &[String], _cwd: Option<&str>) -> Result<u32, String> {
+    fn launch(&self, exe: &str, args: &[String], _cwd: Option<&str>) -> Result<u32, String> {
         let id = application_id(exe);
         if self.launch_fails.contains(&id) {
             return Err("access is denied".into());
         }
         self.launched.borrow_mut().push(id.clone());
         self.launched_paths.borrow_mut().push(exe.to_string());
+        self.launched_args.borrow_mut().push(args.to_vec());
         self.events.borrow_mut().push(format!("launch:{id}"));
         if let Some(starts) = &self.starts {
             let mut starts = starts.borrow_mut();

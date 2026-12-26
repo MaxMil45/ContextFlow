@@ -18,6 +18,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod browsers;
+#[cfg(windows)]
 mod check;
 #[cfg(windows)]
 mod desk;

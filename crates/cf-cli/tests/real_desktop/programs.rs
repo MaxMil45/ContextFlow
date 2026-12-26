@@ -25,24 +25,10 @@ struct Program {
 const NOTEPAD: &[&str] = &[r"C:\Windows\System32\notepad.exe"];
 const PAINT: &[&str] = &[r"C:\Windows\System32\mspaint.exe"];
 const EXPLORER: &[&str] = &[r"C:\Windows\explorer.exe"];
-const EDGE: &[&str] = &[r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"];
-const CHROME: &[&str] = &[
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-];
-/// The runner is thrown away afterwards, so the browser's normal profile is a
-/// throwaway one; it is what a restore opens.
-const BLANK: &[&str] = &[
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--new-window",
-    "about:blank",
-];
-const BROWSER_WINDOW: &str = "Chrome_WidgetWin_1";
 
 /// Not Command Prompt: Windows opens it in Windows Terminal, which the runner
 /// itself runs in, so closing its windows ends the job.
-const PROGRAMS: [Program; 8] = [
+const PROGRAMS: [Program; 4] = [
     Program {
         name: "Notepad, one window",
         app: App::installed("notepad", "Notepad"),
@@ -66,30 +52,6 @@ const PROGRAMS: [Program; 8] = [
         app: App::installed("explorer", "CabinetWClass"),
         exe: EXPLORER,
         starts: &[&[r"{}\Dove Papers"], &[r"{}\Elm Papers"]],
-    },
-    Program {
-        name: "Edge, one window",
-        app: App::installed("msedge", BROWSER_WINDOW),
-        exe: EDGE,
-        starts: &[BLANK],
-    },
-    Program {
-        name: "Edge, two windows",
-        app: App::installed("msedge", BROWSER_WINDOW),
-        exe: EDGE,
-        starts: &[BLANK, BLANK],
-    },
-    Program {
-        name: "Chrome, one window",
-        app: App::installed("chrome", BROWSER_WINDOW),
-        exe: CHROME,
-        starts: &[BLANK],
-    },
-    Program {
-        name: "Chrome, two windows",
-        app: App::installed("chrome", BROWSER_WINDOW),
-        exe: CHROME,
-        starts: &[BLANK, BLANK],
     },
 ];
 
@@ -202,11 +164,12 @@ fn cycle(
     Ok(())
 }
 
-/// The table for the report.
-pub fn all(b: &Bench, cycles: i32) -> String {
+/// The table for the report, and whether every program passed cleanly.
+pub fn all(b: &Bench, cycles: i32) -> (String, bool) {
     let mut table = String::from(
         "| Program | Cycles | Windows expected | Returned | Misplaced | Doubled | What ContextFlow said |\n|---|--:|--:|--:|--:|--:|---|\n",
     );
+    let mut passed = true;
     for p in &PROGRAMS {
         let found = p.exe.iter().map(PathBuf::from).find(|e| e.is_file());
         let mut c = Count::default();
@@ -224,6 +187,14 @@ pub fn all(b: &Bench, cycles: i32) -> String {
                 }
             }
         }
+        if c.cycles != cycles as usize
+            || c.returned != c.expected
+            || c.misplaced > 0
+            || c.doubled > 0
+            || !c.errors.is_empty()
+        {
+            passed = false;
+        }
         c.said.extend(c.errors);
         let row = format!(
             "| {} | {} | {} | {} | {} | {} | {} |",
@@ -238,5 +209,5 @@ pub fn all(b: &Bench, cycles: i32) -> String {
         println!("{row}");
         let _ = writeln!(table, "{row}");
     }
-    table
+    (table, passed)
 }

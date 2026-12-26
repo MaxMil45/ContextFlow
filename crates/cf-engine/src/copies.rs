@@ -56,6 +56,19 @@ pub(crate) fn count(saved: &[&WindowState]) -> usize {
     groups.len().max(1)
 }
 
+/// How many further starts to plan for a cold launch of `app`.
+///
+/// For ordinary programs we count distinct saved processes (`process_group`).
+/// Known browsers without saved tab state keep all ordinary windows in one
+/// process, so `process_group` is always `None` and we count saved windows.
+pub(crate) fn cold_extra_starts(app: &ApplicationState, saved: &[&WindowState]) -> usize {
+    if cf_browser::is_browser(&app.application_id) {
+        saved.len().saturating_sub(1)
+    } else {
+        count(saved) - 1
+    }
+}
+
 /// How many of those processes have none of their windows among `open`.
 pub(crate) fn missing(saved: &[&WindowState], open: &[&DiscoveredWindow]) -> usize {
     if count(saved) < 2 {
@@ -66,6 +79,23 @@ pub(crate) fn missing(saved: &[&WindowState], open: &[&DiscoveredWindow]) -> usi
         .map(|(s, _)| saved[s].process_group)
         .collect();
     count(saved) - there.len()
+}
+
+/// How many additional windows of `app` still need to be started.
+///
+/// Known browsers without saved tab state reuse already-open windows and only
+/// open as many extra windows as are missing. Other programs keep the
+/// `process_group`-based count unchanged.
+pub(crate) fn missing_windows(
+    app: &ApplicationState,
+    saved: &[&WindowState],
+    open: &[&DiscoveredWindow],
+) -> usize {
+    if cf_browser::is_browser(&app.application_id) {
+        saved.len().saturating_sub(open.len())
+    } else {
+        missing(saved, open)
+    }
 }
 
 /// Which open window goes to which saved place, as [`pairing::pair`] says, but
@@ -100,21 +130,43 @@ pub(crate) fn pair(
     pairs
 }
 
+/// Arguments to pass when launching `app`.
+///
+/// Known browsers get `--new-window` when asked to open an additional window
+/// (so an already-running browser explicitly opens a separate window instead of
+/// reusing one); every other program keeps its saved arguments unchanged.
+pub(crate) fn launch_args(app: &ApplicationState, extra_window: bool) -> Vec<String> {
+    let mut args = app.launch_arguments.clone();
+    if extra_window
+        && cf_browser::is_browser(&app.application_id)
+        && !args.iter().any(|a| a == "--new-window")
+    {
+        args.push("--new-window".to_string());
+    }
+    args
+}
+
 /// Start `app` as planned, with the workspace's environment if it may have it.
+/// `extra_window` is `true` when starting an additional window after the
+/// program is already running.
 pub(crate) fn start(
     desktop: &dyn Desktop,
     app: &ApplicationState,
     plan: &LaunchPlan,
+    extra_window: bool,
     opts: &RestoreOptions,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     log(&format!("starting {}", app.application_id));
     let env = opts.env.as_pairs();
     let send_env = !env.is_empty() && is_env_target(app);
-    let (args, dir) = (&app.launch_arguments, app.working_directory.as_deref());
+    let args = launch_args(app, extra_window);
+    let dir = app.working_directory.as_deref();
     match plan {
-        LaunchPlan::Exe(exe) if send_env => desktop.launch_with_env(exe, args, dir, &env).map(drop),
-        LaunchPlan::Exe(exe) => desktop.launch(exe, args, dir).map(drop),
+        LaunchPlan::Exe(exe) if send_env => {
+            desktop.launch_with_env(exe, &args, dir, &env).map(drop)
+        }
+        LaunchPlan::Exe(exe) => desktop.launch(exe, &args, dir).map(drop),
         LaunchPlan::Packaged(id) => {
             if send_env {
                 log(&format!(

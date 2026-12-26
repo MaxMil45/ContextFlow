@@ -92,7 +92,7 @@ impl<'a> Pending<'a> {
         if c.left == 0 || self.last_count >= self.saved.len() {
             return false;
         }
-        if let Err(e) = copies::start(desktop, self.app, &c.plan, opts, log) {
+        if let Err(e) = copies::start(desktop, self.app, &c.plan, true, opts, log) {
             c.left = 0;
             self.notes.push(format!("could not start it again: {e}"));
             return false;
@@ -713,6 +713,14 @@ fn finish(
             "the windows opened but could not be moved".into(),
         );
     }
+    let plain_browser_note = (cf_browser::is_browser(&app_id) && p.tabs.is_none() && placed > 0)
+        .then_some("its tabs were not saved because the ContextFlow extension wasn't connected");
+    let with_note = |mut message: String| {
+        if let Some(note) = plain_browser_note {
+            message = format!("{message}; {note}");
+        }
+        message
+    };
     if !stuck.is_empty() || placed < total {
         let mut message = format!("arranged {placed} of {total} saved window(s)");
         if !stuck.is_empty() {
@@ -733,12 +741,12 @@ fn finish(
         return report(
             RestoreStatus::PartialSuccess,
             Some("FEWER_WINDOWS"),
-            message,
+            with_note(message),
         );
     }
     report(
         RestoreStatus::Success,
         None,
-        format!("{how}; {placed} window(s) arranged"),
+        with_note(format!("{how}; {placed} window(s) arranged")),
     )
 }

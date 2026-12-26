@@ -89,7 +89,10 @@ pub fn look(apps: &[&App]) -> Vec<Seen> {
     unsafe {
         EnumWindows(Some(collect), &mut handles as *mut Vec<HWND> as LPARAM);
         for hwnd in handles {
-            if IsWindowVisible(hwnd) == 0 {
+            if IsWindowVisible(hwnd) == 0
+                || !GetWindow(hwnd, GW_OWNER).is_null()
+                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0
+            {
                 continue;
             }
             let mut pid = 0;

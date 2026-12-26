@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use cf_core::Rect;
 
 use crate::app::{App, DESK, TWICE};
+use crate::browsers;
 use crate::check::{compare, compare_places, off_by, tolerance, Verdict};
 use crate::desk::{self, look, Seen, State};
 use crate::programs;
@@ -661,10 +662,12 @@ pub fn all() -> i32 {
         "desk" => desk_part(&b, cycles, &mut report),
         "copies" => copies_part(&b, cycles, &mut report),
         "programs" => {
-            report.push_str(&programs::all(&b, cycles.min(5)));
-            true
+            let (table, ok) = programs::all(&b, cycles.min(5));
+            report.push_str(&table);
+            ok
         }
-        _ => panic!("CONTEXTFLOW_REAL_DESKTOP_PART must be desk, copies or programs"),
+        "browsers" => browsers::all(&b, cycles.min(10), &mut report),
+        _ => panic!("CONTEXTFLOW_REAL_DESKTOP_PART must be desk, copies, programs or browsers"),
     };
     write_report(&b.out, &report);
     i32::from(!passed)

@@ -416,6 +416,11 @@ fn missing_app_is_reported_and_others_still_restore() {
     let chrome = step(&result, "chrome");
     assert_eq!(chrome.status, RestoreStatus::Failed);
     assert_eq!(chrome.code, Some("EXE_NOT_FOUND"));
+    assert!(chrome.message.contains("Install it again"), "what to do");
+    let order: Vec<&str> = (result.steps.iter())
+        .map(|s| s.application_id.as_str())
+        .collect();
+    assert_eq!(order, ["chrome", "code", "notes"], "the failure leads");
     assert_eq!(step(&result, "code").status, RestoreStatus::Success);
     assert_eq!(step(&result, "notes").status, RestoreStatus::Success);
     assert_eq!(result.overall, RestoreStatus::PartialSuccess);
@@ -1229,6 +1234,39 @@ fn per_app_settle_hint_shortens_wait_for_steady_apps() {
         .map(|o| (o.application_id.as_str(), o.status))
         .collect();
     assert_eq!(settles, [("notepad", "settled_early")]);
+}
+
+/// The learned wait is only for when every saved window is there. A second
+/// window that takes longer than usual is waited for as if nothing had been
+/// learned, and put in place.
+#[test]
+fn a_learned_wait_does_not_leave_a_slower_second_window_behind() {
+    let p = SnapshotPayload {
+        applications: vec![app("notepad")],
+        windows: vec![
+            saved_window("notepad", "Plan", r(10, 10, 600, 400), "M1"),
+            saved_window("notepad", "Ideas", r(700, 10, 500, 300), "M1"),
+        ],
+        ..Default::default()
+    };
+    let later = std::time::Instant::now() + Duration::from_millis(300);
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        on_launch: vec![("notepad".into(), vec![open_window(1, "notepad", "Plan")])],
+        late: RefCell::new(vec![(later, open_window(2, "notepad", "Ideas"))]),
+        place_moves: true,
+        ..Default::default()
+    };
+    let opts = RestoreOptions {
+        timeout: Duration::from_secs(10),
+        settle: Duration::from_millis(1500),
+        app_settle: [("notepad".to_string(), Duration::from_millis(40))].into(),
+        ..Default::default()
+    };
+    let result = run(&d, &p, &opts);
+    assert_eq!(result.overall, RestoreStatus::Success, "{result:#?}");
+    let ideas = (2, r(700, 10, 500, 300), DisplayState::Normal);
+    assert!(d.placed.borrow().contains(&ideas));
 }
 
 // ------------------------------------------------- stacking order and focus

@@ -53,19 +53,23 @@ fn parse_args() -> Result<Args> {
 }
 
 fn report(summary: &RestoreSummary) -> Option<String> {
-    if summary.problems.is_empty() {
-        return None;
-    }
+    let what = cf_app::service::what_needs_you(summary)?;
     let problems: Vec<String> = summary
         .problems
         .iter()
         .map(|p| format!("• {}: {}", p.subject, p.message))
         .collect();
-    Some(format!(
-        "'{}' was restored, but some things need your attention:\n\n{}",
+    let mut text = format!(
+        "'{}': {what}.\n\n{}",
         summary.workspace,
         problems.join("\n")
-    ))
+    );
+    if summary.steps.iter().any(|s| s.status == "failed") {
+        text.push_str(
+            "\n\nThen open this shortcut again. Programs that are already open stay as they are.",
+        );
+    }
+    Some(text)
 }
 
 fn run() -> Result<Option<String>> {
@@ -124,5 +128,35 @@ fn main() {
                 true,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cf_ipc::{Problem, Step};
+
+    #[test]
+    fn the_message_starts_with_what_failed_and_ends_with_what_to_do() {
+        let mut s = RestoreSummary {
+            workspace: "Focus".into(),
+            ..Default::default()
+        };
+        assert_eq!(report(&s), None, "nothing to say when all went well");
+        s.steps.push(Step {
+            application: "code".into(),
+            status: "failed".into(),
+            message: "it was not found. Install it again".into(),
+        });
+        s.problems.push(Problem {
+            subject: "code".into(),
+            message: "it was not found. Install it again".into(),
+        });
+        assert_eq!(
+            report(&s).unwrap(),
+            "'Focus': code didn't come back.\n\n\
+             • code: it was not found. Install it again\n\n\
+             Then open this shortcut again. Programs that are already open stay as they are."
+        );
     }
 }

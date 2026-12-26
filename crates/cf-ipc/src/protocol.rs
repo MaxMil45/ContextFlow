@@ -190,7 +190,7 @@ pub struct RestoreSummary {
     /// The overall result: `success`, `partial_success`, `failed`, ...
     #[serde(default)]
     pub overall: String,
-    /// One line per application, in the order they were restored.
+    /// One line per application; those that need the user come first.
     #[serde(default)]
     pub steps: Vec<Step>,
     /// What happened to the workspace that was left, if there was one.

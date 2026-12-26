@@ -6,7 +6,7 @@ use anyhow::{bail, Context as _, Result};
 
 use cf_app::session::{self, Paths, RestoreArgs, RestoreBusy};
 use cf_app::{icons, shortcut};
-use cf_ipc::{RequestBody, ResponseBody, RestoreRequest, RestoreSummary};
+use cf_ipc::{RequestBody, ResponseBody, RestoreRequest, RestoreSummary, Step};
 use cf_storage::Database;
 
 use super::util::{latest, normalize_app_names};
@@ -57,6 +57,9 @@ pub(crate) fn restore_cmd(
                 &cfg.capture.normalized_always_on(),
             );
         }
+        for s in summary.steps.iter().filter(|s| needs_you(s)) {
+            println!("{}", step_line(s));
+        }
         return print_summary(&summary);
     }
 
@@ -81,7 +84,7 @@ pub(crate) fn restore_cmd(
     match reply {
         ResponseBody::Restored(summary) => {
             super::util::print_log(&summary.log);
-            println!("Restored '{}' v{}", summary.workspace, summary.version);
+            println!("{}", headline(&summary, opts.version));
             print_summary(&summary)
         }
         ResponseBody::Busy => Err(RestoreBusy.into()),
@@ -90,7 +93,46 @@ pub(crate) fn restore_cmd(
     }
 }
 
-/// Everything after the headline, the same wherever the restore ran.
+fn needs_you(step: &Step) -> bool {
+    !matches!(step.status.as_str(), "success" | "skipped")
+}
+
+fn step_line(s: &Step) -> String {
+    let mark = match s.status.as_str() {
+        "success" => "ok     ",
+        "partial_success" => "partial",
+        "failed" => "FAILED ",
+        "skipped" => "skipped",
+        _ => "ACTION ",
+    };
+    format!("  {mark} {:<22} {}", s.application, s.message)
+}
+
+/// The first thing said about a finished restore: that all is back, or what
+/// isn't, why, and what to do next. `pinned` is the version that was asked for.
+fn headline(summary: &RestoreSummary, pinned: Option<u32>) -> String {
+    let name = &summary.workspace;
+    let Some(what) = cf_app::service::what_needs_you(summary) else {
+        return format!("Restored '{name}' v{}", summary.version);
+    };
+    let mut lines = vec![format!("'{name}' v{}: {what}", summary.version)];
+    lines.extend(summary.steps.iter().filter(|s| needs_you(s)).map(step_line));
+    let failed: Vec<&str> = (summary.steps.iter())
+        .filter(|s| s.status == "failed")
+        .map(|s| s.application.as_str())
+        .collect();
+    if !failed.is_empty() {
+        let version = pinned.map_or(String::new(), |v| format!(" --version {v}"));
+        lines.push(format!(
+            "  Next: fix that, then run `contextflow restore \"{name}\"{version} --only \"{}\"`",
+            failed.join(",")
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Everything after the headline and the steps that need the user, the same
+/// wherever the restore ran.
 fn print_summary(summary: &RestoreSummary) -> Result<()> {
     if let Some(left) = &summary.left {
         match (left.version, &left.not_saved) {
@@ -112,15 +154,8 @@ fn print_summary(summary: &RestoreSummary) -> Result<()> {
     if let Some(note) = &summary.note {
         println!("Your note: {note}");
     }
-    for s in &summary.steps {
-        let mark = match s.status.as_str() {
-            "success" => "ok     ",
-            "partial_success" => "partial",
-            "failed" => "FAILED ",
-            "skipped" => "skipped",
-            _ => "ACTION ",
-        };
-        println!("  {mark} {:<22} {}", s.application, s.message);
+    for s in summary.steps.iter().filter(|s| !needs_you(s)) {
+        println!("{}", step_line(s));
     }
     if summary.steps.is_empty() {
         println!("  nothing to restore (no applications in this snapshot match)");
@@ -216,5 +251,64 @@ pub(crate) fn shortcut_cmd(
             Ok(())
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cf_ipc::Problem;
+
+    fn summary(steps: &[(&str, &str, &str)]) -> RestoreSummary {
+        let mut s = RestoreSummary {
+            workspace: "Focus".into(),
+            version: 3,
+            ..Default::default()
+        };
+        for (application, status, message) in steps {
+            let step = Step {
+                application: application.to_string(),
+                status: status.to_string(),
+                message: message.to_string(),
+            };
+            if needs_you(&step) {
+                s.problems.push(Problem {
+                    subject: step.application.clone(),
+                    message: step.message.clone(),
+                });
+            }
+            s.steps.push(step);
+        }
+        s
+    }
+
+    #[test]
+    fn a_restore_that_worked_just_says_so() {
+        let s = summary(&[("code", "success", "started")]);
+        assert_eq!(headline(&s, None), "Restored 'Focus' v3");
+    }
+
+    #[test]
+    fn the_result_starts_with_what_failed_and_what_to_do_next() {
+        let s = summary(&[
+            ("chrome", "failed", "it was not found. Install it again"),
+            ("notes", "partial_success", "arranged 1 of 2"),
+            ("code", "success", "started"),
+        ]);
+        let text = headline(&s, None);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "'Focus' v3: chrome didn't come back; notes needs your attention"
+        );
+        assert!(lines[1].contains("FAILED") && lines[1].contains("Install it again"));
+        assert!(lines[2].contains("partial") && lines[2].contains("arranged 1 of 2"));
+        assert_eq!(
+            lines[3],
+            "  Next: fix that, then run `contextflow restore \"Focus\" --only \"chrome\"`"
+        );
+        assert_eq!(lines.len(), 4, "what went well comes later: {text}");
+        // Trying again keeps to the version that was asked for.
+        assert!(headline(&s, Some(3)).contains("--version 3 --only"));
     }
 }

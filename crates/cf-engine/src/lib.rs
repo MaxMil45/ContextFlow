@@ -91,6 +91,11 @@ pub struct RestoreOptions {
     /// Opt-in: reopen saved Microsoft Office (Word, Excel, PowerPoint)
     /// documents instead of launching the bare app. Off by default.
     pub office_documents: bool,
+    /// Saved windows that are known to be still open: (index in
+    /// `SnapshotPayload::windows`, window handle). They go back to their own
+    /// places before the rest is matched by title and position. The caller
+    /// must have checked that each handle is still the window that was saved.
+    pub same_windows: Vec<(usize, isize)>,
 }
 
 impl Default for RestoreOptions {
@@ -109,6 +114,7 @@ impl Default for RestoreOptions {
             layout_only: false,
             no_focus: false,
             office_documents: false,
+            same_windows: Vec::new(),
         }
     }
 }
@@ -307,6 +313,15 @@ pub fn restore(
 
         let tabs = browser::tab_state(app);
         let folders = editors::editor_work(app, desktop, opts);
+        // The title of an editor or Explorer window says what is open in it, so
+        // one that shows something else by now is not the saved one any more.
+        let kept = copies::still_open(
+            payload,
+            app,
+            &opts.same_windows,
+            &baseline_windows,
+            folders.is_some(),
+        );
 
         // A running app is only repositioned. If it has no window on this
         // desktop but is already open on another virtual desktop, leave it
@@ -383,7 +398,7 @@ pub fn restore(
             let open: Vec<&DiscoveredWindow> = (baseline_windows.iter())
                 .filter(|w| existing.contains(&w.hwnd))
                 .collect();
-            match copies::missing_windows(app, &saved, &open) {
+            match copies::missing_windows(app, &saved, &open, &kept) {
                 0 => None,
                 _ if on_other_desktops(app) > 0 => {
                     notes.push(
@@ -442,7 +457,9 @@ pub fn restore(
         }
 
         if opts.layout_only {
-            waiting.apps.push(Pending::new(app, saved, existing, false));
+            let mut pending = Pending::new(app, saved, existing, false);
+            pending.kept = kept;
+            waiting.apps.push(pending);
             continue;
         }
 
@@ -495,6 +512,7 @@ pub fn restore(
             }),
             (None, None, None) => {
                 let mut pending = Pending::new(app, saved, existing, false);
+                pending.kept = kept;
                 pending.notes = notes;
                 pending.copies = again;
                 waiting.apps.push(pending);
@@ -505,6 +523,7 @@ pub fn restore(
                 baseline: existing,
                 tabs,
                 folders,
+                kept,
             }),
         }
     }
@@ -619,6 +638,7 @@ pub fn restore(
                             f,
                             &w.saved,
                             &current_titles,
+                            &w.kept,
                             &[],
                             opts,
                         );
@@ -644,6 +664,7 @@ pub fn restore(
             jobs: jobs.into(),
             active: None,
             out,
+            kept: w.kept,
         };
         if seq.start_next(desktop, &budget, log) {
             waiting.sequences.push(seq);
@@ -678,7 +699,7 @@ pub fn restore(
                     &[]
                 };
                 let (jobs, out) =
-                    editors::plan_windows(desktop, d.app, &d.exe, f, &d.saved, &[], env, opts);
+                    editors::plan_windows(desktop, d.app, &d.exe, f, &d.saved, &[], &[], env, opts);
                 (jobs, out, f.wording)
             }
         };
@@ -693,6 +714,7 @@ pub fn restore(
             jobs: jobs.into(),
             active: None,
             out,
+            kept: Vec::new(),
         };
         if seq.start_next(desktop, &budget, log) {
             waiting.sequences.push(seq);

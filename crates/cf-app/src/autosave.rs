@@ -142,11 +142,11 @@ pub(crate) fn open_on_entry(db: &Database, workspace: ContextId) -> Option<HashS
 /// in a program that stays, what those windows had open (a browser window's
 /// tabs, an editor window's folder). `ids` are the captured windows' handles
 /// and process ids, in the order of `captured.windows`
-/// ([`capture::CaptureResult::window_ids`]). (With window capture switched
+/// ([`capture::CaptureResult::window_ids`]), and stay so. (With window capture switched
 /// off, capture finds no programs at all, so there is nothing to take out.)
 pub fn leave_out_foreign(
     captured: &mut SnapshotPayload,
-    ids: &[(isize, u32)],
+    ids: &mut Vec<(isize, u32)>,
     foreign: HashSet<OpenWindow>,
 ) {
     // Without the ids of every window, they can't be told apart: keep all.
@@ -158,10 +158,9 @@ pub fn leave_out_foreign(
     // in that same order, under the window's title.
     let mut by_title: HashMap<(String, String), Vec<bool>> = HashMap::new();
     let mut dropped_apps: HashSet<String> = HashSet::new();
-    let mut i = 0;
+    let mut was = std::mem::take(ids).into_iter();
     captured.windows.retain(|w| {
-        let (hwnd, pid) = ids[i];
-        i += 1;
+        let (hwnd, pid) = was.next().expect("as many ids as windows");
         let out = foreign.contains(&(hwnd, pid, w.application_id.clone()));
         by_title
             .entry((w.application_id.clone(), w.title.clone()))
@@ -169,6 +168,8 @@ pub fn leave_out_foreign(
             .push(out);
         if out {
             dropped_apps.insert(w.application_id.clone());
+        } else {
+            ids.push((hwnd, pid));
         }
         !out
     });
@@ -569,7 +570,7 @@ fn save_inner(
     }
     leave_out_foreign(
         &mut result.payload,
-        &result.window_ids,
+        &mut result.window_ids,
         open_on_entry(db, prev.id).unwrap_or_default(),
     );
     // After that, because these are the workspace's own tabs.
@@ -603,6 +604,10 @@ fn save_inner(
             out.note = Some("None of its programs were open, so the last save was kept.".into());
         }
         Decision::Unchanged => {
+            if let Some(s) = &previous {
+                let windows = &result.payload.windows;
+                crate::same_windows::remember_again(db, s, windows, &result.window_ids);
+            }
             out.note = Some("Nothing had changed since its last save.".into());
         }
         Decision::NothingTracked => {
@@ -634,6 +639,7 @@ fn save_inner(
             ) {
                 Ok(snap) => {
                     out.saved_version = Some(snap.version);
+                    crate::same_windows::remember(db, snap.id, &result.window_ids);
                     if set_aside {
                         out.note = Some(
                             "Much of it was closed, so this save is only kept in its history."
@@ -925,7 +931,7 @@ mod tests {
             &["code", "chrome"],
             vec![window("code", 0, "B"), window("chrome", 10, "A's tabs")],
         );
-        leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(2, "chrome")]));
+        leave_out_foreign(&mut captured, &mut ids(&[1, 2]), set(&[w(2, "chrome")]));
         assert_eq!(captured.applications, vec![app("code")]);
         assert_eq!(captured.windows, vec![window("code", 0, "B")]);
     }
@@ -941,7 +947,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        leave_out_foreign(&mut captured, &ids(&[1, 2, 3]), set(&[w(2, "chrome")]));
+        leave_out_foreign(&mut captured, &mut ids(&[1, 2, 3]), set(&[w(2, "chrome")]));
         assert_eq!(
             captured.windows,
             vec![window("code", 0, "B"), window("chrome", 20, "B's tabs")]
@@ -957,7 +963,7 @@ mod tests {
             windows: vec![window("chrome", 0, hidden), window("chrome", 10, hidden)],
             ..Default::default()
         };
-        leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(1, "chrome")]));
+        leave_out_foreign(&mut captured, &mut ids(&[1, 2]), set(&[w(1, "chrome")]));
         assert_eq!(captured.windows, vec![window("chrome", 10, hidden)]);
         assert_eq!(saved_titles(&captured.applications[0]).len(), 1);
 
@@ -968,7 +974,7 @@ mod tests {
             windows: vec![window("chrome", 0, hidden), window("chrome", 10, hidden)],
             ..Default::default()
         };
-        leave_out_foreign(&mut captured, &ids(&[1, 2]), set(&[w(1, "chrome")]));
+        leave_out_foreign(&mut captured, &mut ids(&[1, 2]), set(&[w(1, "chrome")]));
         assert_eq!(saved_titles(&captured.applications[0]).len(), 1);
     }
 
@@ -977,10 +983,10 @@ mod tests {
         let mut captured = payload(&["chrome"], vec![window("chrome", 0, "tabs")]);
         let before = captured.clone();
         // Same handle and program, another process: a new window.
-        leave_out_foreign(&mut captured, &[(1, 999)], set(&[w(1, "chrome")]));
+        leave_out_foreign(&mut captured, &mut vec![(1, 999)], set(&[w(1, "chrome")]));
         assert_eq!(captured, before);
         // Same handle and process, another program.
-        leave_out_foreign(&mut captured, &ids(&[1]), set(&[w(1, "code")]));
+        leave_out_foreign(&mut captured, &mut ids(&[1]), set(&[w(1, "code")]));
         assert_eq!(captured, before);
     }
 
@@ -988,7 +994,7 @@ mod tests {
     fn without_an_id_for_every_window_nothing_is_left_out() {
         let mut captured = payload(&["chrome"], vec![window("chrome", 0, "tabs")]);
         let before = captured.clone();
-        leave_out_foreign(&mut captured, &[], set(&[w(1, "chrome")]));
+        leave_out_foreign(&mut captured, &mut Vec::new(), set(&[w(1, "chrome")]));
         assert_eq!(captured, before);
     }
 
@@ -1041,6 +1047,7 @@ mod tests {
             warnings: Vec::new(),
             browser_tabs: Vec::new(),
             excluded_windows: 0,
+            excluded_apps: Vec::new(),
             minimized_windows: 0,
             windows_failed: false,
             window_ids: vec![(1, 100), (2, 200)],
@@ -1101,6 +1108,7 @@ mod tests {
                 warnings: Vec::new(),
                 browser_tabs: Vec::new(),
                 excluded_windows: 0,
+                excluded_apps: Vec::new(),
                 minimized_windows: 0,
                 windows_failed: false,
                 window_ids: vec![(1, 100)],
@@ -1163,6 +1171,7 @@ mod tests {
             warnings: Vec::new(),
             browser_tabs: Vec::new(),
             excluded_windows: 0,
+            excluded_apps: Vec::new(),
             minimized_windows: 0,
             windows_failed: false,
             window_ids: (1..).zip(100..).take(apps.len()).collect(),

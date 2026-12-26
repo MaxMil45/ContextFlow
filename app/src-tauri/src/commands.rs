@@ -626,22 +626,46 @@ pub async fn delete_snapshot(
     .await
 }
 
-/// Delete every version of a workspace except the newest and a pinned one, and
-/// return the versions that were deleted. For clearing out test saves.
+/// The rule behind "Delete older versions": of the versions saved by hand only
+/// the newest stays. Pinned ones, the newest automatic saves and the newest for
+/// each set of screens stay whatever the rule says.
+const DELETE_OLDER: RetentionPolicy = RetentionPolicy {
+    keep_last: Some(1),
+    max_age: None,
+};
+
+/// Which versions "Delete older versions" would delete, and which it keeps and
+/// why. Changes nothing.
+#[tauri::command]
+pub async fn preview_delete_old_snapshots(
+    state: State<'_, AppState>,
+    workspace: String,
+) -> CmdResult<OldVersions> {
+    let path = state.paths.db.clone();
+    blocking(move || {
+        let db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        Ok(db
+            .retention_review(ctx.id, &DELETE_OLDER, Utc::now())?
+            .into())
+    })
+    .await
+}
+
+/// Delete the older versions of a workspace the user was shown (`versions`, from
+/// [`preview_delete_old_snapshots`]) and return the ones that were deleted. One
+/// that has to be kept by now, such as one pinned since, stays.
 #[tauri::command]
 pub async fn delete_old_snapshots(
     state: State<'_, AppState>,
     workspace: String,
+    versions: Vec<u32>,
 ) -> CmdResult<Vec<u32>> {
     let path = state.paths.db.clone();
     blocking(move || {
         let mut db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
-        let policy = RetentionPolicy {
-            keep_last: Some(1),
-            max_age: None,
-        };
-        Ok(db.prune(ctx.id, &policy, Utc::now())?)
+        Ok(db.prune_within(ctx.id, &DELETE_OLDER, Utc::now(), Some(&versions))?)
     })
     .await
 }

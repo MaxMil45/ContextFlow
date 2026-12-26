@@ -140,3 +140,56 @@ fn explorer_opens_only_the_folders_that_are_not_open() {
     let placed = d.placed.borrow();
     assert!(placed.contains(&(2, r(900, 0, 900, 700), DisplayState::Normal)));
 }
+
+/// Two Explorer windows with the same name that were dragged across each other
+/// go back to their own places. One that shows another folder by now isn't the
+/// saved one any more: it is matched as before.
+#[test]
+fn a_known_explorer_window_goes_back_only_while_it_shows_the_same_folder() {
+    use cf_detect::{State as ExplorerState, Window as FolderWindow};
+    let (left, right) = (r(0, 0, 900, 700), r(900, 0, 900, 700));
+    let folder = |path: &str| FolderWindow {
+        window_title: "Docs".into(),
+        name: Some("Docs".into()),
+        path: Some(path.into()),
+        tabs: Vec::new(),
+    };
+    let mut a = app("explorer");
+    a.adapter_id = Some("explorer".into());
+    a.adapter_state = ExplorerState {
+        schema_version: 1,
+        windows: vec![folder(r"C:\A\Docs"), folder(r"C:\B\Docs")],
+    }
+    .to_value();
+    let payload = SnapshotPayload {
+        applications: vec![a],
+        windows: vec![
+            saved_window("explorer", "Docs", left, "M1"),
+            saved_window("explorer", "Docs", right, "M1"),
+        ],
+        ..Default::default()
+    };
+    let at = |hwnd, title: &str, rect| cf_windows::DiscoveredWindow {
+        rect,
+        ..open_window(hwnd, "explorer", title)
+    };
+    let known = RestoreOptions {
+        same_windows: vec![(0, 1), (1, 2)],
+        ..fast()
+    };
+    let end = |first: &str| {
+        let d = Fake {
+            monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+            open: RefCell::new(vec![at(1, first, right), at(2, "Docs", left)]),
+            place_moves: true,
+            ..Default::default()
+        };
+        run(&d, &payload, &known);
+        assert!(d.app_window_opens.borrow().is_empty());
+        let open = d.open.borrow();
+        (open[0].rect, open[1].rect)
+    };
+    assert_eq!(end("Docs"), (left, right));
+    // Window 2 is known, so window 1 gets the place that is left.
+    assert_eq!(end("Music"), (left, right));
+}

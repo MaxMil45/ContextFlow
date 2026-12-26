@@ -111,6 +111,8 @@ pub(crate) fn import(db: &mut Database, file: &Path, rename: Option<&str>) -> Re
         maintenance::import_file(db, file, rename, passphrase.as_deref()).map_err(|e| {
             if e.is::<cf_app::seal::PassphraseRequired>() {
                 anyhow::anyhow!("{e}: set CONTEXTFLOW_PASSPHRASE and run the import again")
+            } else if format!("{e:#}").contains("already exists") {
+                anyhow::anyhow!("{e:#}. A file with one workspace can also be imported under another name with --as")
             } else {
                 e
             }

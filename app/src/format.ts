@@ -53,6 +53,21 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** "v1, v2 and v5", with runs of three or more as "v1–v97". Oldest first. */
+export function versionList(versions: number[]): string {
+  const sorted = [...versions].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length; ) {
+    let end = i;
+    while (sorted[end + 1] === sorted[i]! + (end + 1 - i)) end++;
+    if (end - i >= 2) parts.push(`v${sorted[i]}–v${sorted[end]}`);
+    else for (let j = i; j <= end; j++) parts.push(`v${sorted[j]}`);
+    i = end + 1;
+  }
+  const last = parts.pop() ?? "";
+  return parts.length ? `${parts.join(", ")} and ${last}` : last;
+}
+
 /** "412 MB", "1.3 GB". */
 export function formatBytes(bytes: number): string {
   const mb = bytes / (1024 * 1024);

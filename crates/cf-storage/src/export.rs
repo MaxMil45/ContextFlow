@@ -233,10 +233,10 @@ impl Database {
             match res {
                 Ok(_) => {}
                 Err(e) if is_unique_violation(&e) => {
-                    let msg = format!("a workspace named '{name}' already exists");
-                    return Err(StorageError::Conflict(format!(
-                        "{msg}; import it under another name with --as"
-                    )));
+                    let msg = format!(
+                        "a workspace named '{name}' already exists, so nothing was imported. Rename that one, then import again"
+                    );
+                    return Err(StorageError::Conflict(msg));
                 }
                 Err(e) => return Err(e.into()),
             }

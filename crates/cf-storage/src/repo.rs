@@ -100,6 +100,33 @@ pub struct RetentionPolicy {
     pub max_age: Option<chrono::TimeDelta>,
 }
 
+impl RetentionPolicy {
+    /// Whether a rule keeps a version saved by hand: it goes only if it is
+    /// outside every rule that is set. `rank` counts from the newest, 0.
+    fn keeps(&self, rank: usize, created_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        let recent = self.keep_last.map(|n| rank < n as usize);
+        let young = self.max_age.map(|age| created_at >= now - age);
+        match (recent, young) {
+            (None, None) => true,
+            (a, b) => a == Some(true) || b == Some(true),
+        }
+    }
+}
+
+/// Why [`Database::retention_review`] keeps a version. The first that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeptBecause {
+    /// The one a restore uses when none is pinned.
+    Newest,
+    Pinned,
+    /// One of the newest [`AUTO_SAVES_KEPT`] automatic saves.
+    RecentAutoSave,
+    /// Saved by hand, and the policy keeps it.
+    Rules,
+    /// The newest one saved with that set of screens.
+    DisplaySetup,
+}
+
 impl IntegrityReport {
     pub fn ok(&self) -> bool {
         self.payload_parses && self.stored_hash == self.computed_hash
@@ -1268,6 +1295,22 @@ impl Database {
         policy: &RetentionPolicy,
         now: DateTime<Utc>,
     ) -> Result<Vec<SnapshotSummary>> {
+        let all = self.retention_review(context_id, policy, now)?;
+        Ok(all
+            .into_iter()
+            .filter(|(_, kept)| kept.is_none())
+            .map(|(s, _)| s)
+            .collect())
+    }
+
+    /// Every snapshot, newest first, with the reason `policy` keeps it, or
+    /// `None` if it would be pruned.
+    pub fn retention_review(
+        &self,
+        context_id: ContextId,
+        policy: &RetentionPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(SnapshotSummary, Option<KeptBecause>)>> {
         let (pinned, newest, autos, layouts, all) = with_read_tx(&self.conn, |_| {
             let pinned = self.pinned_version(context_id)?;
             let newest = self.newest_version(context_id)?;
@@ -1292,27 +1335,26 @@ impl Database {
             *rank += 1;
             // Always kept: the latest snapshot, the pinned one and the newest
             // layout for each display setup.
-            let version = Some(s.version);
-            if version == newest || version == pinned || layouts.contains(&s.version) {
-                continue;
-            }
+            //
             // Auto-saves are capped strictly by count: the newest
             // AUTO_SAVES_KEPT auto-saves survive regardless of `max_age`, and
             // older auto-saves beyond the cap are pruned even without rules.
             // (Latest and pinned auto-saves still occupy their rank slot.)
-            let prune = if is_auto {
-                this_rank >= AUTO_SAVES_KEPT
+            let version = Some(s.version);
+            let kept = if version == newest {
+                Some(KeptBecause::Newest)
+            } else if version == pinned {
+                Some(KeptBecause::Pinned)
+            } else if is_auto && this_rank < AUTO_SAVES_KEPT {
+                Some(KeptBecause::RecentAutoSave)
+            } else if !is_auto && policy.keeps(this_rank, s.created_at, now) {
+                Some(KeptBecause::Rules)
+            } else if layouts.contains(&s.version) {
+                Some(KeptBecause::DisplaySetup)
             } else {
-                if policy.keep_last.is_none() && policy.max_age.is_none() {
-                    continue;
-                }
-                let outside_count = policy.keep_last.map(|n| this_rank >= n as usize);
-                let too_old = policy.max_age.map(|age| s.created_at < now - age);
-                [outside_count, too_old].into_iter().flatten().all(|b| b)
+                None
             };
-            if prune {
-                out.push(s);
-            }
+            out.push((s, kept));
         }
         Ok(out)
     }

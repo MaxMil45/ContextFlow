@@ -5,7 +5,8 @@ use rusqlite::Connection;
 
 use cf_core::{hash, CaptureStatus, DisplayState, MonitorInfo, Rect, SnapshotPayload, WindowState};
 use cf_storage::{
-    Database, ExportFile, RetentionPolicy, SnapshotOrigin, StorageError, AUTO_SAVES_KEPT,
+    Database, ExportFile, KeptBecause, RetentionPolicy, SnapshotOrigin, StorageError,
+    AUTO_SAVES_KEPT,
 };
 
 fn payload(n: u32) -> SnapshotPayload {
@@ -883,4 +884,144 @@ fn a_backup_has_the_same_content_until_something_worth_saving_changes() {
     assert!(!dir.path().join("copy.db-wal").exists());
     std::fs::write(&file, "not a database").unwrap();
     assert!(db.same_content(&file).is_err());
+}
+
+/// The rule behind the app's "Delete older versions".
+const DELETE_OLDER: RetentionPolicy = RetentionPolicy {
+    keep_last: Some(1),
+    max_age: None,
+};
+
+/// Each version and why "Delete older versions" keeps it; `None` goes.
+fn review(db: &Database, id: cf_core::ContextId) -> Vec<(u32, Option<KeptBecause>)> {
+    let all = db.retention_review(id, &DELETE_OLDER, Utc::now()).unwrap();
+    all.into_iter().map(|(s, kept)| (s.version, kept)).collect()
+}
+
+fn auto_save(db: &mut Database, id: cf_core::ContextId, n: u32) {
+    db.create_snapshot_as(
+        id,
+        payload(n),
+        CaptureStatus::Complete,
+        SnapshotOrigin::Auto,
+    )
+    .unwrap();
+}
+
+/// What the review says is what happens.
+fn delete_older(db: &mut Database, id: cf_core::ContextId) -> Vec<u32> {
+    let (goes, stays): (Vec<_>, Vec<_>) =
+        (review(db, id).into_iter()).partition(|(_, kept)| kept.is_none());
+    let goes: Vec<u32> = goes.into_iter().map(|(v, _)| v).collect();
+    let stays: Vec<u32> = stays.into_iter().map(|(v, _)| v).collect();
+    let gone = db
+        .prune_within(id, &DELETE_OLDER, Utc::now(), Some(&goes))
+        .unwrap();
+    assert_eq!(gone, goes);
+    assert_eq!(versions(db, id), stays);
+    gone
+}
+
+#[test]
+fn delete_older_versions_says_what_stays_and_why() {
+    use KeptBecause::*;
+    // v1 to v3 by hand, v4 to v7 automatic: the reported case, and v2 pinned.
+    let (mut db, id) = db_with_versions(3);
+    for n in 4..=7 {
+        auto_save(&mut db, id, n);
+    }
+    db.set_pinned_version(id, Some(2)).unwrap();
+    let auto = Some(RecentAutoSave);
+    assert_eq!(
+        review(&db, id),
+        vec![
+            (7, Some(Newest)),
+            (6, auto),
+            (5, auto),
+            (4, auto),
+            (3, Some(Rules)),
+            (2, Some(Pinned)),
+            (1, None),
+        ]
+    );
+    assert_eq!(delete_older(&mut db, id), vec![1]);
+    // A second time there is nothing left to delete.
+    assert!(delete_older(&mut db, id).is_empty());
+}
+
+#[test]
+fn delete_older_versions_with_only_automatic_saves_or_none() {
+    let mut db = Database::open_in_memory().unwrap();
+    let id = db.create_context("W", None).unwrap().id;
+    assert!(review(&db, id).is_empty(), "nothing saved yet");
+    assert!(delete_older(&mut db, id).is_empty());
+    for n in 1..=5 {
+        auto_save(&mut db, id, n);
+        assert!(delete_older(&mut db, id).is_empty());
+    }
+    // One more than is kept.
+    auto_save(&mut db, id, 6);
+    assert_eq!(delete_older(&mut db, id), vec![1]);
+}
+
+#[test]
+fn delete_older_versions_keeps_each_display_setup() {
+    let mut db = Database::open_in_memory().unwrap();
+    let id = db.create_context("W", None).unwrap().id;
+    for (n, screen) in (1..).zip(["TV", "TV", "DESK", "DESK"]) {
+        db.create_snapshot(id, payload_on(screen, n), CaptureStatus::Complete)
+            .unwrap();
+    }
+    assert_eq!(
+        review(&db, id),
+        vec![
+            (4, Some(KeptBecause::Newest)),
+            (3, None),
+            (2, Some(KeptBecause::DisplaySetup)),
+            (1, None),
+        ]
+    );
+    assert_eq!(delete_older(&mut db, id), vec![3, 1]);
+}
+
+/// A version saved or pinned while the question was open isn't lost.
+#[test]
+fn only_the_versions_that_were_shown_are_deleted() {
+    let (mut db, id) = db_with_versions(3);
+    db.create_snapshot(id, payload(4), CaptureStatus::Complete)
+        .unwrap();
+    db.set_pinned_version(id, Some(1)).unwrap();
+    // Shown when v3 was the newest: v2 and v1 go.
+    let gone = db
+        .prune_within(id, &DELETE_OLDER, Utc::now(), Some(&[2, 1]))
+        .unwrap();
+    assert_eq!(gone, vec![2]);
+    assert_eq!(versions(&db, id), vec![4, 3, 1]);
+}
+
+#[test]
+fn the_kept_versions_are_whole_after_the_database_is_opened_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cf.db");
+    let mut db = Database::open(&file).unwrap();
+    let id = db.create_context("W", None).unwrap().id;
+    for n in 1..=100 {
+        db.create_snapshot(id, payload(n), CaptureStatus::Complete)
+            .unwrap();
+    }
+    for n in 101..=103 {
+        auto_save(&mut db, id, n);
+    }
+    let before: Vec<_> = (100..=103)
+        .map(|v| db.get_snapshot(id, Some(v)).unwrap())
+        .collect();
+    assert_eq!(delete_older(&mut db, id).len(), 99);
+    drop(db);
+
+    let db = Database::open(&file).unwrap();
+    assert_eq!(versions(&db, id), vec![103, 102, 101, 100]);
+    for old in before {
+        let now = db.get_snapshot(id, Some(old.version)).unwrap();
+        assert_eq!((now.hash, now.payload), (old.hash, old.payload));
+    }
 }

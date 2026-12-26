@@ -560,3 +560,109 @@ fn non_browser_with_shared_process_is_unchanged() {
     assert_eq!(*d.launched_args.borrow(), vec![Vec::<String>::new()]);
     assert!(!only(&r).message.contains("tabs were not saved"));
 }
+
+/// [`fast`], with these windows known to be the saved ones.
+fn knowing(same_windows: &[(usize, isize)]) -> RestoreOptions {
+    RestoreOptions {
+        same_windows: same_windows.to_vec(),
+        ..fast()
+    }
+}
+
+#[test]
+fn twins_dragged_across_each_other_go_back_to_their_own_sides() {
+    let p = saved(&[("Fir", LEFT, None), ("Fir", RIGHT, None)]);
+    let swapped = || {
+        desk(
+            vec![window(1, "Fir", RIGHT), window(2, "Fir", LEFT)],
+            vec![],
+        )
+    };
+    let d = swapped();
+    let report = run(&d, &p, &knowing(&[(0, 1), (1, 2)]));
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+    assert_eq!(only(&report).status, RestoreStatus::Success);
+    // One of them known is enough.
+    let d = swapped();
+    run(&d, &p, &knowing(&[(1, 2)]));
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+    // Putting only the layout back does the same.
+    let d = swapped();
+    let layout = RestoreOptions {
+        layout_only: true,
+        ..knowing(&[(0, 1), (1, 2)])
+    };
+    run(&d, &p, &layout);
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+    // Nothing known (an old save, or after a restart): the nearest, as ever.
+    let d = swapped();
+    run(&d, &p, &fast());
+    assert_eq!(places(&d), [(1, RIGHT), (2, LEFT)]);
+}
+
+#[test]
+fn three_twins_moved_round_go_back() {
+    let p = saved(&[
+        ("Fir", LEFT, None),
+        ("Fir", RIGHT, None),
+        ("Fir", BELOW, None),
+    ]);
+    let d = desk(
+        vec![
+            window(1, "Fir", RIGHT),
+            window(2, "Fir", BELOW),
+            window(3, "Fir", LEFT),
+        ],
+        vec![],
+    );
+    run(&d, &p, &knowing(&[(0, 1), (1, 2), (2, 3)]));
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT), (3, BELOW)]);
+}
+
+#[test]
+fn the_twin_that_stayed_open_keeps_its_place_and_the_closed_one_is_started() {
+    let p = saved(&[("Fir", LEFT, Some(0)), ("Fir", RIGHT, Some(1))]);
+    // The right one was closed, and the left one stands where it was.
+    let d = desk(
+        vec![window(1, "Fir", RIGHT)],
+        vec![vec![window(3, "Fir", BELOW)]],
+    );
+    let report = run(&d, &p, &knowing(&[(0, 1), (1, 2)]));
+    assert_eq!(starts(&d), 1);
+    assert_eq!(places(&d), [(1, LEFT), (3, RIGHT)], "{report:#?}");
+}
+
+#[test]
+fn windows_named_twice_or_that_are_not_there_do_no_harm() {
+    let p = saved(&[("Fir", LEFT, None), ("Fir", RIGHT, None)]);
+    let d = desk(
+        vec![window(1, "Fir", LEFT), window(2, "Fir", RIGHT)],
+        vec![],
+    );
+    let odd = [(0, 77), (1, 2), (1, 1), (0, 2), (9, 1), (usize::MAX, 2)];
+    run(&d, &p, &knowing(&odd));
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+}
+
+#[test]
+fn a_known_window_of_another_program_is_not_taken() {
+    let p = saved(&[("Fir", LEFT, None)]);
+    let other = DiscoveredWindow {
+        rect: RIGHT,
+        ..open_window(1, "paint", "Fir")
+    };
+    let d = desk(vec![other, window(2, "Fir", BELOW)], vec![]);
+    run(&d, &p, &knowing(&[(0, 1)]));
+    assert_eq!(places(&d), [(1, RIGHT), (2, LEFT)]);
+}
+
+#[test]
+fn a_known_window_goes_back_though_its_title_changed() {
+    let p = saved(&[("Fir", LEFT, None), ("Oak", RIGHT, None)]);
+    let d = desk(
+        vec![window(1, "*Fir", RIGHT), window(2, "*Oak", LEFT)],
+        vec![],
+    );
+    run(&d, &p, &knowing(&[(0, 1), (1, 2)]));
+    assert_eq!(places(&d), [(1, LEFT), (2, RIGHT)]);
+}

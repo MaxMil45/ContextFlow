@@ -96,6 +96,66 @@ impl From<cf_core::CaptureStatus> for CaptureStatus {
     }
 }
 
+/// What "Delete older versions" would do to each version, newest first.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct OldVersions {
+    pub delete: Vec<u32>,
+    pub keep: Vec<KeptVersion>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct KeptVersion {
+    pub version: u32,
+    pub because: KeptBecause,
+}
+
+/// Why a version stays. The first reason that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub enum KeptBecause {
+    Newest,
+    Pinned,
+    /// One of the newest automatic saves.
+    Automatic,
+    /// The newest one not saved automatically.
+    SavedByHand,
+    /// The newest one for another set of screens.
+    Screens,
+}
+
+impl From<cf_storage::KeptBecause> for KeptBecause {
+    fn from(k: cf_storage::KeptBecause) -> Self {
+        match k {
+            cf_storage::KeptBecause::Newest => Self::Newest,
+            cf_storage::KeptBecause::Pinned => Self::Pinned,
+            cf_storage::KeptBecause::RecentAutoSave => Self::Automatic,
+            cf_storage::KeptBecause::Rules => Self::SavedByHand,
+            cf_storage::KeptBecause::DisplaySetup => Self::Screens,
+        }
+    }
+}
+
+impl From<Vec<(cf_core::SnapshotSummary, Option<cf_storage::KeptBecause>)>> for OldVersions {
+    fn from(all: Vec<(cf_core::SnapshotSummary, Option<cf_storage::KeptBecause>)>) -> Self {
+        let (mut delete, mut keep) = (Vec::new(), Vec::new());
+        for (s, kept) in all {
+            match kept {
+                Some(k) => keep.push(KeptVersion {
+                    version: s.version,
+                    because: k.into(),
+                }),
+                None => delete.push(s.version),
+            }
+        }
+        Self { delete, keep }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]

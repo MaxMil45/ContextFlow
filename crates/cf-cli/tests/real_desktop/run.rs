@@ -573,6 +573,39 @@ fn desk_part(b: &Bench, cycles: i32, report: &mut String) -> bool {
 }
 
 /// The same program started more than once.
+/// Two windows with the same title are dragged onto each other's place. Each
+/// has to go back to its own, which only its handle tells.
+fn swapped_cycle(b: &Bench, cycle: i32) -> Result<(Verdict, f64), String> {
+    let apps = [&TWICE];
+    let opened = desk::open_copies(&TWICE, &b.exe(&TWICE), &["Dove Pad", "Dove Pad"])?;
+    for (i, w) in (0..).zip(&opened) {
+        desk::put(w.hwnd, b.place(cycle, i), State::Normal);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let saved = look(&apps);
+    b.capture(&apps)?;
+    desk::put(saved[0].hwnd, saved[1].rect, State::Normal);
+    desk::put(saved[1].hwnd, saved[0].rect, State::Normal);
+
+    let started = Instant::now();
+    let text = b.restore()?;
+    let seconds = started.elapsed().as_secs_f64();
+    std::thread::sleep(Duration::from_millis(500));
+    let now = look(&apps);
+    let mut v = compare_places(&saved, &now, b.tolerance);
+    for w in &saved {
+        let own = now.iter().find(|n| n.hwnd == w.hwnd);
+        if own.is_none_or(|n| off_by(&n.rect, &w.rect) > b.tolerance) {
+            v.problems
+                .push(format!("window {:#x} is not in its own place", w.hwnd));
+        }
+    }
+    if !text.contains("Result: success") {
+        v.problems.push(format!("ContextFlow said:\n{text}"));
+    }
+    Ok((v, seconds))
+}
+
 fn copies_part(b: &Bench, cycles: i32, report: &mut String) -> bool {
     let mut passed = true;
     let _ = writeln!(report, "## The same program started more than once\n");
@@ -585,6 +618,14 @@ fn copies_part(b: &Bench, cycles: i32, report: &mut String) -> bool {
         passed &= note(report, &name, all_of(good, cycles));
         let _ = writeln!(report, "{table}");
     }
+    println!("two windows dragged across each other");
+    let mut table = String::new();
+    let good = repeat(cycles, &mut table, |n| swapped_cycle(b, n));
+    let name = format!(
+        "two windows with the same title, dragged across each other: {good} of {cycles} cycles"
+    );
+    passed &= note(report, &name, all_of(good, cycles));
+    let _ = writeln!(report, "{table}");
     passed
 }
 

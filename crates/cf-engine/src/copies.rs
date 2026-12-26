@@ -10,10 +10,10 @@
 
 use std::collections::HashSet;
 
-use cf_core::{ApplicationState, Rect, WindowState};
+use cf_core::{ApplicationState, Rect, SnapshotPayload, WindowState};
 use cf_windows::DiscoveredWindow;
 
-use crate::plan::{is_env_target, LaunchPlan};
+use crate::plan::{is_env_target, window_app_id, LaunchPlan};
 use crate::{application_id, pairing, Desktop, RestoreOptions};
 
 /// Most further starts of one program. A snapshot can come from someone else's
@@ -70,11 +70,15 @@ pub(crate) fn cold_extra_starts(app: &ApplicationState, saved: &[&WindowState]) 
 }
 
 /// How many of those processes have none of their windows among `open`.
-pub(crate) fn missing(saved: &[&WindowState], open: &[&DiscoveredWindow]) -> usize {
+pub(crate) fn missing(
+    saved: &[&WindowState],
+    open: &[&DiscoveredWindow],
+    kept: &[(usize, isize)],
+) -> usize {
     if count(saved) < 2 {
         return 0;
     }
-    let there: HashSet<Option<u32>> = pair(saved, open, &[])
+    let there: HashSet<Option<u32>> = pair(saved, open, kept)
         .into_iter()
         .map(|(s, _)| saved[s].process_group)
         .collect();
@@ -90,12 +94,43 @@ pub(crate) fn missing_windows(
     app: &ApplicationState,
     saved: &[&WindowState],
     open: &[&DiscoveredWindow],
+    kept: &[(usize, isize)],
 ) -> usize {
     if cf_browser::is_browser(&app.application_id) {
         saved.len().saturating_sub(open.len())
     } else {
-        missing(saved, open)
+        missing(saved, open, kept)
     }
+}
+
+/// The windows of `app` among `same` (index in `payload.windows`, window) that
+/// are open now, as (index among the saved windows of `app`, window). A place
+/// or a window that is named twice counts once. With `same_title`, only those
+/// that still have their saved title.
+pub(crate) fn still_open(
+    payload: &SnapshotPayload,
+    app: &ApplicationState,
+    same: &[(usize, isize)],
+    open: &[DiscoveredWindow],
+    same_title: bool,
+) -> Vec<(usize, isize)> {
+    let of_app =
+        |w: &DiscoveredWindow| window_app_id(w).as_deref() == Some(app.application_id.as_str());
+    let mut kept: Vec<(usize, isize)> = Vec::new();
+    let saved = (payload.windows.iter().enumerate())
+        .filter(|(_, w)| w.application_id == app.application_id)
+        .enumerate();
+    for (place, (index, window)) in saved {
+        let Some(&(_, hwnd)) = same.iter().find(|(i, _)| *i == index) else {
+            continue;
+        };
+        let there = (open.iter())
+            .any(|o| o.hwnd == hwnd && of_app(o) && (!same_title || o.title == window.title));
+        if there && !kept.iter().any(|(_, h)| *h == hwnd) {
+            kept.push((place, hwnd));
+        }
+    }
+    kept
 }
 
 /// Which open window goes to which saved place, as [`pairing::pair`] says, but

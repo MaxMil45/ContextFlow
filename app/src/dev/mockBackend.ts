@@ -18,7 +18,9 @@ import type {
   CleanupTarget,
   CommandError,
   LayoutRestoreReport,
+  KeptBecause,
   LeaveReport,
+  OldVersions,
   ParkedWorkspace,
   PlanItem,
   RestoreReport,
@@ -527,8 +529,21 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
         previous: "C:\\Users\\me\\AppData\\Roaming\\ContextFlow\\data\\backups\\contextflow-before-restore.db",
         needsApproval: false,
       } satisfies RestoredBackup;
+    case "preview_delete_old_snapshots": {
+      const w = find(args.workspace);
+      const plan: OldVersions = { delete: [], keep: [] };
+      let byHand = false;
+      versions(w.id).forEach((s, i) => {
+        const because: KeptBecause | undefined =
+          i === 0 ? "newest" : s.version === w.pinnedVersion ? "pinned" : s.auto ? "automatic" : byHand ? undefined : "savedByHand";
+        byHand ||= !s.auto;
+        if (because) plan.keep.push({ version: s.version, because });
+        else plan.delete.push(s.version);
+      });
+      return plan;
+    }
     case "delete_old_snapshots":
-      return [1, 2];
+      return args.versions;
     case "put_windows_back": {
       const active = workspaces.find((w) => w.id === activeWorkspaceId);
       if (!active) throw mockErr("conflict", "There is no active workspace right now.");

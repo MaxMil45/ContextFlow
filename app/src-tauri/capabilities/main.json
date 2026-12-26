@@ -30,6 +30,7 @@
     "allow-delete-workspace",
     "allow-set-pinned-version",
     "allow-delete-snapshot",
+    "allow-preview-delete-old-snapshots",
     "allow-delete-old-snapshots",
     "allow-remove-from-workspace",
     "allow-get-trust-review",

@@ -32,6 +32,8 @@ import type { RemovalDto } from "../bindings/RemovalDto";
 import type { RemovedOutcome } from "../bindings/RemovedOutcome";
 import type { DeleteOutcome } from "../bindings/DeleteOutcome";
 import type { LayoutRestoreReport } from "../bindings/LayoutRestoreReport";
+import type { KeptBecause } from "../bindings/KeptBecause";
+import type { OldVersions } from "../bindings/OldVersions";
 import type { LeaveReport } from "../bindings/LeaveReport";
 import type { SaveMode } from "../bindings/SaveMode";
 import type { UiAction } from "../bindings/UiAction";
@@ -194,7 +196,11 @@ export const api = {
     call<void>("delete_snapshot", { workspace, version }),
 
   /** Deletes all but the newest (and a pinned) version; returns the deleted ones. */
-  deleteOldSnapshots: (workspace: string) => call<number[]>("delete_old_snapshots", { workspace }),
+  previewDeleteOldSnapshots: (workspace: string) =>
+    call<OldVersions>("preview_delete_old_snapshots", { workspace }),
+  /** Deletes only `versions`, the ones shown; returns those that were deleted. */
+  deleteOldSnapshots: (workspace: string, versions: number[]) =>
+    call<number[]>("delete_old_snapshots", { workspace, versions }),
 
   /**
    * Saves a new version without the given apps, tabs, folders or repositories;
@@ -309,7 +315,9 @@ export type {
   TimelineEntry,
   WorkspaceCommandsDto,
   LayoutRestoreReport,
+  KeptBecause,
   LeaveReport,
+  OldVersions,
   SaveMode,
   UiAction,
   RestoreRunEntry,

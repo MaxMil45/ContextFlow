@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use cf_core::{ApplicationState, WindowState};
+use cf_windows::DiscoveredWindow;
 
 use crate::browser::{TabRestore, Wording};
 use crate::window_open::{LaunchAction, WindowJob};
@@ -153,7 +154,7 @@ pub(crate) fn editor_work(
 
 /// For an app whose windows can't be told apart by title: which saved windows
 /// already have an open window, by the same pairing the placement step uses
-/// (title, then nearest position). The windows opened here then go exactly to
+/// (`kept`, then title, then nearest position). The windows opened here then go exactly to
 /// the places that step leaves empty. `None` when the saved windows and the
 /// adapter's entries don't line up, so they can't be matched one to one.
 fn counted_open(
@@ -161,22 +162,17 @@ fn counted_open(
     app: &ApplicationState,
     work: &EditorWork,
     saved: &[&WindowState],
+    kept: &[(usize, isize)],
 ) -> Option<HashSet<usize>> {
     if saved.len() != work.saved_windows {
         return None;
     }
-    let open: Vec<(String, cf_core::Rect)> = desktop
-        .windows()
-        .ok()?
-        .into_iter()
+    let windows = desktop.windows().ok()?;
+    let open: Vec<&DiscoveredWindow> = (windows.iter())
         .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
-        .map(|w| (w.title, w.rect))
         .collect();
-    let saved: Vec<(&str, cf_core::Rect)> =
-        saved.iter().map(|w| (w.title.as_str(), w.rect)).collect();
-    let open: Vec<(&str, cf_core::Rect)> = open.iter().map(|(t, r)| (t.as_str(), *r)).collect();
     Some(
-        crate::pairing::pair(&saved, &open)
+        crate::copies::pair(saved, &open, kept)
             .into_iter()
             .map(|(s, _)| s)
             .collect(),
@@ -194,6 +190,7 @@ pub(crate) fn plan_windows<'a>(
     work: &EditorWork,
     saved: &[&'a WindowState],
     current_titles: &[String],
+    kept: &[(usize, isize)],
     env: &[(String, String)],
     opts: &RestoreOptions,
 ) -> (Vec<WindowJob<'a>>, TabRestore) {
@@ -213,7 +210,7 @@ pub(crate) fn plan_windows<'a>(
     // Windows that can't be told apart by name: the open ones are matched to
     // saved places, and the saved windows left over are the ones to reopen.
     let paired = (work.counted && !current_titles.is_empty())
-        .then(|| counted_open(desktop, app, work, saved))
+        .then(|| counted_open(desktop, app, work, saved, kept))
         .flatten();
 
     for (index, window) in work.items.iter().enumerate() {

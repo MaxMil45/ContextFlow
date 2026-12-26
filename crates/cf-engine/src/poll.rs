@@ -34,8 +34,9 @@ pub(crate) struct Pending<'a> {
     pub(crate) notes: Vec<String>,
     /// The further starts of a program that was open more than once.
     pub(crate) copies: Option<copies::Copies>,
-    /// Windows that were open before a further start: (saved index, window).
-    /// They keep their places, whatever the new ones are called.
+    /// Windows whose saved place is known: (saved index, window). Those that
+    /// are still open since the save, and those that were open before a
+    /// further start: they keep their places, whatever the new ones are called.
     pub(crate) kept: Vec<(usize, isize)>,
     /// When it was last started; `started` until it is started again.
     pub(crate) last_start: Instant,
@@ -100,8 +101,8 @@ impl<'a> Pending<'a> {
         c.left -= 1;
         c.started += 1;
         c.before = self.last_count;
-        if !self.launched && self.kept.is_empty() {
-            self.kept = copies::pair(&self.saved, current, &[])
+        if !self.launched && (c.started == 1 || self.kept.is_empty()) {
+            self.kept = copies::pair(&self.saved, current, &self.kept)
                 .into_iter()
                 .map(|(s, o)| (s, current[o].hwnd))
                 .collect();
@@ -140,6 +141,8 @@ pub(crate) struct WindowSequence<'a> {
     pub(crate) jobs: VecDeque<window_open::WindowJob<'a>>,
     pub(crate) active: Option<(window_open::WindowJob<'a>, Instant)>,
     pub(crate) out: browser::TabRestore,
+    /// See [`Pending::kept`].
+    pub(crate) kept: Vec<(usize, isize)>,
 }
 
 impl<'a> WindowSequence<'a> {
@@ -288,6 +291,8 @@ pub(crate) struct RunningWork<'a> {
     pub(crate) baseline: HashSet<isize>,
     pub(crate) tabs: Option<cf_browser::BrowserAppState>,
     pub(crate) folders: Option<editors::EditorWork>,
+    /// See [`Pending::kept`].
+    pub(crate) kept: Vec<(usize, isize)>,
 }
 
 /// An application that only needs starting.
@@ -332,15 +337,17 @@ impl Results {
 /// Convert a completed running-app window sequence into a `Pending` entry so
 /// its already-open windows are arranged into the unused saved slots.
 pub(crate) fn finish_running_sequence<'a>(mut seq: WindowSequence<'a>, waiting: &mut Waiting<'a>) {
-    let saved: Vec<&WindowState> = seq
-        .saved_all
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| !seq.out.used_saved.contains(i))
-        .map(|(_, s)| s)
+    let free: Vec<usize> = (0..seq.saved_all.len())
+        .filter(|i| !seq.out.used_saved.contains(i))
+        .collect();
+    let saved: Vec<&WindowState> = free.iter().map(|&i| seq.saved_all[i]).collect();
+    // The same windows, counted among the places that are left.
+    let kept = (seq.kept.iter())
+        .filter_map(|&(s, hwnd)| Some((free.iter().position(|&i| i == s)?, hwnd)))
         .collect();
     waiting.rechecks.append(&mut seq.out.rechecks);
     let mut p = Pending::new(seq.app, saved, seq.baseline, false);
+    p.kept = kept;
     p.tabs = Some(seq.out);
     p.wording = seq.wording;
     waiting.apps.push(p);

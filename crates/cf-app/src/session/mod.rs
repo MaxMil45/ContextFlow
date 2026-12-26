@@ -89,6 +89,9 @@ pub struct RestoreArgs {
     /// Set from another thread to stop the restore early (the desktop app's
     /// Cancel button). Applications already started are left running.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Ends the wait for windows that haven't appeared (see
+    /// [`cf_engine::FinishEarly`]). Only a front end with a button for it.
+    pub finish_early: Option<Arc<cf_engine::FinishEarly>>,
     /// Don't close any programs (the workspaces' cleanup rules are ignored).
     pub skip_cleanup: bool,
     /// Programs that belong to every workspace: cleanup never closes them.
@@ -136,6 +139,7 @@ impl RestoreArgs {
             max_tabs_per_window: cfg.browser.max_tabs_per_window,
             overall_timeout: cfg.timeouts.restore_overall(),
             cancel: None,
+            finish_early: None,
             skip_cleanup: false,
             always_on: cfg.capture.normalized_always_on(),
             leave_note: None,

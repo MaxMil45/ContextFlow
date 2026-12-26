@@ -328,6 +328,7 @@ pub fn restore_workspace(
         max_tabs_per_window: args.max_tabs_per_window,
         overall_timeout: args.overall_timeout,
         cancel: args.cancel.clone(),
+        finish_early: args.finish_early.clone(),
         env: target_env.clone(),
         layout_only: args.layout_only,
         no_focus: args.no_focus,

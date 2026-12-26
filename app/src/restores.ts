@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { api, toCommandError, type CommandError, type RestoreReport } from "./ipc/client";
+import type { WaitingWindow } from "./bindings/WaitingWindow";
 
 /** What to run: a restore, a switch, a preview, or a report to show. */
 export type RestoreRun = {
@@ -25,6 +26,10 @@ export type Restore = RestoreRun & {
   lines: string[];
   error?: CommandError;
   cancelling: boolean;
+  /** The windows it is waiting for, once nothing else is left to do. */
+  waiting: WaitingWindow[];
+  /** Asked to finish without them. */
+  finishing: boolean;
 };
 
 export const isRunning = (r: Restore) => !r.report && !r.error;
@@ -60,20 +65,25 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
   // One listener for as long as the app is open, so no line is missed.
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
-    api
-      .onRestoreProgress((p) => {
-        const run = now.current[p.workspace];
-        if (!disposed && run && isRunning(run)) change(p.workspace, run.key, (r) => ({ lines: [...r.lines, p.message] }));
-      })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
+    const unlisten: (() => void)[] = [];
+    const update = (id: string, to: (r: Restore) => Partial<Restore>) => {
+      const run = now.current[id];
+      if (!disposed && run && isRunning(run)) change(id, run.key, to);
+    };
+    for (const listening of [
+      api.onRestoreProgress((p) => update(p.workspace, (r) => ({ lines: [...r.lines, p.message] }))),
+      api.onRestoreWaiting((w) => update(w.workspace, () => ({ waiting: w.windows, finishing: false }))),
+    ]) {
+      listening
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten.push(fn);
+        })
+        .catch(() => {});
+    }
     return () => {
       disposed = true;
-      unlisten?.();
+      unlisten.forEach((fn) => fn());
     };
     // Everything it touches is a ref or a state setter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -81,7 +91,7 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
 
   const start = (id: string, label: string, run: RestoreRun) => {
     if (now.current[id]?.key === run.key) return;
-    put(id, { ...run, label, lines: [], cancelling: false });
+    put(id, { ...run, label, lines: [], cancelling: false, waiting: [], finishing: false });
     if (run.report) return;
     const { dryRun, mode, version, only, leaveNote, park, key } = run;
     const request = { workspace: id, version, dryRun, only, leaveNote, park };
@@ -106,6 +116,13 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
     void api.cancelRestore().catch(() => {});
   };
 
+  const finish = (id: string) => {
+    const run = now.current[id];
+    if (!run || run.finishing) return;
+    change(id, run.key, () => ({ finishing: true }));
+    void api.finishRestore().catch(() => change(id, run.key, () => ({ finishing: false })));
+  };
+
   const close = (id: string) => put(id, undefined);
 
   /** Previews are dropped when their page is left. */
@@ -115,5 +132,5 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
     }
   };
 
-  return { runs, start, cancel, close, dropPreviews };
+  return { runs, start, cancel, finish, close, dropPreviews };
 }

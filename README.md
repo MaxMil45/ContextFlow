@@ -18,11 +18,8 @@ is saved for later. Windows only, and everything stays on your computer.
 
 [Website](https://contextflow-site.vercel.app/) · [Install](#install) · [What comes back](#what-comes-back) · [Desktop app](#the-desktop-app) · [Commands](docs/COMMANDS.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
-<img src="docs/images/switch.gif" alt="Animation: Ctrl+Alt+W opens the switcher, typing “uni” picks the Uni workspace, the coding windows go away and the study windows come back in place, then a card says “Uni” is ready" width="900">
-<br><sub>An illustration of a switch. <a href="docs/demo/switch-demo.html">docs/demo</a> has the source.</sub>
-
 <img src="docs/images/switch-demo.gif" alt="Screen recording: on the Writing desk, Ctrl+Alt+W and “de” switch to Dev; Calculator closes, VS Code, Chrome and Windows Terminal come back in place, and a card says “Dev” is ready, 3 apps, 3.4 s. Then Ctrl+Alt+W and “wr” switch back to Writing" width="900">
-<br><sub>The same switch, recorded on a real desk.</sub>
+<br><sub>A switch, recorded on a real desk.</sub>
 
 </div>
 
@@ -117,6 +114,11 @@ without doing it.
   it (see [Workspace Cleanup](#workspace-cleanup-focus-rules-in-the-app)), and a
   workspace can run its own start and stop commands, such as a dev server.
 
+<p align="center">
+<img src="docs/images/switch.gif" alt="Animation: Ctrl+Alt+W opens the switcher, typing “uni” picks the Uni workspace, the coding windows go away and the study windows come back in place, then a card says “Uni” is ready" width="900">
+<br><sub>An illustration of another switch. <a href="docs/demo/switch-demo.html">docs/demo</a> has the source.</sub>
+</p>
+
 ## The desktop app
 
 <p align="center"><img src="docs/images/app.png" alt="The ContextFlow app showing a workspace: where you left off, the apps that come back, and its Git repository" width="900"></p>
@@ -140,7 +142,7 @@ The app (see [app/README.md](app/README.md)) does everything the command line do
 * **JetBrains IDEs** (IntelliJ, PyCharm, CLion, WebStorm, Rider...) reopen their projects.
 * **Privacy:** keep chosen window titles private (stored as "(hidden)", and browser tabs with such a title are not saved), and protect exports with a passphrase (AES-256-GCM, Argon2id). CLI: `export --encrypt` with `CONTEXTFLOW_PASSPHRASE`.
 * **Keyboard first:** **Ctrl+K** finds any workspace or action, **Ctrl+N** creates one, **Ctrl+1…9** jumps between them, **Ctrl+Enter** restores, **F2** renames, **Ctrl+,** opens Settings.
-* **Dashboard and restore:** your workspaces with their last version, a Preview restore (preflight), live progress, Cancel, and Retry for anything that didn't come back. A Windows notification tells you when it finishes.
+* **Dashboard and restore:** your workspaces with their last version, a Preview restore (preflight), live progress, Cancel, **Finish without it** when all that's left is waiting for a window that may never come, and Retry for anything that didn't come back. A Windows notification tells you when it finishes.
 * **Quick capture:** press **Ctrl+Alt+X** (change it in Settings, or turn it off) from anywhere and the workspace you're in is saved in the background, with no window in the way. A small card in the corner of the screen confirms it at once ("Saving…", then "Saved “Focus” v3 · 7 programs") and fades away; it never takes focus or blocks clicks. The tray's **Capture now** does the same. With no active workspace it saves into the one you used last.
 * **Capture review:** a checklist of everything a capture would save (programs, windows, browser tabs, VS Code folders, Git repositories), so you choose what goes in. From the tray, **Capture current…** is two clicks to a saved snapshot.
 * **History and compare:** the compare button on a version shows what changed since the one before it, or compare a version with your screen right now. Advice about what restoring would do comes first.

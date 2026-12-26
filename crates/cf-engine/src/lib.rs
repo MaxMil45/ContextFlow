@@ -14,6 +14,7 @@ mod browser;
 mod copies;
 mod desktop;
 mod editors;
+mod finish;
 mod pairing;
 mod plan;
 mod poll;
@@ -33,6 +34,7 @@ use cf_windows::DiscoveredWindow;
 use serde::Serialize;
 
 pub use desktop::{Desktop, PlaceError, WindowsDesktop};
+pub use finish::{FinishEarly, WaitingFor};
 pub use resolve::launcher_from_ancestry;
 
 use plan::{
@@ -41,8 +43,8 @@ use plan::{
 };
 pub(crate) use plan::{is_env_target, Budget};
 use poll::{
-    finish_running_sequence, place_ready, Deferred, DeferredWork, Launch, Pending, Results,
-    RunningWork, Waiting, WindowSequence,
+    finish_now, finish_running_sequence, place_ready, waiting_for, Deferred, DeferredWork, Launch,
+    Pending, Results, RunningWork, Waiting, WindowSequence,
 };
 
 /// The program a restore starts instead of `exe_path` when that is a helper
@@ -79,6 +81,13 @@ pub struct RestoreOptions {
     /// Set this flag (from another thread) to stop the restore early. Nothing
     /// already started is closed; applications not yet started are skipped.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Lets the user end the wait for windows that haven't appeared, keeping
+    /// everything already in place.
+    pub finish_early: Option<Arc<FinishEarly>>,
+    /// How long the restore waits for nothing but missing windows before it
+    /// says which, and offers to finish without them. The wait itself is not
+    /// shortened.
+    pub offer_finish_after: Duration,
     /// Per-workspace environment variables passed only to freshly started
     /// terminals and editors (never to browsers, Explorer, or already-running apps).
     pub env: WorkspaceEnv,
@@ -110,6 +119,8 @@ impl Default for RestoreOptions {
             max_tabs_per_window: 50,
             overall_timeout: Duration::from_secs(120),
             cancel: None,
+            finish_early: None,
+            offer_finish_after: Duration::from_secs(4),
             env: WorkspaceEnv::default(),
             layout_only: false,
             no_focus: false,
@@ -734,7 +745,22 @@ pub fn restore(
     // 5. Wait for every started app, multi-window sequence and recheck together
     // in one loop, so total time is bounded by the slowest app, not the sum.
     let mut poll = Duration::from_millis(25);
+    let mut told: Vec<WaitingFor> = Vec::new();
     loop {
+        // Asked to finish: decided before the desktop is looked at again, so a
+        // window that is only now arriving is left where its program put it.
+        if opts.finish_early.as_ref().is_some_and(|f| f.asked()) && !budget.cancelled() {
+            finish_now(
+                desktop,
+                &mut waiting,
+                &mut results,
+                &monitors,
+                opts,
+                &budget,
+                log,
+            );
+            break;
+        }
         let progressed = place_ready(
             desktop,
             &mut waiting,
@@ -747,6 +773,19 @@ pub fn restore(
         if waiting.is_empty() {
             break;
         }
+        let now_missing = waiting_for(&waiting, opts);
+        if now_missing != told {
+            for w in &now_missing {
+                log(&format!(
+                    "still waiting for {} ({})",
+                    w.windows, w.application_id
+                ));
+            }
+            if let Some(f) = &opts.finish_early {
+                f.tell(&now_missing);
+            }
+            told = now_missing;
+        }
         if progressed {
             // A sequence just opened its next window: look again soon instead
             // of waiting out a backed-off interval.
@@ -754,6 +793,9 @@ pub fn restore(
         }
         std::thread::sleep(waiting.sleep_for(poll, opts));
         poll = (poll * 2).min(POLL_MAX);
+    }
+    if let (false, Some(f)) = (told.is_empty(), &opts.finish_early) {
+        f.tell(&[]);
     }
 
     // Everything is in place. Rebuild the saved stacking order, so the window
@@ -792,3 +834,5 @@ pub fn restore(
 mod tests;
 #[cfg(test)]
 mod tests_copies;
+#[cfg(test)]
+mod tests_finish;

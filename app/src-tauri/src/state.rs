@@ -21,6 +21,8 @@ pub struct AppState {
     config: RwLock<Config>,
     /// Cancel flag of the restore in progress, if any.
     pub restore_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Ends the wait of the restore in progress for missing windows.
+    pub restore_finish: Mutex<Option<Arc<cf_engine::FinishEarly>>>,
     /// Which global shortcuts are working (Settings shows the ones that aren't).
     pub hotkeys: Mutex<crate::hotkey::HotkeyStatus>,
     /// Server-side map from opaque token -> native-dialog-picked import file
@@ -64,6 +66,7 @@ impl AppState {
             paths,
             config: RwLock::new(config),
             restore_cancel: Mutex::new(None),
+            restore_finish: Mutex::new(None),
             hotkeys: Mutex::new(Default::default()),
             pending_imports: Mutex::new(HashMap::new()),
             pipe_stop: Mutex::new(None),

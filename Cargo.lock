@@ -928,6 +928,7 @@ dependencies = [
  "cf-core",
  "cf-detect",
  "cf-diff",
+ "cf-engine",
  "cf-ipc",
  "cf-storage",
  "cf-windows",

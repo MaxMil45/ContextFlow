@@ -632,6 +632,34 @@ pub struct RestoreProgress {
     pub message: String,
 }
 
+/// Payload of the `restore://waiting` event: the windows a restore is waiting
+/// for once nothing else is left. Empty when there are none any more.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct RestoreWaiting {
+    pub workspace: String,
+    pub windows: Vec<WaitingWindow>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct WaitingWindow {
+    pub application_id: String,
+    /// The window titles, ready to show.
+    pub windows: String,
+}
+
+impl From<&cf_engine::WaitingFor> for WaitingWindow {
+    fn from(w: &cf_engine::WaitingFor) -> Self {
+        Self {
+            application_id: w.application_id.clone(),
+            windows: w.windows.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/bindings/")]

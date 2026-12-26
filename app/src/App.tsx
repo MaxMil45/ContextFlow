@@ -444,6 +444,7 @@ function Shell() {
             restore={restores.runs[current.id]}
             onRestore={(run) => restores.start(current.id, current.name, run)}
             onCancelRestore={() => restores.cancel(current.id)}
+            onFinishRestore={() => restores.finish(current.id)}
             onCloseRestore={() => restores.close(current.id)}
             captureHotkey={settings.data?.app.captureHotkey}
             switcherHotkey={settings.data?.app.switcherHotkey}

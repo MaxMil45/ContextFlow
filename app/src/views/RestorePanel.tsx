@@ -13,6 +13,8 @@ type Props = {
   label: string;
   restore: Restore;
   onCancel: () => void;
+  /** Stop waiting for missing windows, keeping what is in place. */
+  onFinish: () => void;
   /** From a preview: go ahead and restore for real, with the version it showed. */
   onStart?: (version: number) => void;
   /** Try the programs that failed again, from the version that just ran. */
@@ -24,8 +26,8 @@ type Props = {
  * Shows one restore (run by `useRestores`): its progress lines and a Cancel
  * button while it runs, then the per-application report.
  */
-export function RestorePanel({ workspace, label, restore, onCancel, onStart, onRetry, onClose }: Props) {
-  const { dryRun, mode, only, lines, report, error, cancelling } = restore;
+export function RestorePanel({ workspace, label, restore, onCancel, onFinish, onStart, onRetry, onClose }: Props) {
+  const { dryRun, mode, only, lines, report, error, cancelling, waiting, finishing } = restore;
   const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan>();
 
   // A preview also shows what the cleanup would close: the same rules, for the
@@ -79,6 +81,25 @@ export function RestorePanel({ workspace, label, restore, onCancel, onStart, onR
       </header>
 
       {report && !dryRun && !report.cancelled && <WelcomeBack report={report} />}
+
+      {running && waiting.length > 0 && !cancelling && (
+        <div className="waiting">
+          <div id="waiting-for">
+            <strong>Still waiting for:</strong>
+            <ul>
+              {waiting.map((w) => (
+                <li key={w.applicationId}>
+                  {w.windows} <span className="muted">({friendlyAppName(w.applicationId)})</span>
+                </li>
+              ))}
+            </ul>
+            <p className="muted small">Everything else is in place. Finishing keeps it there and opens nothing more.</p>
+          </div>
+          <button className="primary" aria-describedby="waiting-for" disabled={finishing} onClick={onFinish}>
+            {finishing ? "Finishing…" : waiting.length === 1 ? "Finish without it" : "Finish without them"}
+          </button>
+        </div>
+      )}
 
       {running && (
         <div className="progress">

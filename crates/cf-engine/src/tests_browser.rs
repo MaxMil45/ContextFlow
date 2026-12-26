@@ -908,3 +908,34 @@ fn browser_with_extension_tabs_never_uses_plain_copy_launches() {
     assert!(running.browser_opens.borrow().is_empty());
     assert!(!result.steps[0].message.contains("tabs were not saved"));
 }
+
+#[test]
+fn finishing_early_keeps_a_running_browsers_window_and_opens_no_more() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        open: RefCell::new(vec![open_window(1, "chrome", "Docs - Google Chrome")]),
+        live_urls: Some(vec!["https://docs.rs".into()]),
+        // The window asked for never appears.
+        ..Default::default()
+    };
+    let finish = std::sync::Arc::new(FinishEarly::new(|_| {}));
+    let opts = RestoreOptions {
+        timeout: Duration::from_secs(30),
+        offer_finish_after: Duration::from_millis(60),
+        finish_early: Some(finish.clone()),
+        ..fast()
+    };
+    let result = restore(&d, &chrome_payload(), &opts, &mut |m| {
+        if m.starts_with("still waiting for") {
+            finish.ask();
+        }
+    });
+    assert_eq!(d.browser_opens.borrow().len(), 1, "no retry");
+    assert!(
+        d.placed.borrow().iter().any(|(h, ..)| *h == 1),
+        "the window that was already open still goes into place"
+    );
+    let step = &result.steps[0];
+    assert_eq!(step.status, RestoreStatus::PartialSuccess, "{step:#?}");
+    assert!(step.message.contains("you finished"), "{}", step.message);
+}

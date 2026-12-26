@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use cf_app::session::RestoreArgs;
 use cf_core::{Context, Snapshot};
+use cf_engine::{FinishEarly, WaitingFor};
 use cf_storage::{Database, RetentionPolicy, StorageError};
 
 use crate::dto::*;
@@ -20,6 +21,7 @@ use crate::state::AppState;
 
 /// Event name for restore progress lines.
 pub const RESTORE_PROGRESS: &str = "restore://progress";
+pub const RESTORE_WAITING: &str = "restore://waiting";
 
 /// Run blocking work off the async runtime and flatten the join error.
 pub(crate) async fn blocking<T, F>(f: F) -> CmdResult<T>
@@ -210,6 +212,9 @@ impl Drop for CancelSlotGuard<'_> {
         if let Ok(mut slot) = self.0.restore_cancel.lock() {
             slot.take();
         }
+        if let Ok(mut slot) = self.0.restore_finish.lock() {
+            slot.take();
+        }
     }
 }
 
@@ -337,6 +342,38 @@ pub(crate) async fn run_restore(
         *slot = Some(cancel.clone());
         Some(CancelSlotGuard(state))
     };
+    let finish_early = (!dry_run).then(|| {
+        let app = app.clone();
+        let workspace = request.workspace.clone();
+        let shortcut = cfg.app.switcher_hotkey.trim().to_string();
+        Arc::new(FinishEarly::new(move |waiting: &[WaitingFor]| {
+            // The switcher's card has no buttons: the shortcut finishes.
+            if feedback == Feedback::Card && !waiting.is_empty() && !shortcut.is_empty() {
+                let windows: Vec<&str> = waiting.iter().map(|w| w.windows.as_str()).collect();
+                crate::overlay::show(
+                    &app,
+                    "saving",
+                    "Still waiting",
+                    &format!(
+                        "For {}. Press {shortcut} to finish without it.",
+                        windows.join(", ")
+                    ),
+                );
+            }
+            let _ = app.emit(
+                RESTORE_WAITING,
+                RestoreWaiting {
+                    workspace: workspace.clone(),
+                    windows: waiting.iter().map(Into::into).collect(),
+                },
+            );
+        }))
+    });
+    if let Some(finish) = &finish_early {
+        if let Ok(mut slot) = state.restore_finish.lock() {
+            *slot = Some(finish.clone());
+        }
+    }
 
     let result = blocking(move || {
         let mut db = open(&path)?;
@@ -363,6 +400,7 @@ pub(crate) async fn run_restore(
             only: request.only.clone().unwrap_or_default(),
             dry_run,
             cancel: Some(cancel.clone()),
+            finish_early,
             leave_note: request.leave_note.clone(),
             park,
             ..RestoreArgs::new(&cfg, None)
@@ -420,6 +458,28 @@ pub(crate) async fn run_restore(
         crate::shell::notify_restore(&notify_app, report);
     }
     result
+}
+
+/// Finish the running restore without the windows it is still waiting for.
+/// Returns `false` if it isn't waiting for any. Everything in place stays.
+#[tauri::command]
+pub async fn finish_restore(state: State<'_, AppState>) -> CmdResult<bool> {
+    finish_waiting(&state)
+}
+
+/// See [`finish_restore`].
+pub(crate) fn finish_waiting(state: &AppState) -> CmdResult<bool> {
+    let slot = state
+        .restore_finish
+        .lock()
+        .map_err(|_| CommandError::new(ErrorCode::Internal, "restore state poisoned"))?;
+    Ok(match slot.as_ref().filter(|f| f.is_waiting()) {
+        Some(finish) => {
+            finish.ask();
+            true
+        }
+        None => false,
+    })
 }
 
 /// Ask the running restore to stop. Returns `false` if none is running.

@@ -6,6 +6,15 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Finish a restore without a window that isn't coming**: when nothing is left
+  but waiting for missing windows, the app names them and offers **Finish
+  without it**. Everything already in place stays, nothing more is started, and
+  the result says what is missing. From the switcher, press its shortcut again.
+  The command line has nothing new: it prints what it is waiting for when it
+  runs the restore itself, and Ctrl+C does what it did before.
+
 ### Changed
 
 - **A restore that couldn't bring everything back says so first**: the result

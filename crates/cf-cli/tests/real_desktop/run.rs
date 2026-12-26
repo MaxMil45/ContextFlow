@@ -13,17 +13,18 @@ use cf_core::Rect;
 use crate::app::{App, DESK, TWICE};
 use crate::check::{compare, compare_places, off_by, tolerance, Verdict};
 use crate::desk::{self, look, Seen, State};
+use crate::programs;
 
 const WORKSPACE: &str = "Test desk";
 
 type Outcome = Result<(), String>;
 
-struct Bench {
-    root: tempfile::TempDir,
+pub struct Bench {
+    pub root: tempfile::TempDir,
     /// Where the report and the pictures go.
     out: PathBuf,
-    area: Rect,
-    tolerance: i32,
+    pub area: Rect,
+    pub tolerance: i32,
 }
 
 fn desk_apps() -> Vec<&'static App> {
@@ -76,13 +77,13 @@ impl Bench {
         }
     }
 
-    fn capture(&self, apps: &[&App]) -> Outcome {
+    pub fn capture(&self, apps: &[&App]) -> Outcome {
         let only: Vec<&str> = apps.iter().map(|a| a.id).collect();
         self.contextflow(&["capture", WORKSPACE, "--only", &only.join(",")])
             .map(drop)
     }
 
-    fn restore(&self) -> Result<String, String> {
+    pub fn restore(&self) -> Result<String, String> {
         self.contextflow(&["restore", WORKSPACE])
     }
 
@@ -167,7 +168,7 @@ impl Bench {
         Ok((v, seconds))
     }
 
-    fn picture(&self, name: &str) {
+    pub fn picture(&self, name: &str) {
         desk::picture(&self.out.join(name));
     }
 }
@@ -539,6 +540,53 @@ fn all_of(good: i32, cycles: i32) -> Outcome {
     }
 }
 
+/// Three made-up programs: the cycles, and what can go wrong with them.
+fn desk_part(b: &Bench, cycles: i32, report: &mut String) -> bool {
+    let mut passed = true;
+    let mut said = String::new();
+    let outcome = control(b, &mut said);
+    passed &= note(report, "the check fails when it should", outcome);
+    println!("{said}");
+    let _ = writeln!(report, "{said}");
+
+    let good = repeat(cycles, report, |n| {
+        let done = b.cycle(n);
+        if n == 1 {
+            b.picture("2-restored.png");
+        }
+        done
+    });
+    let name = format!("{good} of {cycles} cycles");
+    passed &= note(report, &name, all_of(good, cycles));
+
+    passed &= note(report, "a program left open", leftover(b));
+    let outcome = slower_than_usual(b);
+    passed &= note(report, "a window slower than usual", outcome);
+
+    let mut said = String::new();
+    let outcome = missing(b, &mut said);
+    passed &= note(report, "one program missing", outcome);
+    println!("{said}");
+    let _ = writeln!(report, "{said}");
+    passed
+}
+
+/// The same program started more than once.
+fn copies_part(b: &Bench, cycles: i32, report: &mut String) -> bool {
+    let mut passed = true;
+    let _ = writeln!(report, "## The same program started more than once\n");
+    for c in &COPIES {
+        println!("{}", c.name);
+        let cycles = if c.few { cycles.min(3) } else { cycles };
+        let mut table = String::new();
+        let good = repeat(cycles, &mut table, |n| copies_cycle(b, c, n));
+        let name = format!("{}: {good} of {cycles} cycles", c.name);
+        passed &= note(report, &name, all_of(good, cycles));
+        let _ = writeln!(report, "{table}");
+    }
+    passed
+}
+
 /// Add `outcome` to the report; whether it passed. Never leaves windows for
 /// the next part.
 fn note(report: &mut String, name: &str, outcome: Outcome) -> bool {
@@ -608,43 +656,16 @@ pub fn all() -> i32 {
         return 2;
     }
 
-    let mut passed = true;
-    let mut said = String::new();
-    let outcome = control(&b, &mut said);
-    passed &= note(&mut report, "the check fails when it should", outcome);
-    println!("{said}");
-    let _ = writeln!(report, "{said}");
-
-    let good = repeat(cycles, &mut report, |n| {
-        let done = b.cycle(n);
-        if n == 1 {
-            b.picture("2-restored.png");
+    let part = env("CONTEXTFLOW_REAL_DESKTOP_PART").unwrap_or_default();
+    let passed = match part.as_str() {
+        "desk" => desk_part(&b, cycles, &mut report),
+        "copies" => copies_part(&b, cycles, &mut report),
+        "programs" => {
+            report.push_str(&programs::all(&b, cycles.min(5)));
+            true
         }
-        done
-    });
-    let name = format!("{good} of {cycles} cycles");
-    passed &= note(&mut report, &name, all_of(good, cycles));
-
-    passed &= note(&mut report, "a program left open", leftover(&b));
-    let outcome = slower_than_usual(&b);
-    passed &= note(&mut report, "a window slower than usual", outcome);
-
-    let mut said = String::new();
-    let outcome = missing(&b, &mut said);
-    passed &= note(&mut report, "one program missing", outcome);
-    println!("{said}");
-    let _ = writeln!(report, "{said}");
-
-    let _ = writeln!(report, "## The same program started more than once\n");
-    for c in &COPIES {
-        println!("{}", c.name);
-        let cycles = if c.few { cycles.min(3) } else { cycles };
-        let mut table = String::new();
-        let good = repeat(cycles, &mut table, |n| copies_cycle(&b, c, n));
-        let name = format!("{}: {good} of {cycles} cycles", c.name);
-        passed &= note(&mut report, &name, all_of(good, cycles));
-        let _ = writeln!(report, "{table}");
-    }
+        _ => panic!("CONTEXTFLOW_REAL_DESKTOP_PART must be desk, copies or programs"),
+    };
     write_report(&b.out, &report);
     i32::from(!passed)
 }

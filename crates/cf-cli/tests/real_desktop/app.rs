@@ -28,6 +28,23 @@ pub struct App {
     /// A `slow.txt` beside the program, holding a number, replaces it.
     pub next_ms: u64,
     color: u32,
+    /// Only windows of this class: some programs have others that aren't theirs
+    /// to the user (the taskbar belongs to Explorer).
+    pub class: &'static str,
+}
+
+impl App {
+    /// A program that is on the machine already.
+    pub const fn installed(id: &'static str, class: &'static str) -> Self {
+        App {
+            id,
+            titles: &[],
+            first_ms: 0,
+            next_ms: 0,
+            color: 0,
+            class,
+        }
+    }
 }
 
 /// An ordinary program, one with two windows, and one that is slow to appear.
@@ -38,6 +55,7 @@ pub const DESK: [App; 3] = [
         first_ms: 0,
         next_ms: 0,
         color: 0x0066_BBFF,
+        class: CLASS,
     },
     App {
         id: "birchnotes",
@@ -45,6 +63,7 @@ pub const DESK: [App; 3] = [
         first_ms: 0,
         next_ms: 400,
         color: 0x0099_CC99,
+        class: CLASS,
     },
     App {
         id: "cedarboard",
@@ -52,6 +71,7 @@ pub const DESK: [App; 3] = [
         first_ms: 3000,
         next_ms: 0,
         color: 0x00CC_9966,
+        class: CLASS,
     },
 ];
 
@@ -67,6 +87,7 @@ pub const TWICE: App = App {
     first_ms: 0,
     next_ms: 0,
     color: 0x00CC_99CC,
+    class: CLASS,
 };
 
 pub fn wide(s: &str) -> Vec<u16> {

@@ -24,7 +24,6 @@ struct Program {
 
 const NOTEPAD: &[&str] = &[r"C:\Windows\System32\notepad.exe"];
 const PAINT: &[&str] = &[r"C:\Windows\System32\mspaint.exe"];
-const CMD: &[&str] = &[r"C:\Windows\System32\cmd.exe"];
 const EXPLORER: &[&str] = &[r"C:\Windows\explorer.exe"];
 const EDGE: &[&str] = &[r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"];
 const CHROME: &[&str] = &[
@@ -41,7 +40,9 @@ const BLANK: &[&str] = &[
 ];
 const BROWSER_WINDOW: &str = "Chrome_WidgetWin_1";
 
-const PROGRAMS: [Program; 9] = [
+/// Not Command Prompt: Windows opens it in Windows Terminal, which the runner
+/// itself runs in, so closing its windows ends the job.
+const PROGRAMS: [Program; 8] = [
     Program {
         name: "Notepad, one window",
         app: App::installed("notepad", "Notepad"),
@@ -89,13 +90,6 @@ const PROGRAMS: [Program; 9] = [
         app: App::installed("chrome", BROWSER_WINDOW),
         exe: CHROME,
         starts: &[BLANK, BLANK],
-    },
-    // Windows opens a command prompt in a window of Windows Terminal.
-    Program {
-        name: "Command Prompt (in Windows Terminal), started twice",
-        app: App::installed("windowsterminal", "CASCADIA_HOSTING_WINDOW_CLASS"),
-        exe: CMD,
-        starts: &[&[], &[]],
     },
 ];
 
@@ -161,7 +155,7 @@ fn cycle(
     std::thread::sleep(Duration::from_millis(1500));
     let mut now = look(&apps);
     if n == 1 {
-        let name = p.name.replace([',', ' ', '(', ')'], "-");
+        let name = p.name.replace([',', ' '], "-");
         b.picture(&format!("{name}.png"));
     }
     c.cycles += 1;
@@ -180,6 +174,23 @@ fn cycle(
         }
     }
     c.misplaced += back - in_place.min(back);
+    // Left in `now`: what is in no saved place, which can be a window the
+    // program opened by itself.
+    let gone = saved.len() - in_place;
+    if now.len() > gone || back > in_place {
+        b.picture(&format!(
+            "{}-extra-{n}.png",
+            p.name.replace([',', ' '], "-")
+        ));
+        std::thread::sleep(Duration::from_secs(3));
+        for w in &now {
+            let still = look(&apps).iter().any(|n| n.hwnd == w.hwnd);
+            c.said.push(format!(
+                "cycle {n}: in no saved place: '{}' {:?} (still there: {still})",
+                w.title, w.rect
+            ));
+        }
+    }
     let said: Vec<&str> = (text.lines())
         .map(str::trim)
         .filter(|l| l.contains(p.app.id) && !l.ends_with("...") && !l.contains(" is back "))

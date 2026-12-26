@@ -199,19 +199,12 @@ pub fn open(apps: &[&App], exe: impl Fn(&App) -> PathBuf) -> Result<Vec<Seen>, S
 }
 
 pub fn start(exe: &Path, args: &[&str]) -> Result<(), String> {
-    let mut start = Command::new(exe);
-    start.args(args);
-    // A command prompt that reads from nothing ends at once.
-    let started = if exe.ends_with("cmd.exe") {
-        cf_windows::spawn_in_new_console(&mut start)
-    } else {
-        start
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-    };
-    started
+    Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
         .map(drop)
         .map_err(|e| format!("could not start {}: {e}", exe.display()))
 }

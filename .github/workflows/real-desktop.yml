@@ -37,7 +37,9 @@ jobs:
           - part: copies
             name: Same program more than once (Windows desktop)
           - part: programs
-            name: Notepad, Explorer, browsers (Windows desktop)
+            name: Notepad, Paint, Explorer (Windows desktop)
+          - part: browsers
+            name: Browsers without extension (Windows desktop)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -55,7 +57,7 @@ jobs:
       # A browser nobody has used yet shows a welcome window instead of its own,
       # and keeps running after its last window is closed.
       - name: Set up the browsers as if they had been used before
-        if: matrix.part == 'programs'
+        if: matrix.part == 'browsers'
         run: |
           $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
           $chrome = 'HKLM:\SOFTWARE\Policies\Google\Chrome'

@@ -462,11 +462,6 @@ fn browser_without_extension_reopens_both_windows_with_new_window_flag() {
             "{id}: {}",
             step.message
         );
-        assert!(
-            step.message.contains("can't be told apart"),
-            "{id}: {}",
-            step.message
-        );
     }
 }
 

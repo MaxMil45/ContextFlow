@@ -714,11 +714,7 @@ fn finish(
         );
     }
     let plain_browser_note = (cf_browser::is_browser(&app_id) && p.tabs.is_none() && placed > 0)
-        .then_some(if placed == 1 {
-            "the window came back, but its tabs were not saved (ContextFlow extension not connected); without the extension, other profiles, installed web app windows and private windows can't be told apart"
-        } else {
-            "the windows came back, but their tabs were not saved (ContextFlow extension not connected); without the extension, other profiles, installed web app windows and private windows can't be told apart"
-        });
+        .then_some("its tabs were not saved because the ContextFlow extension wasn't connected");
     let with_note = |mut message: String| {
         if let Some(note) = plain_browser_note {
             message = format!("{message}; {note}");

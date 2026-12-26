@@ -655,9 +655,9 @@ shows no new window within the timeout is the last one, since a single-instance
 program hands it to the copy that is already running. Known browsers (Chrome and
 Edge) without saved tab state keep all ordinary windows in one process, so they
 count missing windows instead of `process_group`s and pass `--new-window` for
-each additional start; the summary notes that tabs were not saved and that
-without the extension, other profiles, installed web app windows and private
-windows can't be told apart. Windows that were already open are paired with
+each additional start; the summary says that tabs were not saved. Without the
+extension, other profiles, installed web apps and private windows can't be told
+apart, so they come back as ordinary windows. Windows that were already open are paired with
 their saved places first and keep them. Nothing is started again when the
 program also has a window on another virtual desktop.
 

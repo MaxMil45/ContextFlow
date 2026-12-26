@@ -32,7 +32,6 @@ pub enum State {
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub hwnd: isize,
-    pub pid: u32,
     pub app: String,
     pub title: String,
     pub class: String,
@@ -134,7 +133,6 @@ pub fn look(apps: &[&App]) -> Vec<Seen> {
             let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(0);
             out.push(Seen {
                 hwnd: hwnd as isize,
-                pid,
                 app: app.into_owned(),
                 title,
                 class,

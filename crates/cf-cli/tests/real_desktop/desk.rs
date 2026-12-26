@@ -172,16 +172,21 @@ fn look_until(apps: &[&App], done: impl Fn(&[Seen]) -> bool) -> Vec<Seen> {
     }
 }
 
+/// [`look_until`], where not getting there is an error.
+pub fn wait_until(apps: &[&App], done: impl Fn(&[Seen]) -> bool) -> Result<(), String> {
+    let seen = look_until(apps, &done);
+    if done(&seen) {
+        Ok(())
+    } else {
+        Err(format!("still {} windows open after 20 s", seen.len()))
+    }
+}
+
 /// Start each of `apps` once and wait for all their windows.
 pub fn open(apps: &[&App], exe: impl Fn(&App) -> PathBuf) -> Result<Vec<Seen>, String> {
     let before = look(apps).len();
     for app in apps {
-        Command::new(exe(app))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("could not start {}: {e}", app.id))?;
+        start(&exe(app), &[])?;
     }
     let want = before + apps.iter().map(|a| a.titles.len()).sum::<usize>();
     let seen = look_until(apps, |s| s.len() == want);
@@ -189,6 +194,35 @@ pub fn open(apps: &[&App], exe: impl Fn(&App) -> PathBuf) -> Result<Vec<Seen>, S
         Ok(seen)
     } else {
         Err(format!("{} windows opened, expected {want}", seen.len()))
+    }
+}
+
+fn start(exe: &Path, args: &[&str]) -> Result<(), String> {
+    Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("could not start {}: {e}", exe.display()))
+}
+
+/// Start `app` once for each of `titles`, giving it that title, and wait for
+/// all the windows.
+pub fn open_copies(app: &App, exe: &Path, titles: &[&str]) -> Result<Vec<Seen>, String> {
+    for title in titles {
+        start(exe, &[title])?;
+    }
+    let seen = look_until(&[app], |s| s.len() == titles.len());
+    if seen.len() == titles.len() {
+        Ok(seen)
+    } else {
+        Err(format!(
+            "{} windows opened, expected {}",
+            seen.len(),
+            titles.len()
+        ))
     }
 }
 

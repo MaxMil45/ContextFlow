@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use cf_core::Rect;
 
 use crate::app::{App, DESK, TWICE};
-use crate::check::{compare, tolerance, Verdict};
+use crate::check::{compare, compare_places, off_by, tolerance, Verdict};
 use crate::desk::{self, look, Seen, State};
 
 const WORKSPACE: &str = "Test desk";
@@ -30,6 +30,10 @@ fn desk_apps() -> Vec<&'static App> {
     DESK.iter().collect()
 }
 
+fn all_apps() -> Vec<&'static App> {
+    DESK.iter().chain([&TWICE]).collect()
+}
+
 impl Bench {
     /// Each program in a folder of its own, like an installed one.
     fn exe(&self, app: &App) -> PathBuf {
@@ -38,7 +42,7 @@ impl Bench {
     }
 
     fn install(&self) -> std::io::Result<()> {
-        for app in DESK.iter().chain([&TWICE]) {
+        for app in all_apps() {
             let exe = self.exe(app);
             fs::create_dir_all(exe.parent().unwrap())?;
             fs::copy(std::env::current_exe()?, exe)?;
@@ -82,6 +86,17 @@ impl Bench {
         self.contextflow(&["restore", WORKSPACE])
     }
 
+    /// A place for window `i`, another one in every cycle.
+    fn place(&self, cycle: i32, i: i32) -> Rect {
+        let a = self.area;
+        Rect {
+            x: a.x + 11 + (cycle * 37 + i * 173) % (a.width - 460),
+            y: a.y + 7 + (cycle * 23 + i * 89) % (a.height - 380),
+            width: 300 + (cycle * 13 + i * 31) % 130,
+            height: 220 + (cycle * 17 + i * 19) % 130,
+        }
+    }
+
     /// A different arrangement for every cycle, so a window can't be in the
     /// right place because it was there last time. Some windows are maximized,
     /// minimized or snapped to the left edge.
@@ -93,12 +108,7 @@ impl Bench {
                 ("cedarboard", 4) => State::Minimized,
                 _ => State::Normal,
             };
-            let mut to = Rect {
-                x: a.x + 11 + (cycle * 37 + i * 173) % (a.width - 460),
-                y: a.y + 7 + (cycle * 23 + i * 89) % (a.height - 380),
-                width: 300 + (cycle * 13 + i * 31) % 130,
-                height: 220 + (cycle * 17 + i * 19) % 130,
-            };
+            let mut to = self.place(cycle, i);
             if i == 1 && cycle % 4 == 3 {
                 // Where Windows itself puts a window snapped to the left half:
                 // its invisible border lies past the edge.
@@ -326,46 +336,213 @@ fn missing(b: &Bench, report: &mut String) -> Outcome {
     }
 }
 
-/// The same program started twice. ContextFlow starts a program once, so one
-/// window is missing afterwards; the result has to say so.
-fn started_twice(b: &Bench, report: &mut String) -> Outcome {
+/// One way of having the same program open more than once.
+struct Copies {
+    name: &'static str,
+    titles: &'static [&'static str],
+    /// How many of them are closed before the restore; the others stay open.
+    closed: usize,
+    /// What `single.txt` says during the restore: by then the program runs
+    /// only once.
+    single: Option<&'static str>,
+    /// Windows that can come back.
+    back: usize,
+    /// All cycles, or only a few of a slow or less common case.
+    few: bool,
+}
+
+const LEFT_RIGHT: &[&str] = &["Dove Pad - Left", "Dove Pad - Right"];
+
+const COPIES: [Copies; 7] = [
+    Copies {
+        name: "two copies, both closed",
+        titles: LEFT_RIGHT,
+        closed: 2,
+        single: None,
+        back: 2,
+        few: false,
+    },
+    Copies {
+        name: "two copies with the same title, both closed",
+        titles: &["Dove Pad", "Dove Pad"],
+        closed: 2,
+        single: None,
+        back: 2,
+        few: false,
+    },
+    Copies {
+        name: "two copies, one still open",
+        titles: LEFT_RIGHT,
+        closed: 1,
+        single: None,
+        back: 2,
+        few: false,
+    },
+    Copies {
+        name: "two copies with the same title, one still open",
+        titles: &["Dove Pad", "Dove Pad"],
+        closed: 1,
+        single: None,
+        back: 2,
+        few: false,
+    },
+    Copies {
+        name: "three copies, all closed",
+        titles: &["Dove Pad - One", "Dove Pad - Two", "Dove Pad - Three"],
+        closed: 3,
+        single: None,
+        back: 3,
+        few: false,
+    },
+    Copies {
+        name: "a second start becomes a window of the first",
+        titles: LEFT_RIGHT,
+        closed: 2,
+        single: Some("window"),
+        back: 2,
+        few: true,
+    },
+    Copies {
+        name: "a second start does nothing",
+        titles: LEFT_RIGHT,
+        closed: 2,
+        single: Some("nothing"),
+        back: 1,
+        few: true,
+    },
+];
+
+/// The same program started more than once: every copy comes back in a place
+/// of its own, one that was left open keeps its own, and none is opened twice.
+fn copies_cycle(b: &Bench, c: &Copies, cycle: i32) -> Result<(Verdict, f64), String> {
     let apps = [&TWICE];
-    let opened = desk::open(&[&TWICE, &TWICE], |a| b.exe(a))?;
+    let exe = b.exe(&TWICE);
+    let opened = desk::open_copies(&TWICE, &exe, c.titles)?;
     for (i, w) in (0..).zip(&opened) {
-        let to = Rect {
-            x: b.area.x + 30 + i * 350,
-            y: b.area.y + 60,
-            width: 320,
-            height: 240,
-        };
-        desk::put(w.hwnd, to, State::Normal);
+        desk::put(w.hwnd, b.place(cycle, i), State::Normal);
     }
+    std::thread::sleep(Duration::from_millis(300));
     let saved = look(&apps);
     b.capture(&apps)?;
+
+    // Close another one each cycle, and move the ones left open a little.
+    let mut order: Vec<&Seen> = saved.iter().collect();
+    order.sort_by_key(|w| w.rect.x);
+    order.rotate_left(cycle as usize % saved.len());
+    let (closed, open) = order.split_at(c.closed);
+    for w in closed {
+        desk::close_window(w.hwnd);
+    }
+    desk::wait_until(&apps, |s| s.len() == open.len())?;
+    for w in open {
+        let mut away = w.rect;
+        away.x += 25;
+        away.y += 15;
+        desk::put(w.hwnd, away, State::Normal);
+    }
+
+    let flag = exe.with_file_name("single.txt");
+    if let Some(how) = c.single {
+        fs::write(&flag, how).map_err(|e| e.to_string())?;
+    }
+    let started = Instant::now();
+    let text = b.restore();
+    let seconds = started.elapsed().as_secs_f64();
+    if c.single.is_some() {
+        fs::remove_file(&flag).map_err(|e| e.to_string())?;
+    }
+    let text = text?;
+
+    std::thread::sleep(Duration::from_millis(500));
+    let now = look(&apps);
+    let mut v = compare_places(&saved, &now, b.tolerance);
+    for w in open {
+        let own = now.iter().find(|n| n.hwnd == w.hwnd);
+        if own.is_none_or(|n| off_by(&n.rect, &w.rect) > b.tolerance) {
+            v.problems.push(format!(
+                "'{}' was left open and is not in its own place",
+                w.title
+            ));
+        }
+    }
+    let all_back = text.contains("Result: success");
+    if c.back == saved.len() {
+        let running = desk::processes(&apps);
+        let want = if c.single.is_some() { 1 } else { saved.len() };
+        if running != want {
+            v.problems
+                .push(format!("{running} programs running, expected {want}"));
+        }
+        if !all_back {
+            v.problems.push(format!("ContextFlow said:\n{text}"));
+        }
+    } else if v.found == c.back && v.problems.len() == saved.len() - c.back {
+        // As many as can come back did, each in a saved place. The result has
+        // to name the ones that didn't.
+        v.problems.clear();
+        let gone =
+            (saved.iter()).filter(|s| !now.iter().any(|n| off_by(&n.rect, &s.rect) <= b.tolerance));
+        for s in gone {
+            if all_back || !text.contains(&s.title) {
+                v.problems.push(format!(
+                    "the result does not say that '{}' is missing:\n{text}",
+                    s.title
+                ));
+            }
+        }
+    }
     desk::close(&apps)?;
-    let text = b.restore()?;
-    let back = look(&apps);
-    let _ = writeln!(
-        report,
-        "\n{} of {} windows came back:\n\n```text\n{}\n```\n",
-        back.len(),
-        saved.len(),
-        text.trim_end()
+    Ok((v, seconds))
+}
+
+/// `cycles` of one case: a table, and whether all passed.
+fn repeat(
+    cycles: i32,
+    report: &mut String,
+    mut cycle: impl FnMut(i32) -> Result<(Verdict, f64), String>,
+) -> i32 {
+    let mut table = String::from(
+        "| Cycle | Expected | Found | Largest error (px) | Restore (s) | Result |\n|--:|--:|--:|--:|--:|---|\n",
     );
-    desk::close(&apps)?;
-    if !back.iter().all(|n| saved.iter().any(|s| s.rect == n.rect)) {
-        return Err("the window that came back is not where either was".into());
+    let mut good = 0;
+    for n in 1..=cycles {
+        let row = match cycle(n) {
+            Ok((v, seconds)) => {
+                let result = if v.passed() {
+                    good += 1;
+                    "pass".to_string()
+                } else {
+                    format!("FAIL: {}", v.problems.join("; ").replace('\n', "<br>"))
+                };
+                format!(
+                    "| {n} | {} | {} | {} | {seconds:.1} | {result} |",
+                    v.expected, v.found, v.worst_px
+                )
+            }
+            Err(e) => format!("| {n} | | | | | FAIL: {} |", e.replace('\n', "<br>")),
+        };
+        println!("{row}");
+        let _ = writeln!(table, "{row}");
+        if let Err(e) = desk::close(&all_apps()) {
+            println!("{e}");
+        }
     }
-    if back.len() < saved.len() && !text.contains("arranged 1 of 2") {
-        return Err("a window is missing and the result does not say so".into());
+    let _ = writeln!(report, "{table}");
+    good
+}
+
+fn all_of(good: i32, cycles: i32) -> Outcome {
+    if good == cycles {
+        Ok(())
+    } else {
+        Err(format!("{} failed", cycles - good))
     }
-    Ok(())
 }
 
 /// Add `outcome` to the report; whether it passed. Never leaves windows for
 /// the next part.
 fn note(report: &mut String, name: &str, outcome: Outcome) -> bool {
-    let left = desk::close(&DESK.iter().chain([&TWICE]).collect::<Vec<_>>());
+    let left = desk::close(&all_apps());
     let line = match outcome.and(left) {
         Ok(()) => format!("**PASS** {name}\n"),
         Err(e) => format!("**FAIL** {name}: {e}\n"),
@@ -438,59 +615,35 @@ pub fn all() -> i32 {
     println!("{said}");
     let _ = writeln!(report, "{said}");
 
-    let mut table = String::from(
-        "| Cycle | Expected | Found | Largest error (px) | Restore (s) | Result |\n|--:|--:|--:|--:|--:|---|\n",
-    );
-    let mut good = 0;
-    for n in 1..=cycles {
-        let row = match b.cycle(n) {
-            Ok((v, seconds)) => {
-                let result = if v.passed() {
-                    good += 1;
-                    "pass".to_string()
-                } else {
-                    format!("FAIL: {}", v.problems.join("; ").replace('\n', "<br>"))
-                };
-                format!(
-                    "| {n} | {} | {} | {} | {seconds:.1} | {result} |",
-                    v.expected, v.found, v.worst_px
-                )
-            }
-            Err(e) => format!("| {n} | | | | | FAIL: {} |", e.replace('\n', "<br>")),
-        };
-        println!("{row}");
-        let _ = writeln!(table, "{row}");
+    let good = repeat(cycles, &mut report, |n| {
+        let done = b.cycle(n);
         if n == 1 {
             b.picture("2-restored.png");
         }
-        if let Err(e) = desk::close(&desk_apps()) {
-            println!("{e}");
-        }
-    }
-    let _ = writeln!(report, "{table}");
-    let all = if good == cycles {
-        Ok(())
-    } else {
-        Err(format!("{} failed", cycles - good))
-    };
-    passed &= note(&mut report, &format!("{good} of {cycles} cycles"), all);
+        done
+    });
+    let name = format!("{good} of {cycles} cycles");
+    passed &= note(&mut report, &name, all_of(good, cycles));
 
     passed &= note(&mut report, "a program left open", leftover(&b));
     let outcome = slower_than_usual(&b);
     passed &= note(&mut report, "a window slower than usual", outcome);
 
-    for (name, case) in [
-        (
-            "one program missing",
-            missing as fn(&Bench, &mut String) -> Outcome,
-        ),
-        ("the same program started twice", started_twice),
-    ] {
-        let mut said = String::new();
-        let outcome = case(&b, &mut said);
-        passed &= note(&mut report, name, outcome);
-        println!("{said}");
-        let _ = writeln!(report, "{said}");
+    let mut said = String::new();
+    let outcome = missing(&b, &mut said);
+    passed &= note(&mut report, "one program missing", outcome);
+    println!("{said}");
+    let _ = writeln!(report, "{said}");
+
+    let _ = writeln!(report, "## The same program started more than once\n");
+    for c in &COPIES {
+        println!("{}", c.name);
+        let cycles = if c.few { cycles.min(3) } else { cycles };
+        let mut table = String::new();
+        let good = repeat(cycles, &mut table, |n| copies_cycle(&b, c, n));
+        let name = format!("{}: {good} of {cycles} cycles", c.name);
+        passed &= note(&mut report, &name, all_of(good, cycles));
+        let _ = writeln!(report, "{table}");
     }
     write_report(&b.out, &report);
     i32::from(!passed)

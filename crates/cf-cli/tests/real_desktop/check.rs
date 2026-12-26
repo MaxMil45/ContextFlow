@@ -30,7 +30,7 @@ impl Verdict {
     }
 }
 
-fn off_by(a: &Rect, b: &Rect) -> i32 {
+pub fn off_by(a: &Rect, b: &Rect) -> i32 {
     [
         a.x - b.x,
         a.y - b.y,
@@ -41,6 +41,42 @@ fn off_by(a: &Rect, b: &Rect) -> i32 {
     .map(i32::abs)
     .max()
     .unwrap_or(0)
+}
+
+/// Compare by place alone, for copies of one program: what a copy was started
+/// with isn't saved, so its title may differ when it is back. Every saved place
+/// needs a window of its own, and no window may be left over.
+pub fn compare_places(saved: &[Seen], now: &[Seen], tolerance: i32) -> Verdict {
+    let mut problems = Vec::new();
+    let mut worst_px = 0;
+    let mut left: Vec<&Seen> = now.iter().collect();
+    for s in saved {
+        let off = |n: &Seen| off_by(&n.normal, &s.normal);
+        let Some(i) = (0..left.len())
+            .filter(|&i| left[i].app == s.app && off(left[i]) <= tolerance)
+            .min_by_key(|&i| off(left[i]))
+        else {
+            problems.push(format!("no window in the place of '{}'", s.title));
+            continue;
+        };
+        let n = left.swap_remove(i);
+        worst_px = worst_px.max(off(n));
+        if n.state != s.state || n.screen != s.screen {
+            problems.push(format!(
+                "'{}': {:?} on {}, was {:?} on {}",
+                s.title, n.state, n.screen, s.state, s.screen
+            ));
+        }
+    }
+    for n in left {
+        problems.push(format!("'{}' is in no saved place: {:?}", n.title, n.rect));
+    }
+    Verdict {
+        expected: saved.len(),
+        found: now.len(),
+        worst_px,
+        problems,
+    }
 }
 
 /// Compare the windows open now with the ones that were saved.

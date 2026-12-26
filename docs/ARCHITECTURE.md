@@ -101,7 +101,7 @@ browser extension, through its helper program); force close never ends a program
 showing a dialog (it is probably asking to save); ten unused dependencies were
 removed; the CLI help leads with the everyday commands and
 hides the advanced ones; the "leaving" and "entering" cleanups run together;
-the first poll starts at 25 ms; the History tab can delete all older versions; the snapshot fingerprint no longer changes between
+the first poll starts at 25 ms; the History tab can delete older versions; the snapshot fingerprint no longer changes between
 identical desks; fixed pauses replaced by place-at-once-then-recheck; cleanup
 closes programs together and alongside the restore; Explorer folders are read
 from the Shell by window handle; the saved stacking order and focus are

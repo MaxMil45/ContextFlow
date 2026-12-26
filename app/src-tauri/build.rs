@@ -28,6 +28,7 @@ fn main() {
         "delete_workspace",
         "set_pinned_version",
         "delete_snapshot",
+        "preview_delete_old_snapshots",
         "delete_old_snapshots",
         "remove_from_workspace",
         "get_trust_review",

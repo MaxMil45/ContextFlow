@@ -318,7 +318,7 @@ pub fn restore_workspace(
         .into_iter()
         .map(|(app, ms)| (app, Duration::from_millis(ms)))
         .collect();
-    let opts = RestoreOptions {
+    let mut opts = RestoreOptions {
         timeout: args.timeout,
         app_settle,
         only: args.only.clone(),
@@ -339,6 +339,7 @@ pub fn restore_workspace(
             cf_windows::unminimize_window(h)
         });
     }
+    opts.same_windows = crate::same_windows::still_open(db, &snapshot);
     // What is open before the new desk comes up: whatever of it the restore
     // doesn't take over isn't this workspace's (see `remember_entry` below).
     let open_before = if switching {

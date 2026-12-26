@@ -1185,7 +1185,7 @@ if any app needs attention, else `success`.
 | `context_snapshots` | Snapshots: number, time, hash, capture status, origin, **canonical payload JSON**. Immutable (trigger). |
 | `restore_runs`, `restore_steps` | History: one run per restore, one step per app, plus per-phase timings (`component_type = 'phase'`) and the first-window time (`'milestone'`). The newest 50 runs per snapshot are kept. |
 | `context_events` | The timeline: switch, restore, leave, park, resume. The newest 1,000 are kept. |
-| `app_state` | A small key/value table: the active workspace, the park stack, the "session open" mark. |
+| `app_state` | A small key/value table: the active workspace, the park stack, the "session open" mark, and which open window (handle, process id and its start time) each saved window of a recent version was (`windows.saved_handles`), so that windows with the same title go back to their own places. |
 
 ### 9.4 Migrations
 
@@ -1223,6 +1223,10 @@ Manual and automatic saves are counted **separately**:
 * Manual saves: kept unless the user's rules say otherwise (`keep_last`,
   `max_age_days`). A snapshot is pruned only if it is outside **all** the
   rules that are set.
+
+"Delete older versions" in the app applies `keep_last = 1` once. It first shows
+which versions go and which stay and why (`retention_review`), and deletes only
+the ones it showed.
 
 > **Why separate counts.** A day of switching creates many auto-saves; they
 > must never push out the versions the user saved on purpose.

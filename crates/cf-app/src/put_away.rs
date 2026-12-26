@@ -321,7 +321,11 @@ pub fn leave_out_others(
         }
     }
     if !out.is_empty() {
-        crate::autosave::leave_out_foreign(&mut result.payload, &result.window_ids, out.clone());
+        crate::autosave::leave_out_foreign(
+            &mut result.payload,
+            &mut result.window_ids,
+            out.clone(),
+        );
         let left = &result.payload.applications;
         result.browser_tabs.retain_mut(|(name, windows, tabs)| {
             let state = left
@@ -694,6 +698,7 @@ mod tests {
             warnings: Vec::new(),
             browser_tabs: Vec::new(),
             excluded_windows: 0,
+            excluded_apps: Vec::new(),
             minimized_windows: 0,
             window_ids: windows.iter().map(|w| (w.id.0, w.id.1)).collect(),
             windows_failed: false,

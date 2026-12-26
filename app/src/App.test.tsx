@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { mockCalls } from "./dev/mockBackend";
-import { api, type Settings } from "./ipc/client";
+import { api, type OldVersions, type Settings } from "./ipc/client";
 
 /** Open the app and pick a workspace in the sidebar by name. */
 async function open(name: string) {
@@ -76,6 +76,79 @@ describe("History", () => {
     expect(screen.getByRole("button", { name: "Delete older…" })).toBeInTheDocument();
     // The same summary as the Overview, tabs and folders included.
     expect(screen.getByText("1 window · 7 tabs")).toBeInTheDocument();
+  });
+
+  /** Open the question with `plan` as what the storage says would happen. */
+  async function askToDelete(plan: OldVersions) {
+    vi.spyOn(api, "previewDeleteOldSnapshots").mockResolvedValue(plan);
+    const user = await open("Spider");
+    await user.click(screen.getByRole("tab", { name: /History/ }));
+    await user.click(await screen.findByRole("button", { name: "Delete older…" }));
+    return { user, dialog: within(await screen.findByRole("dialog")) };
+  }
+
+  it("says which versions go and which stay, and deletes only those", async () => {
+    try {
+      const { user, dialog } = await askToDelete({
+        delete: [4, 3, 1],
+        keep: [
+          { version: 9, because: "newest" },
+          { version: 8, because: "automatic" },
+          { version: 7, because: "automatic" },
+          { version: 6, because: "savedByHand" },
+          { version: 5, because: "screens" },
+          { version: 2, because: "pinned" },
+        ],
+      });
+      expect(await dialog.findByText(/permanently deletes 3 versions/)).toHaveTextContent("v1, v3 and v4");
+      expect(dialog.getByText("6 versions stay:")).toBeInTheDocument();
+      expect(dialog.getAllByRole("listitem").map((l) => l.textContent)).toEqual([
+        "v9: the newest",
+        "v2: pinned",
+        "v6: the newest one that wasn't saved automatically",
+        "v7 and v8: saved automatically (ContextFlow keeps the newest 5 of these)",
+        "v5: the newest for another set of screens",
+      ]);
+      await user.click(dialog.getByRole("button", { name: "Delete 3 versions" }));
+      expect(await screen.findByText("Deleted 3 older versions of “Spider”")).toBeInTheDocument();
+      expect(mockCalls.filter((c) => c.cmd === "delete_old_snapshots").at(-1)?.args.versions).toEqual([4, 3, 1]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("can't delete older versions when there are none", async () => {
+    try {
+      const { dialog } = await askToDelete({
+        delete: [],
+        keep: [
+          { version: 2, because: "newest" },
+          { version: 1, because: "automatic" },
+        ],
+      });
+      expect(await dialog.findByText(/has no older versions to delete/)).toBeInTheDocument();
+      expect(dialog.getByText("v1: saved automatically (ContextFlow keeps the newest 5 of these)")).toBeInTheDocument();
+      expect(dialog.getByRole("button", { name: "Delete older versions" })).toBeDisabled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("deletes nothing when what would go can't be read, and says when nothing went", async () => {
+    try {
+      const { user, dialog } = await askToDelete({ delete: [1], keep: [{ version: 2, because: "newest" }] });
+      vi.spyOn(api, "deleteOldSnapshots").mockResolvedValue([]);
+      await user.click(await dialog.findByRole("button", { name: "Delete 1 version" }));
+      expect(await screen.findByText(/Nothing was deleted/)).toBeInTheDocument();
+
+      vi.spyOn(api, "previewDeleteOldSnapshots").mockRejectedValue({ code: "busy", message: "In use." });
+      await user.click(screen.getByRole("button", { name: "Delete older…" }));
+      const again = within(await screen.findByRole("dialog"));
+      expect(await again.findByText(/In use/)).toBeInTheDocument();
+      expect(again.getByRole("button", { name: "Delete older versions" })).toBeDisabled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("offers no 'Delete older' with a single version", async () => {

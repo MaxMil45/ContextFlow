@@ -118,6 +118,7 @@ pub fn run() {
             commands::delete_workspace,
             commands::set_pinned_version,
             commands::delete_snapshot,
+            commands::preview_delete_old_snapshots,
             commands::delete_old_snapshots,
             commands::remove_from_workspace,
             commands::get_trust_review,

@@ -47,14 +47,47 @@ pub struct CaptureOptions<'a> {
     pub detect: cf_detect::Sources,
 }
 
+/// What becomes of an open window in a capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Save,
+    /// Never saved, or not one of the programs asked for: not worth a word.
+    Ignored,
+    /// Left out by a rule of the user's own.
+    Excluded,
+}
+
+/// `excluded` are the programs of `rules` that are never saved
+/// ([`CaptureConfig::normalized_excluded_processes`]).
+fn verdict(
+    app_id: &str,
+    title: &str,
+    only: &[String],
+    rules: &CaptureConfig,
+    excluded: &[String],
+) -> Verdict {
+    if BUILTIN_EXCLUDED_PROCESSES.contains(&app_id)
+        || (!only.is_empty() && !only.iter().any(|o| o == app_id))
+    {
+        Verdict::Ignored
+    } else if excluded.iter().any(|e| e == app_id) || rules.title_is_excluded(title) {
+        Verdict::Excluded
+    } else {
+        Verdict::Save
+    }
+}
+
 pub struct CaptureResult {
     pub payload: SnapshotPayload,
     pub status: CaptureStatus,
     pub warnings: Vec<String>,
     /// (browser name, windows, tabs) saved for each browser.
     pub browser_tabs: Vec<(String, usize, usize)>,
-    /// Windows skipped because of configured exclusion rules.
+    /// Windows left out by the user's own rules: excluded and always-on
+    /// programs, and excluded titles. Not those that are never saved.
     pub excluded_windows: usize,
+    /// The programs those windows belong to (application ids).
+    pub excluded_apps: Vec<String>,
     /// Windows saved as minimized (they will reopen minimized).
     pub minimized_windows: usize,
     /// The system's handle and process id of each window of
@@ -152,12 +185,10 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     let mut handles: Vec<isize> = Vec::new();
     let mut processes: Vec<u32> = Vec::new();
     let mut excluded_windows = 0;
+    let mut excluded_apps = Vec::new();
     let mut minimized_windows = 0;
 
     let user_excluded = opts.rules.normalized_excluded_processes();
-    let is_excluded_process = |id: &str| {
-        BUILTIN_EXCLUDED_PROCESSES.contains(&id) || user_excluded.iter().any(|e| e == id)
-    };
 
     let mut browser_tabs = Vec::new();
 
@@ -200,14 +231,17 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                                 continue;
                             };
                             let app_id = application_id(&exe);
-                            if is_excluded_process(&app_id)
-                                || (!opts.only.is_empty() && !opts.only.contains(&app_id))
+                            match verdict(&app_id, &w.title, opts.only, opts.rules, &user_excluded)
                             {
-                                continue;
-                            }
-                            if opts.rules.title_is_excluded(&w.title) {
-                                excluded_windows += 1;
-                                continue;
+                                Verdict::Save => {}
+                                Verdict::Ignored => continue,
+                                Verdict::Excluded => {
+                                    excluded_windows += 1;
+                                    if !excluded_apps.contains(&app_id) {
+                                        excluded_apps.push(app_id);
+                                    }
+                                    continue;
+                                }
                             }
                             apps.entry(app_id.clone()).or_insert_with(|| {
                                 // Microsoft Store apps are started by package id; save it
@@ -398,6 +432,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         warnings,
         browser_tabs,
         excluded_windows,
+        excluded_apps,
         minimized_windows,
         window_ids: handles.into_iter().zip(processes).collect(),
         windows_failed,
@@ -828,6 +863,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_window_your_rules_hide_is_counted_and_no_other() {
+        let mut rules = CaptureConfig {
+            excluded_processes: vec!["CharMap.exe".into()],
+            excluded_title_patterns: vec!["private".into()],
+            always_on: vec!["spotify".into()],
+            ..Default::default()
+        };
+        let look = |rules: &CaptureConfig, only: &[&str], app: &str, title: &str| {
+            let only: Vec<String> = only.iter().map(|o| o.to_string()).collect();
+            let excluded = rules.normalized_excluded_processes();
+            verdict(app, title, &only, rules, &excluded)
+        };
+        // By program, by title, and by both at once.
+        assert_eq!(
+            look(&rules, &[], "charmap", "Characters"),
+            Verdict::Excluded
+        );
+        assert_eq!(
+            look(&rules, &[], "notepad", "Private - Notepad"),
+            Verdict::Excluded
+        );
+        assert_eq!(look(&rules, &[], "charmap", "private"), Verdict::Excluded);
+        assert_eq!(look(&rules, &[], "spotify", "Song"), Verdict::Excluded);
+        assert_eq!(look(&rules, &[], "notepad", "Notes"), Verdict::Save);
+        // Never saved, whatever the rules say: not the rules' doing.
+        rules.excluded_processes.push("contextflow".into());
+        for own in BUILTIN_EXCLUDED_PROCESSES {
+            assert_eq!(look(&rules, &[], own, "private"), Verdict::Ignored);
+        }
+        // Not asked for.
+        assert_eq!(look(&rules, &["notepad"], "charmap", ""), Verdict::Ignored);
+        assert_eq!(look(&rules, &["charmap"], "charmap", ""), Verdict::Excluded);
+        assert_eq!(look(&rules, &["notepad"], "notepad", ""), Verdict::Save);
+        // No rules at all.
+        let none = CaptureConfig::default();
+        assert_eq!(look(&none, &[], "charmap", "private"), Verdict::Save);
+    }
+
+    #[test]
     fn private_tabs_and_active_titles_are_removed_before_persistence() {
         let mut state: cf_browser::LiveState = serde_json::from_value(serde_json::json!({
             "browser":"chrome", "profile_id":"p", "updated_at":"2026-01-01T00:00:00Z",
@@ -971,6 +1045,7 @@ mod tests {
                 warnings: vec![],
                 browser_tabs: vec![],
                 excluded_windows: 0,
+                excluded_apps: Vec::new(),
                 minimized_windows: 0,
                 window_ids: vec![],
                 windows_failed: false,
@@ -1106,6 +1181,7 @@ mod tests {
             warnings: vec![],
             browser_tabs: vec![],
             excluded_windows: 0,
+            excluded_apps: Vec::new(),
             minimized_windows: 0,
             window_ids: vec![],
             windows_failed: false,

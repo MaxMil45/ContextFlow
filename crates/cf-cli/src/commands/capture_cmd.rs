@@ -5,11 +5,42 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 
 use cf_app::put_away::OtherWindows;
-use cf_app::workspace::{capture_and_save, CaptureSaveRequest, EmptyCapture};
+use cf_app::workspace::{
+    capture_and_save, CaptureSaveRequest, EmptyCapture, NotSaved, WhyNotSaved,
+};
 use cf_config::Config;
 use cf_storage::Database;
 
 use super::util::{fmt_versions, short_hash};
+
+/// Say which names given with --only saved nothing, and why. One that isn't
+/// open is most likely a typo.
+fn warn_not_saved(missing: &[NotSaved]) {
+    for (why, start, hint) in [
+        (
+            WhyNotSaved::NotOpen,
+            "not open",
+            "`contextflow windows` lists the names of what is open",
+        ),
+        (
+            WhyNotSaved::Excluded,
+            "left out by your settings",
+            "`contextflow config show` lists the excluded programs and titles",
+        ),
+        (
+            WhyNotSaved::OtherWorkspace,
+            "belongs to another workspace",
+            "--include-other-workspaces saves it too",
+        ),
+    ] {
+        let apps: Vec<&str> = (missing.iter().filter(|m| m.why == why))
+            .map(|m| m.app.as_str())
+            .collect();
+        if !apps.is_empty() {
+            eprintln!("  warning: {start}: {} ({hint})", apps.join(", "));
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_cmd(
@@ -55,12 +86,7 @@ pub(crate) fn capture_cmd(
         Ok(out) => out,
         Err(e) => {
             if let Some(empty) = e.downcast_ref::<EmptyCapture>() {
-                if !empty.missing_only.is_empty() {
-                    eprintln!(
-                        "  warning: not open: {} (`contextflow windows` lists the names of what is open)",
-                        empty.missing_only.join(", ")
-                    );
-                }
+                warn_not_saved(&empty.missing_only);
                 bail!(
                     "nothing to save: {}. Nothing was saved. To save an empty workspace on purpose, add --allow-empty.",
                     empty.cli_reason
@@ -119,7 +145,7 @@ pub(crate) fn capture_cmd(
     }
     if out.excluded_windows > 0 {
         println!(
-            "  ({} window(s) skipped by your exclusion rules)",
+            "  ({} window(s) left out by your settings)",
             out.excluded_windows
         );
     }
@@ -139,19 +165,7 @@ pub(crate) fn capture_cmd(
         );
     }
 
-    // A name in --only that matched nothing open is most likely a typo.
-    let missing: Vec<&str> = out
-        .normalized_only
-        .iter()
-        .filter(|o| !p.applications.iter().any(|a| &a.application_id == *o))
-        .map(String::as_str)
-        .collect();
-    if !missing.is_empty() {
-        eprintln!(
-            "  warning: not open: {} (`contextflow windows` lists the names of what is open)",
-            missing.join(", ")
-        );
-    }
+    warn_not_saved(&out.not_saved);
 
     let Some(snap) = &out.snapshot else {
         println!("Dry run: nothing saved.");

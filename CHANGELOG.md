@@ -35,6 +35,23 @@ All notable changes to ContextFlow are recorded here. The format follows
   ContextFlow learns how long a program takes to open its windows, and stopped
   waiting after that time even when a saved window was still missing. It now
   waits the full time until all of them are there.
+- **Two windows with the same title could swap places**: if you dragged each
+  one onto the other's place, a restore left them there, because it matched
+  such windows only by the nearest place. While a window stays open, ContextFlow
+  now recognises it and puts it back in its own place. After the window was
+  closed, or for versions saved before this one, the nearest place still counts.
+- **"Delete older versions" said it deleted everything but the newest**: it has
+  always kept more, such as the newest 5 automatic saves. What it deletes is
+  unchanged, but it now lists first which versions go, which stay and why, and
+  can't be pressed when there is nothing to delete.
+- **The number of windows left out by your settings was too low**: a capture
+  counted only windows hidden by their title, not those of excluded or
+  always-on programs.
+- **`capture --only` said "not open" about programs that were open**: it now
+  says when your settings leave a program out or its windows belong to another
+  workspace.
+- **Importing a workspace whose name is taken** no longer shows a command-line
+  option in the app. It says to rename the existing one first.
 
 ## [0.4.0] - 2026-12-25
 

@@ -7,7 +7,7 @@ use anyhow::Result;
 use chrono::Utc;
 
 use cf_config::Config;
-use cf_core::{CleanupConfig, Context, ContextId, Snapshot, SnapshotPayload};
+use cf_core::{ApplicationState, CleanupConfig, Context, ContextId, Snapshot, SnapshotPayload};
 use cf_storage::{Database, StorageError};
 
 use crate::autosave::OpenWindow;
@@ -20,7 +20,72 @@ use crate::session;
 pub struct EmptyCapture {
     pub message: String,
     pub cli_reason: &'static str,
-    pub missing_only: Vec<String>,
+    pub missing_only: Vec<NotSaved>,
+}
+
+/// A program asked for by name of which nothing was saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotSaved {
+    pub app: String,
+    pub why: WhyNotSaved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNotSaved {
+    NotOpen,
+    /// Open, but the user's own rules leave its windows out.
+    Excluded,
+    /// Open, but its windows belong to another workspace.
+    OtherWorkspace,
+}
+
+/// The programs of `only` that are not in `saved`, and why.
+fn not_saved(
+    only: &[String],
+    saved: &[ApplicationState],
+    excluded: &[String],
+    others: &[put_away::Other],
+) -> Vec<NotSaved> {
+    (only.iter())
+        .filter(|o| !saved.iter().any(|a| &a.application_id == *o))
+        .map(|o| NotSaved {
+            app: o.clone(),
+            why: if others.iter().any(|w| &w.window.2 == o) {
+                WhyNotSaved::OtherWorkspace
+            } else if excluded.contains(o) {
+                WhyNotSaved::Excluded
+            } else {
+                WhyNotSaved::NotOpen
+            },
+        })
+        .collect()
+}
+
+/// What to say when none of the programs asked for could be saved, in the app
+/// and on the command line.
+fn none_of_these(missing: &[NotSaved]) -> (&'static str, &'static str) {
+    let all = |why| missing.iter().all(|m| m.why == why);
+    if all(WhyNotSaved::NotOpen) {
+        (
+            "None of the programs you picked are open any more, so nothing was saved.",
+            "none of the programs given with --only is open",
+        )
+    } else if all(WhyNotSaved::OtherWorkspace) {
+        (
+            "The windows of the programs you picked belong to other workspaces, so nothing was saved.",
+            "the windows of the programs given with --only belong to other workspaces (--include-other-workspaces saves them too)",
+        )
+    } else if all(WhyNotSaved::Excluded) {
+        (
+            "Your settings leave out the programs you picked, so nothing was saved.",
+            "your settings leave out the programs given with --only",
+        )
+    } else {
+        (
+            "None of the programs you picked could be saved, so nothing was saved.",
+            "none of the programs given with --only could be saved",
+        )
+    }
 }
 
 impl std::fmt::Display for EmptyCapture {
@@ -87,8 +152,8 @@ pub struct CaptureSaveOutcome {
     /// Set when a pinned version differs from the newly saved version.
     pub pinned_version: Option<u32>,
     pub auto_pruned: Vec<u32>,
-    /// Normalized `--only` list, useful for reporting missing apps.
-    pub normalized_only: Vec<String>,
+    /// Programs asked for by name of which nothing was saved.
+    pub not_saved: Vec<NotSaved>,
     /// Set when this save is what put you in the workspace.
     pub entered: Option<EnteredBySave>,
 }
@@ -226,27 +291,19 @@ pub fn capture_and_save_locked(
     let found_nothing = result.payload.applications.is_empty() && result.payload.git.is_empty();
     capture::keep_uninspected_repos(&mut result, previous.as_ref().map(|p| &p.payload));
 
+    let missing_only = not_saved(
+        &only,
+        &result.payload.applications,
+        &result.excluded_apps,
+        &sorted.others,
+    );
     if found_nothing && !req.allow_empty {
-        let missing_only: Vec<String> = only
-            .iter()
-            .filter(|o| {
-                !result
-                    .payload
-                    .applications
-                    .iter()
-                    .any(|a| &a.application_id == *o)
-            })
-            .cloned()
-            .collect();
-        let (message, cli_reason) = if !sorted.others.is_empty() {
+        let (message, cli_reason) = if !missing_only.is_empty() {
+            none_of_these(&missing_only)
+        } else if !sorted.others.is_empty() {
             (
                 "The only windows open belong to other workspaces, so nothing was saved.",
                 "the only windows open belong to other workspaces (--include-other-workspaces saves them too)",
-            )
-        } else if !only.is_empty() {
-            (
-                "None of the programs you picked are open any more, so nothing was saved.",
-                "none of the programs given with --only is open",
             )
         } else if no_programs_chosen && repos.is_empty() {
             (
@@ -257,6 +314,11 @@ pub fn capture_and_save_locked(
             (
                 "Nothing is open to save, so nothing was saved.",
                 "without windows no programs are saved, and no --repo was given",
+            )
+        } else if result.excluded_windows > 0 {
+            (
+                "Your settings leave out every window that is open, so nothing was saved.",
+                "your settings leave out every window that is open",
             )
         } else {
             (
@@ -285,12 +347,13 @@ pub fn capture_and_save_locked(
             browser_tabs: result.browser_tabs,
             pinned_version: None,
             auto_pruned: Vec::new(),
-            normalized_only: only,
+            not_saved: missing_only,
             entered: None,
         });
     }
 
     let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
+    crate::same_windows::remember(db, snap.id, &result.window_ids);
     let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);
 
     let entered = enter_saved(db, &ctx, &snap, &sorted.kept, &open)?;
@@ -316,7 +379,7 @@ pub fn capture_and_save_locked(
         browser_tabs: result.browser_tabs,
         pinned_version,
         auto_pruned,
-        normalized_only: only,
+        not_saved: missing_only,
         entered,
     })
 }
@@ -608,6 +671,35 @@ pub fn create_workspace_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_was_not_saved_says_why() {
+        use WhyNotSaved::*;
+        let other = |app: &str| put_away::Other {
+            window: (1, 2, app.into()),
+            title: "Notes".into(),
+            workspace: "Other".into(),
+        };
+        let only: Vec<String> = ["gone", "hidden", "elsewhere"].map(String::from).into();
+        let found = not_saved(&only, &[], &["hidden".into()], &[other("elsewhere")]);
+        let whys: Vec<_> = found.iter().map(|n| (n.app.as_str(), n.why)).collect();
+        assert_eq!(
+            whys,
+            [
+                ("gone", NotOpen),
+                ("hidden", Excluded),
+                ("elsewhere", OtherWorkspace)
+            ]
+        );
+        assert!(not_saved(&[], &[], &["hidden".into()], &[]).is_empty());
+
+        // Only says "open" of programs that really aren't.
+        assert!(none_of_these(&found[..1]).1.contains("is open"));
+        assert!(none_of_these(&found[1..2]).0.contains("Your settings"));
+        assert!(none_of_these(&found[2..]).0.contains("other workspaces"));
+        assert!(none_of_these(&found).0.contains("could be saved"));
+    }
+
     use crate::session::RestoreBusy;
     use cf_core::{CleanupTarget, CloseMode};
 
@@ -813,6 +905,7 @@ mod tests {
             warnings: Vec::new(),
             browser_tabs: Vec::new(),
             excluded_windows: 0,
+            excluded_apps: Vec::new(),
             minimized_windows: 0,
             window_ids: windows.iter().map(|(h, _)| (*h, *h as u32)).collect(),
             windows_failed: false,

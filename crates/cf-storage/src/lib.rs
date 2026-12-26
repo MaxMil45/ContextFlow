@@ -25,7 +25,7 @@ pub use export::{
 };
 pub use history::{RestoreRunRecord, RestoreRunSummary, RestoreStepRecord, RestoreTiming};
 pub use repo::{
-    check_file, ContextOverview, Database, IntegrityReport, RetentionPolicy, SaveMode,
+    check_file, ContextOverview, Database, IntegrityReport, KeptBecause, RetentionPolicy, SaveMode,
     SnapshotOrigin, AUTO_SAVES_KEPT,
 };
 pub use restore_backup::{move_database, PreparedBackup};

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { formatDuration } from "./format";
+import { formatDuration, versionList } from "./format";
 
 it.each([
   [6200, "6.2 s"],
@@ -10,4 +10,14 @@ it.each([
   [119_900, "2 min 0 s"],
 ])("writes %i ms as %s", (ms, text) => {
   expect(formatDuration(ms)).toBe(text);
+});
+
+it.each([
+  [[], ""],
+  [[4], "v4"],
+  [[2, 1], "v1 and v2"],
+  [[9, 5, 4, 1], "v1, v4, v5 and v9"],
+  [[99, ...Array.from({ length: 97 }, (_, i) => 97 - i)], "v1–v97 and v99"],
+])("lists the versions %j as %s", (versions, text) => {
+  expect(versionList(versions)).toBe(text);
 });

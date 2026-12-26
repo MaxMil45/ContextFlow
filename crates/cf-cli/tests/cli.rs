@@ -201,6 +201,7 @@ fn export_import_round_trip_and_tamper() {
 
     let err = fails(d, &["import", file_arg]);
     assert!(err.contains("already exists"), "{err}");
+    assert!(err.contains("--as"), "{err}");
 
     ok(d, &["import", file_arg, "--as", "B"]);
     assert_eq!(snapshot_lines(d, "B").len(), 2, "history came across");

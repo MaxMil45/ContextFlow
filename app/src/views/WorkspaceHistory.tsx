@@ -45,7 +45,7 @@ export function WorkspaceHistoryTab({
           {(history.data?.length ?? 0) > 1 && (
             <button
               className="ghost small"
-              data-tip="Keep only the newest version (and a pinned one)"
+              data-tip="Clear out old versions. Shows first which ones go and which stay."
               onClick={onDeleteOld}
             >
               Delete older…

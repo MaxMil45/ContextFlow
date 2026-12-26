@@ -166,7 +166,7 @@ export function CaptureReview({
           </div>
           <p className="muted small">
             {plural(found.monitorCount, "monitor")} will be remembered so windows return to the right screen.
-            {found.excludedWindows > 0 && ` ${plural(found.excludedWindows, "window")} skipped by your exclusion rules.`}
+            {found.excludedWindows > 0 && ` ${plural(found.excludedWindows, "window")} left out by your settings.`}
           </p>
           {found.warnings.map((w) => (
             <div className="banner banner-warn" key={w}>

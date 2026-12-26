@@ -5,13 +5,14 @@ import { ConfirmDialog, DeleteWorkspaceDialog, EditWorkspaceDialog, TrustDialog 
 import { PlanItemStatus, PlanSummary } from "../components/CleanupSection";
 import { ExportDialog } from "../components/ExportDialogs";
 import { KeepDialog } from "../components/KeepDialog";
-import { Notice, SkeletonText, useToast } from "../components/ui";
-import { friendlyAppName, parkedText } from "../format";
+import { ErrorBanner, Notice, SkeletonText, useToast } from "../components/ui";
+import { friendlyAppName, parkedText, plural, versionList } from "../format";
 import { useCommand } from "../hooks";
 import {
   api,
   type CleanupReport,
   type CommandError,
+  type KeptBecause,
   type LeaveReport,
   type SnapshotDetail,
   type SnapshotEntry,
@@ -164,26 +165,14 @@ export function WorkspaceDialogs({
         <CompareDialog workspace={id} from={dialog.compare.from} to={dialog.compare.to} onClose={onClose} />
       )}
       {dialog === "deleteOld" && (
-        <ConfirmDialog
-          title="Delete older versions?"
-          confirmLabel="Delete older versions"
-          danger
-          action={async () => {
-            const deleted = await api.deleteOldSnapshots(id);
+        <DeleteOldDialog
+          workspace={workspace}
+          onDeleted={() => {
             onClearSelectedVersion();
             onRefresh();
-            toast.show(
-              deleted.length ? `Deleted ${deleted.length} older version(s) of “${name}”` : "Nothing older to delete",
-            );
           }}
           onClose={onClose}
-        >
-          <p>
-            This permanently deletes every saved version of <strong>{name}</strong> except the newest
-            {workspace.pinnedVersion ? ` and the pinned version (v${workspace.pinnedVersion})` : ""}. Version numbers are
-            not reused. Use it to clear out test saves.
-          </p>
-        </ConfirmDialog>
+        />
       )}
       {dialog === "keep" && snapshot && (
         <KeepDialog
@@ -405,6 +394,82 @@ function ParkDialog({
         </>
       )}
       {leaving && plan.data && closing.length === 0 && <p className="muted small">Nothing will be closed.</p>}
+    </ConfirmDialog>
+  );
+}
+
+const KEPT_BECAUSE: [KeptBecause, string][] = [
+  ["newest", "the newest"],
+  ["pinned", "pinned"],
+  ["savedByHand", "the newest one that wasn't saved automatically"],
+  ["automatic", "saved automatically (ContextFlow keeps the newest 5 of these)"],
+  ["screens", "the newest for another set of screens"],
+];
+
+/** Says which versions go and which stay before anything is deleted. */
+function DeleteOldDialog({
+  workspace: { id, name },
+  onDeleted,
+  onClose,
+}: {
+  workspace: WorkspaceSummary;
+  onDeleted: () => void;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const plan = useCommand(() => api.previewDeleteOldSnapshots(id), [id]);
+  const goes = plan.data?.delete ?? [];
+  const stays = plan.data?.keep ?? [];
+  return (
+    <ConfirmDialog
+      title="Delete older versions?"
+      confirmLabel={goes.length ? `Delete ${plural(goes.length, "version")}` : "Delete older versions"}
+      danger
+      disabled={goes.length === 0}
+      action={async () => {
+        const deleted = await api.deleteOldSnapshots(id, goes);
+        onDeleted();
+        toast.show(
+          deleted.length
+            ? `Deleted ${plural(deleted.length, "older version")} of “${name}”`
+            : `Nothing was deleted: the older versions of “${name}” have changed`,
+        );
+      }}
+      onClose={onClose}
+    >
+      {plan.error && <ErrorBanner error={plan.error} />}
+      {!plan.data && !plan.error && <SkeletonText lines={3} />}
+      {plan.data && (
+        <>
+          {goes.length ? (
+            <p>
+              This permanently deletes {plural(goes.length, "version")} of <strong>{name}</strong>: {versionList(goes)}.
+            </p>
+          ) : (
+            <p>
+              <strong>{name}</strong> has no older versions to delete.
+            </p>
+          )}
+          {stays.length > 0 && (
+            <>
+              <p>{plural(stays.length, "version stays", "versions stay")}:</p>
+              <ul>
+                {KEPT_BECAUSE.map(([because, why]) => {
+                  const these = stays.filter((k) => k.because === because).map((k) => k.version);
+                  return (
+                    these.length > 0 && (
+                      <li key={because}>
+                        {versionList(these)}: {why}
+                      </li>
+                    )
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          <p className="muted">To delete a version that stays, select it in History and press Delete. A pinned one has to be unpinned first.</p>
+        </>
+      )}
     </ConfirmDialog>
   );
 }

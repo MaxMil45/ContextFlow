@@ -52,6 +52,22 @@ jobs:
       - name: Build
         run: cargo test -p cf-cli --test real_desktop --locked --no-run
 
+      # A browser nobody has used yet shows a welcome window instead of its own,
+      # and keeps running after its last window is closed.
+      - name: Set up the browsers as if they had been used before
+        if: matrix.part == 'programs'
+        run: |
+          $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          $chrome = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+          New-Item -Force $edge, $chrome | Out-Null
+          Set-ItemProperty $edge HideFirstRunExperience 1 -Type DWord
+          Set-ItemProperty $edge StartupBoostEnabled 0 -Type DWord
+          Set-ItemProperty $edge, $chrome BrowserSignin 0 -Type DWord
+          Set-ItemProperty $edge, $chrome BackgroundModeEnabled 0 -Type DWord
+          $used = "$env:LOCALAPPDATA\Google\Chrome\User Data"
+          New-Item -Force -ItemType Directory $used | Out-Null
+          New-Item -Force "$used\First Run" | Out-Null
+
       - name: Save, close, restore, compare
         run: cargo test -p cf-cli --test real_desktop --locked
         env:

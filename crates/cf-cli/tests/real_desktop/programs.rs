@@ -61,12 +61,6 @@ const PROGRAMS: [Program; 9] = [
         starts: &[&[], &[]],
     },
     Program {
-        name: "Command Prompt, started twice",
-        app: App::installed("cmd", "ConsoleWindowClass"),
-        exe: CMD,
-        starts: &[&[], &[]],
-    },
-    Program {
         name: "File Explorer, two folders",
         app: App::installed("explorer", "CabinetWClass"),
         exe: EXPLORER,
@@ -95,6 +89,13 @@ const PROGRAMS: [Program; 9] = [
         app: App::installed("chrome", BROWSER_WINDOW),
         exe: CHROME,
         starts: &[BLANK, BLANK],
+    },
+    // Windows opens a command prompt in a window of Windows Terminal.
+    Program {
+        name: "Command Prompt (in Windows Terminal), started twice",
+        app: App::installed("windowsterminal", "CASCADIA_HOSTING_WINDOW_CLASS"),
+        exe: CMD,
+        starts: &[&[], &[]],
     },
 ];
 
@@ -160,7 +161,7 @@ fn cycle(
     std::thread::sleep(Duration::from_millis(1500));
     let mut now = look(&apps);
     if n == 1 {
-        let name = p.name.replace([',', ' '], "-");
+        let name = p.name.replace([',', ' ', '(', ')'], "-");
         b.picture(&format!("{name}.png"));
     }
     c.cycles += 1;

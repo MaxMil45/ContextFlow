@@ -195,7 +195,7 @@ export const api = {
   deleteSnapshot: (workspace: string, version: number) =>
     call<void>("delete_snapshot", { workspace, version }),
 
-  /** Deletes all but the newest (and a pinned) version; returns the deleted ones. */
+  /** Previews which versions would be deleted and why each remaining version stays. */
   previewDeleteOldSnapshots: (workspace: string) =>
     call<OldVersions>("preview_delete_old_snapshots", { workspace }),
   /** Deletes only `versions`, the ones shown; returns those that were deleted. */

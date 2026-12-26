@@ -80,7 +80,8 @@ export function WorkspaceView({
 }: Props) {
   const { id, name } = workspace;
   const toast = useToast();
-  const history = useCommand(() => api.listSnapshots(id), [id]);
+  // A refreshed workspace list can include CLI changes to older versions too.
+  const history = useCommand(() => api.listSnapshots(id), [workspace]);
   const [tab, setTab] = useState<Tab>("overview");
   const [selectedVersion, setSelectedVersion] = useState<number>();
   const version = selectedVersion ?? workspace.pinnedVersion ?? workspace.latest?.version;

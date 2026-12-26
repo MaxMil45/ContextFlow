@@ -402,7 +402,7 @@ const KEPT_BECAUSE: [KeptBecause, string][] = [
   ["newest", "the newest"],
   ["pinned", "pinned"],
   ["savedByHand", "the newest one that wasn't saved automatically"],
-  ["automatic", "saved automatically (ContextFlow keeps the newest 5 of these)"],
+  ["automatic", "saved automatically (ContextFlow keeps the newest 5, or all if fewer)"],
   ["screens", "the newest for another set of screens"],
 ];
 

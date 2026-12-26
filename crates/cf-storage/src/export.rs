@@ -71,6 +71,10 @@ pub struct ExportedSnapshot {
     pub version: u32,
     pub created_at: DateTime<Utc>,
     pub capture_status: CaptureStatus,
+    /// Older exports omit this flag. Never guess that a save was automatic:
+    /// those saves can be pruned even when no retention rules are set.
+    #[serde(default)]
+    pub automatic: bool,
     pub hash: String,
     /// Canonical payload JSON exactly as stored; `hash` is its SHA-256.
     pub payload_json: String,
@@ -98,7 +102,7 @@ impl Database {
                 row.ok_or_else(|| StorageError::NotFound(format!("no workspace with id {id}")))?;
 
             let mut stmt = conn.prepare(
-                "SELECT version_number, created_at, capture_status, snapshot_hash, payload_json
+                "SELECT version_number, created_at, capture_status, snapshot_hash, payload_json, origin = 'auto'
                  FROM context_snapshots WHERE context_id = ?1 ORDER BY version_number",
             )?;
             let rows = stmt.query_map([id.to_string()], |r| {
@@ -108,15 +112,17 @@ impl Database {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             })?;
             let mut snapshots = Vec::new();
             for row in rows {
-                let (version, created, status, hash, payload_json) = row?;
+                let (version, created, status, hash, payload_json, automatic) = row?;
                 snapshots.push(ExportedSnapshot {
                     version,
                     created_at: parse_ts(&created)?,
                     capture_status: status.parse().map_err(StorageError::Integrity)?,
+                    automatic,
                     hash,
                     payload_json,
                 });
@@ -251,7 +257,7 @@ impl Database {
                     &s.hash,
                     s.capture_status,
                     &s.payload_json,
-                    "manual",
+                    if s.automatic { "auto" } else { "manual" },
                 )?;
             }
             contexts.push(Context {

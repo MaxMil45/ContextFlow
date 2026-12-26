@@ -226,7 +226,14 @@ function Shell() {
     api.onCaptureSaved(() => latest.current.reload()).then(keep);
     // Coming back to the window: a switch made meanwhile from the command line
     // may have resumed a parked workspace.
-    const onFocus = () => reloadParked();
+    const onFocus = () => {
+      // A CLI archive could unmount an open editor. Leave its draft alone
+      // and refresh the workspace list on the next focus outside a dialog.
+      if (document.querySelector('[aria-modal="true"]')) return reloadParked();
+      // Keep even the default selection if a CLI save changes the order.
+      if (latest.current.showing) setSelectedId(latest.current.showing);
+      latest.current.reload();
+    };
     window.addEventListener("focus", onFocus);
     unlisteners.push(() => window.removeEventListener("focus", onFocus));
     return () => {

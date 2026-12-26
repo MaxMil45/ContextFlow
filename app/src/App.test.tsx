@@ -20,6 +20,33 @@ async function open(name: string) {
 }
 
 describe("Overview", () => {
+  it("refreshes on focus without switching workspaces or losing a rename", async () => {
+    const list = await api.listWorkspaces(false);
+    const first = list[0]!;
+    const spy = vi.spyOn(api, "listWorkspaces").mockResolvedValue(list);
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByRole("heading", { level: 1, name: new RegExp("^" + first.name) });
+      await user.keyboard("{F2}");
+      const dialog = within(await screen.findByRole("dialog"));
+      const input = dialog.getByDisplayValue(first.name);
+      await user.type(input, " draft");
+      spy.mockResolvedValue([{ ...first, id: "outside", name: "Meadow" }, ...list]);
+      spy.mockClear();
+      fireEvent.focus(window);
+      expect(spy).not.toHaveBeenCalled();
+      expect(input).toHaveValue(first.name + " draft");
+      expect(input).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      fireEvent.focus(window);
+      expect(await screen.findByText("Meadow", { selector: ".ws-name" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 1, name: new RegExp("^" + first.name) })).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("shows where you left off before the save controls", async () => {
     await open("Spider");
     const left = await screen.findByText("Where you left off");
@@ -106,7 +133,7 @@ describe("History", () => {
         "v9: the newest",
         "v2: pinned",
         "v6: the newest one that wasn't saved automatically",
-        "v7 and v8: saved automatically (ContextFlow keeps the newest 5 of these)",
+        "v7 and v8: saved automatically (ContextFlow keeps the newest 5, or all if fewer)",
         "v5: the newest for another set of screens",
       ]);
       await user.click(dialog.getByRole("button", { name: "Delete 3 versions" }));
@@ -127,7 +154,7 @@ describe("History", () => {
         ],
       });
       expect(await dialog.findByText(/has no older versions to delete/)).toBeInTheDocument();
-      expect(dialog.getByText("v1: saved automatically (ContextFlow keeps the newest 5 of these)")).toBeInTheDocument();
+      expect(dialog.getByText("v1: saved automatically (ContextFlow keeps the newest 5, or all if fewer)")).toBeInTheDocument();
       expect(dialog.getByRole("button", { name: "Delete older versions" })).toBeDisabled();
     } finally {
       vi.restoreAllMocks();

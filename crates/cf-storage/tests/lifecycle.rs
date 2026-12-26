@@ -923,6 +923,40 @@ fn delete_older(db: &mut Database, id: cf_core::ContextId) -> Vec<u32> {
 }
 
 #[test]
+fn imported_auto_saves_keep_the_same_delete_preview() {
+    for count in [0, 1, 4, 5, 6, 100] {
+        let (mut db, id) = db_with_versions(2);
+        for n in 0..count {
+            auto_save(&mut db, id, n + 3);
+        }
+        let file = ExportFile::new(vec![db.export_context(id).unwrap()], "test");
+        let mut json = serde_json::to_value(file).unwrap();
+        let parsed: ExportFile = serde_json::from_value(json.clone()).unwrap();
+        let copy = db
+            .import_workspace(&parsed.workspaces[0], Some("Copy"))
+            .unwrap();
+        assert_eq!(
+            db.auto_versions(copy.id).unwrap(),
+            db.auto_versions(id).unwrap()
+        );
+        assert_eq!(review(&db, copy.id), review(&db, id));
+
+        // Old exports cannot distinguish a deliberate save from an automatic one.
+        for snapshot in json["workspaces"][0]["snapshots"].as_array_mut().unwrap() {
+            snapshot.as_object_mut().unwrap().remove("automatic");
+        }
+        let legacy: ExportFile = serde_json::from_value(json).unwrap();
+        let old = db
+            .import_workspace(&legacy.workspaces[0], Some("Legacy"))
+            .unwrap();
+        assert!(db.auto_versions(old.id).unwrap().is_empty());
+        db.prune(old.id, &RetentionPolicy::default(), Utc::now())
+            .unwrap();
+        assert_eq!(versions(&db, old.id), versions(&db, id));
+    }
+}
+
+#[test]
 fn delete_older_versions_says_what_stays_and_why() {
     use KeptBecause::*;
     // v1 to v3 by hand, v4 to v7 automatic: the reported case, and v2 pinned.

@@ -101,14 +101,15 @@ pub fn import_file(
     passphrase: Option<&str>,
 ) -> Result<Vec<ImportedWorkspace>> {
     use std::io::Read;
-    let input = std::fs::File::open(file).with_context(|| format!("opening {}", file.display()))?;
+    let input =
+        std::fs::File::open(file).with_context(|| format!("Could not open {}", file.display()))?;
     check_export_size(input.metadata()?.len())?;
     // Also bound the read if the file grows after the metadata check.
     let mut bytes = Vec::new();
     input
         .take(MAX_EXPORT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .with_context(|| format!("reading {}", file.display()))?;
+        .with_context(|| format!("Could not read {}", file.display()))?;
     check_export_size(bytes.len() as u64)?;
     if crate::seal::is_sealed(&bytes) {
         let Some(p) = passphrase else {
@@ -117,17 +118,19 @@ pub fn import_file(
         bytes = crate::seal::open(&bytes, p)?;
     }
     let export: ExportFile = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not a valid ContextFlow export", file.display()))?;
-    export.check_header()?;
+        .with_context(|| format!("Invalid ContextFlow export: {}", file.display()))?;
+    export
+        .check_header()
+        .context("Invalid ContextFlow export")?;
     if rename.is_some() && export.workspaces.len() != 1 {
         bail!(
-            "a new name only works for files with one workspace (this one has {})",
+            "A new name only works for files with one workspace (this one has {})",
             export.workspaces.len()
         );
     }
     let contexts = db
         .import_workspaces(&export.workspaces, rename)
-        .context("importing workspaces")?;
+        .context("Import failed")?;
     let out = contexts
         .into_iter()
         .zip(&export.workspaces)
@@ -405,6 +408,9 @@ mod tests {
         let imported = import_file(&mut other, &file, Some("Copy"), None).unwrap();
         assert_eq!(imported[0].name, "Copy");
         assert_eq!(imported[0].snapshots, 3);
+        let conflict = import_file(&mut other, &file, Some("Copy"), None).unwrap_err();
+        assert!(format!("{conflict:#}")
+            .starts_with("Import failed: a workspace named 'Copy' already exists"));
         let copy = other.find_context("Copy").unwrap();
         // Imported workspaces must be approved before they can be restored.
         assert!(!other.is_trusted(copy.id).unwrap());

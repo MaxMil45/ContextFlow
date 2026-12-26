@@ -26,7 +26,7 @@ pub struct PassphraseRequired;
 
 impl std::fmt::Display for PassphraseRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "this export is protected with a passphrase")
+        write!(f, "This export is protected with a passphrase")
     }
 }
 
@@ -83,14 +83,14 @@ pub fn seal(plain: &[u8], passphrase: &str) -> Result<Vec<u8>> {
 pub fn open(bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let header = MAGIC.len() + SALT_LEN + NONCE_LEN;
     if !is_sealed(bytes) || bytes.len() < header {
-        bail!("this isn't a passphrase-protected ContextFlow export");
+        bail!("This isn't a passphrase-protected ContextFlow export");
     }
     let salt = &bytes[MAGIC.len()..MAGIC.len() + SALT_LEN];
     let nonce = &bytes[MAGIC.len() + SALT_LEN..header];
     let cipher = Aes256Gcm::new_from_slice(&*key(passphrase, salt)?)?;
     cipher
         .decrypt(Nonce::from_slice(nonce), &bytes[header..])
-        .map_err(|_| anyhow!("wrong passphrase, or the file has been changed"))
+        .map_err(|_| anyhow!("Wrong passphrase, or the file has been changed"))
 }
 
 #[cfg(test)]

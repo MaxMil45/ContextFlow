@@ -719,14 +719,15 @@ pub fn restore(
         timed.restore_stack();
     }
 
-    // Report in the snapshot's application order.
+    // Report what needs the user first, then in the snapshot's application order.
     let mut steps = results.steps;
     steps.sort_by_key(|s| {
-        payload
+        let fine = matches!(s.status, RestoreStatus::Success | RestoreStatus::Skipped);
+        let saved_at = payload
             .applications
             .iter()
-            .position(|a| a.application_id == s.application_id)
-            .unwrap_or(usize::MAX)
+            .position(|a| a.application_id == s.application_id);
+        (fine, saved_at.unwrap_or(usize::MAX))
     });
     let overall = overall_status(&steps);
     RestoreRun {

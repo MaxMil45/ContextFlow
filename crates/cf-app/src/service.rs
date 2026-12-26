@@ -272,6 +272,28 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
     }
 }
 
+/// What the user has to know first: which programs didn't come back, and what
+/// else needs them. `None` when everything did.
+pub fn what_needs_you(summary: &RestoreSummary) -> Option<String> {
+    let failed: Vec<&str> = (summary.steps.iter())
+        .filter(|s| s.status == "failed")
+        .map(|s| s.application.as_str())
+        .collect();
+    let other: Vec<&str> = (summary.problems.iter())
+        .map(|p| p.subject.as_str())
+        .filter(|subject| !failed.contains(subject))
+        .collect();
+    let mut parts = Vec::new();
+    if !failed.is_empty() {
+        parts.push(format!("{} didn't come back", failed.join(", ")));
+    }
+    if !other.is_empty() {
+        let need = if other.len() == 1 { "needs" } else { "need" };
+        parts.push(format!("{} {need} your attention", other.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 fn summarize_leave(outcome: LeaveOutcome) -> LeaveSummary {
     LeaveSummary {
         // See `leave_after_save`: a failed save keeps the workspace active.

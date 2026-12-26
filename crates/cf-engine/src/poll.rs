@@ -57,6 +57,18 @@ impl<'a> Pending<'a> {
             notes: Vec::new(),
         }
     }
+
+    /// How long its windows must stay unchanged before they count as all
+    /// there. The learned, shorter wait holds only once as many are open as
+    /// were saved: until then one may just be slower than usual.
+    pub(crate) fn settle(&self, opts: &RestoreOptions) -> Duration {
+        let learned = settle_for(opts, &self.app.application_id);
+        if self.last_count < self.saved.len() {
+            learned.max(opts.settle)
+        } else {
+            learned
+        }
+    }
 }
 
 /// A browser or editor opening its windows one by one without blocking other
@@ -185,10 +197,7 @@ impl Waiting<'_> {
             .apps
             .iter()
             .filter(|p| p.launched && p.last_count > 0)
-            .map(|p| {
-                let s = settle_for(opts, &p.app.application_id);
-                (p.last_change + s).saturating_duration_since(now)
-            })
+            .map(|p| (p.last_change + p.settle(opts)).saturating_duration_since(now))
             .fold(recheck_min, Duration::min);
         self.sequences
             .iter()
@@ -477,7 +486,7 @@ pub(crate) fn place_ready<'a>(
         if p.launched && new_count > 0 && p.first_seen.is_none() {
             p.first_seen = Some(now);
         }
-        let app_settle = settle_for(opts, &p.app.application_id);
+        let app_settle = p.settle(opts);
         let ready =
             !p.launched || (new_count > 0 && now.duration_since(p.last_change) >= app_settle);
         if cancelled && !ready {

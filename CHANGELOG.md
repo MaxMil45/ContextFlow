@@ -6,6 +6,20 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A restore that couldn't bring everything back says so first**: the result
+  now starts with the programs that didn't come back, why, and what to do next,
+  instead of starting with "Restored" and listing the failure last. The message
+  of a desktop shortcut does the same, and the app lists those programs first.
+
+### Fixed
+
+- **A second window that opened more slowly than usual was left where it was**:
+  ContextFlow learns how long a program takes to open its windows, and stopped
+  waiting after that time even when a saved window was still missing. It now
+  waits the full time until all of them are there.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

@@ -217,8 +217,8 @@ A restore reports a status per application: `success`, `partial_success`,
 `failed`, `skipped` or `requires_user_intervention`, each with a stable code
 such as `EXE_NOT_FOUND` or `WINDOW_TIMEOUT`.
 
-> **Why.** "Something went wrong" is useless. "Discord was not found; is it
-> still installed?" is actionable. Stable codes also let the UI and history
+> **Why.** "Something went wrong" is useless. "Discord was not found. Install
+> it again" is actionable, and it is listed first. Stable codes also let the UI and history
 > treat failures consistently.
 
 ### P9. Everything is bounded
@@ -979,7 +979,7 @@ most 100 characters, with no control characters.
 5. The saved path exists → start it.
 6. An app that installs into `app-<version>` folders (Discord, Slack) and
    was updated → start the same program from the newest version folder.
-7. Otherwise → `EXE_NOT_FOUND`, "is it still installed?"
+7. Otherwise → `EXE_NOT_FOUND`, "was not found. Install it again, or …"
 
 > **Why step 6.** Squirrel-installed apps delete their old folder on update,
 > so a snapshot from last month points to a path that no longer exists.

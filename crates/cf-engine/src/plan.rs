@@ -181,7 +181,7 @@ pub(crate) fn plan_launch(
         RestoreStatus::Failed,
         "EXE_NOT_FOUND",
         format!(
-            "{} was not found; is it still installed?",
+            "{} was not found. Install it again, or open it from its new place and save this workspace again",
             app.executable_path
         ),
     ))

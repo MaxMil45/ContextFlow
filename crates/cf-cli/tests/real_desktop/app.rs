@@ -1,0 +1,149 @@
+//! The disposable programs. Which one a copy of this test is, and how it
+//! behaves, follows from its file name. Like many real programs they don't
+//! remember where they were: Windows chooses the first place.
+
+use std::ptr::{null, null_mut};
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub const CLASS: &str = "DisposableDeskWindow";
+
+pub struct App {
+    /// File name without `.exe`; ContextFlow's id for the program.
+    pub id: &'static str,
+    /// One window per title, all in one process.
+    pub titles: &'static [&'static str],
+    /// How long it takes to show its first window.
+    pub first_ms: u64,
+    /// How long each further window takes after the one before.
+    pub next_ms: u64,
+    color: u32,
+}
+
+/// An ordinary program, one with two windows, and one that is slow to appear.
+pub const DESK: [App; 3] = [
+    App {
+        id: "amberdesk",
+        titles: &["Amber Desk"],
+        first_ms: 0,
+        next_ms: 0,
+        color: 0x0066_BBFF,
+    },
+    App {
+        id: "birchnotes",
+        titles: &["Birch Notes - Plan", "Birch Notes - Ideas"],
+        first_ms: 0,
+        next_ms: 400,
+        color: 0x0099_CC99,
+    },
+    App {
+        id: "cedarboard",
+        titles: &["Cedar Board"],
+        first_ms: 3000,
+        next_ms: 0,
+        color: 0x00CC_9966,
+    },
+];
+
+/// One window per start; opened twice for the "same program twice" case.
+pub const TWICE: App = App {
+    id: "dovepad",
+    titles: &["Dove Pad"],
+    first_ms: 0,
+    next_ms: 0,
+    color: 0x00CC_99CC,
+};
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// If this copy is named after one of the programs, be it until its windows
+/// are closed.
+pub fn run_as_test_window() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stem = exe.file_stem().unwrap_or_default().to_string_lossy();
+    let Some(app) = DESK.iter().chain([&TWICE]).find(|a| a.id == stem) else {
+        return false;
+    };
+    cf_windows::init_dpi_awareness();
+    std::thread::sleep(Duration::from_millis(app.first_ms));
+    // SAFETY: standard window creation and message loop on this thread.
+    unsafe {
+        let class = wide(CLASS);
+        let instance = GetModuleHandleW(null());
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(window_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: CreateSolidBrush(app.color),
+            lpszMenuName: null(),
+            lpszClassName: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        let open = |title: &str| {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                wide(title).as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                420,
+                300,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            )
+        };
+        open(app.titles[0]);
+        let mut rest = app.titles[1..].iter();
+        if app.titles.len() > 1 {
+            SetTimer(null_mut(), 0, app.next_ms as u32, None);
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER && msg.hwnd.is_null() {
+                match rest.next() {
+                    Some(title) => drop(open(title)),
+                    None => drop(KillTimer(null_mut(), msg.wParam)),
+                }
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    true
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_DESTROY {
+        // The last window closes the program.
+        let class = wide(CLASS);
+        let mut other = null_mut();
+        loop {
+            other = FindWindowExW(null_mut(), other, class.as_ptr(), null());
+            if other.is_null() {
+                PostQuitMessage(0);
+                break;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(other, &mut pid);
+            if other != hwnd && pid == std::process::id() {
+                break;
+            }
+        }
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}

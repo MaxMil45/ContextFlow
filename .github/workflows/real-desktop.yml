@@ -1,0 +1,53 @@
+name: Real desktop
+
+# Saves, closes and restores real windows on the runner's own desktop.
+on:
+  push:
+    branches: [test/real-restore-cycles]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  cycles:
+    name: 20 restore cycles (Windows desktop)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The Rust version comes from rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build
+        run: cargo test -p cf-cli --test real_desktop --locked --no-run
+
+      - name: Save, close, restore, compare
+        run: cargo test -p cf-cli --test real_desktop --locked
+        env:
+          CONTEXTFLOW_REAL_DESKTOP: 1
+          CONTEXTFLOW_REAL_DESKTOP_OUT: ${{ github.workspace }}\real-desktop
+
+      - name: Show the report
+        if: always()
+        shell: bash
+        run: cat real-desktop/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: real-desktop
+          path: real-desktop

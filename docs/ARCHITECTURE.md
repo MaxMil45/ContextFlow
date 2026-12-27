@@ -48,6 +48,25 @@ There is **one background program**: the tray app. It owns the shortcuts, the
 autosave timer and the pipe the icon and the CLI talk to. There is no separate
 agent.
 
+### The crates
+
+| Crate | Role |
+|---|---|
+| `cf-core` | Domain model, canonical SHA-256 hashing, validation, placement geometry (no I/O) |
+| `cf-storage` | SQLite (WAL, FK, migrations), immutable snapshots enforced by triggers |
+| `cf-config` | `config.toml` loading and validation |
+| `cf-browser` | Browser extension protocol, native-messaging host, tab matching and install |
+| `cf-detect` | Works out which folder, solution or project each VS Code, Visual Studio, JetBrains IDE and File Explorer window has open, and the folder of each Windows Terminal tab |
+| `cf-git` | Read-only Git inspection (`status --porcelain=v2`, `--no-optional-locks`) |
+| `cf-diff` | Context Diff across apps, windows, monitors, Git and notes |
+| `cf-windows` | Win32 window and monitor discovery (per-monitor DPI aware) |
+| `cf-engine` | The restore pipeline: launch, wait for windows, place them, report per app |
+| `cf-cleanup` | Workspace cleanup: running programs with memory and CPU, the preview, protected programs, close and force close |
+| `cf-app` | Application services shared by every front end: capture, restore sessions, shortcuts, icons, maintenance, logging |
+| `cf-ipc` | The per-user pipe the running app serves the desktop icon and CLI over: protocol and access checks (see [docs/AGENT.md](AGENT.md)) |
+| `cf-cli` | `contextflow` (CLI) and `contextflow-launch` (windowless, started by desktop icons): thin adapters over `cf-app` |
+| `app/src-tauri` | Tauri desktop app (`contextflow-app`): thin commands over `cf-app` and the crates above, React UI in `app/src` |
+
 ### What happens when you switch workspace
 
 1. **Save where you are.** Capture the open windows, tabs and folders of the

@@ -70,7 +70,7 @@ fn report(summary: &RestoreSummary) -> Option<String> {
     );
     if summary.steps.iter().any(|s| s.status == "failed") {
         text.push_str(
-            "\n\nThen open this shortcut again. Programs that are already open stay as they are.",
+            "\n\nTo try again, open this shortcut. Programs that are already open stay as they are.",
         );
     }
     Some(text)
@@ -160,7 +160,7 @@ mod tests {
             report(&s).unwrap(),
             "'Focus': code didn't come back.\n\n\
              • code: it was not found. Install it again\n\n\
-             Then open this shortcut again. Programs that are already open stay as they are."
+             To try again, open this shortcut. Programs that are already open stay as they are."
         );
         s.cancelled = true;
         assert_eq!(report(&s), None, "the user stopped it");

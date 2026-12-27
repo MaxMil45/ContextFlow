@@ -69,8 +69,18 @@ html, body { margin: 0; background: transparent; overflow: hidden; color: var(--
   content: ""; width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.75s linear infinite;
 }
-#toast-title { font-weight: 600; letter-spacing: -0.01em; }
-#toast-body { color: var(--muted); font-size: 12px; margin-top: 2px; }
+/* The card has room for a one-line title and two lines under it: longer text
+   ends in "…", not at the card's edge. */
+#toast > :last-child { min-width: 0; }
+#toast-title {
+  font-weight: 600; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#toast-body {
+  color: var(--muted); font-size: 12px; margin-top: 2px;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere;
+}
 @keyframes in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #toast, .toast-saving #toast-icon::after { animation: none; } }

@@ -176,7 +176,8 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
 
 /// Show the picker, or hide it if it is already visible (the shortcut toggles).
 /// While a switch that reports on the card is running (from the picker, a
-/// desktop icon or the command line), the shortcut cancels it instead, or, once it is only waiting for missing windows, finishes without them.
+/// desktop icon or the command line), the shortcut cancels it instead, or, once
+/// it is only waiting for missing windows, finishes without them.
 pub fn toggle(app: &AppHandle) {
     if SWITCHING.load(Ordering::SeqCst) || crate::pipe::restoring() {
         let state = app.state::<AppState>();

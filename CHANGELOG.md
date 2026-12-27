@@ -37,6 +37,7 @@ All notable changes to ContextFlow are recorded here. The format follows
 - **A cancelled restore said a program was skipped when its windows were
   already back**: it now says what was put in place and what is missing.
 - **The on-screen card only counted what needs attention**: it now names it.
+- **Long names ran off the bottom of the on-screen card**: they now end in "…".
 - **A second Edge or Chrome window didn't come back without the extension**:
   browsers keep all ordinary windows in one process, so a restore opened only
   one window (or none if one was still open). It now reuses open windows and

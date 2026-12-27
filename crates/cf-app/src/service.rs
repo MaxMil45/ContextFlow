@@ -330,7 +330,7 @@ fn who_needs_you(summary: &RestoreSummary) -> (Vec<&str>, Vec<&str>) {
 
 /// The most names the card gives of each kind, and the most letters of one.
 const CARD_NAMES: usize = 2;
-const CARD_NAME_LETTERS: usize = 24;
+const CARD_NAME_LETTERS: usize = 18;
 
 /// [`what_needs_you_briefly`] from the names: "code, chrome and 3 more didn't
 /// come back; docker (cleanup) needs your attention".
@@ -447,7 +447,7 @@ mod tests {
         );
         assert_eq!(
             needs_you_briefly(&[], &["npm run dev -- --port 5173 –é", "x"]).unwrap(),
-            "npm run dev -- --port 51…, x need your attention"
+            "npm run dev -- --p…, x need your attention"
         );
     }
 

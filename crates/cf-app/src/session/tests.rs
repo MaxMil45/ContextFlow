@@ -7,9 +7,9 @@ use super::cleanup::{
 };
 use super::sampling::CPU_SAMPLE;
 use super::{
-    background_capture, describe_phases, preview_cleanup_sampled, preview_switch_cleanup,
-    restore_running, restore_workspace, run_cleanup_now, CleanupPhase, RestoreArgs, RestoreBusy,
-    CAPTURE_LOCK, RESTORE_LOCK,
+    background_capture, describe_phases, is_timing, preview_cleanup_sampled,
+    preview_switch_cleanup, restore_running, restore_workspace, run_cleanup_now, CleanupPhase,
+    RestoreArgs, RestoreBusy, CAPTURE_LOCK, RESTORE_LOCK,
 };
 
 /// A workspace without cleanup rules is previewed at once: there is
@@ -316,6 +316,8 @@ fn phases_are_described_with_their_total() {
         describe_phases(&phases, None),
         "ready in 5.4 s: save 310 ms, wait 5.1 s, place 0 ms"
     );
+    assert!(is_timing(&describe_phases(&phases, None)));
+    assert!(!is_timing("waiting for “Notes”"));
     assert_eq!(
         describe_phases(&phases, Some(420)),
         "ready in 5.4 s, first window after 420 ms: save 310 ms, wait 5.1 s, place 0 ms"

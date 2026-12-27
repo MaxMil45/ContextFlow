@@ -385,7 +385,6 @@ pub(crate) async fn run_restore(
         let workspace = request.workspace.clone();
         let mut log = |m: &str| {
             if feedback == Feedback::Card {
-                crate::overlay::show(&app, "saving", "Switching…", m);
                 crate::outside::line(&app, m);
                 return;
             }
@@ -486,10 +485,8 @@ pub(crate) fn finish_from_card(app: &AppHandle, state: &AppState) -> Arc<FinishE
                 &app,
                 "saving",
                 "Still waiting",
-                &format!(
-                    "For {}. Press {shortcut} to finish without it.",
-                    windows.join(", ")
-                ),
+                // The shortcut first: long names are cut off at the end.
+                &format!("Press {shortcut} to finish without {}", windows.join(", ")),
             );
         }
         crate::outside::waiting(&app, waiting);

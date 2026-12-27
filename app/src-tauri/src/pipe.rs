@@ -61,7 +61,6 @@ fn restore(app: &AppHandle, service: &Service, request: RestoreRequest) -> Respo
     let _restoring = RestoringGuard;
     let _outside = crate::outside::begin(app, &request.workspace);
     service.handle_with(RequestBody::Restore(request), Some(&controls), &|m| {
-        crate::overlay::show(app, "saving", "Switching…", m);
         crate::outside::line(app, m);
     })
 }

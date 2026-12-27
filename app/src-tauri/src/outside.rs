@@ -37,8 +37,12 @@ pub(crate) fn begin(app: &AppHandle, workspace: &str) -> Option<Running> {
     Some(Running(app.clone()))
 }
 
-/// A progress line of it.
+/// A progress line of it, for the card and the window. The card leaves out the
+/// timings that end a restore: its result is about to say how long it took.
 pub(crate) fn line(app: &AppHandle, message: &str) {
+    if !cf_app::session::is_timing(message) {
+        crate::overlay::show(app, "saving", "Switching…", message);
+    }
     set(app, |slot| {
         if let Some(r) = slot {
             r.lines.push(message.to_owned());

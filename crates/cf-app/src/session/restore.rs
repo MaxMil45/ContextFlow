@@ -34,6 +34,9 @@ fn lap(phases: &mut Vec<(&'static str, u64)>, mark: &mut Instant, name: &'static
 /// listed, but not counted in "ready in": the windows were already in place.
 pub const CLEANUP_PHASE: &str = "cleanup";
 
+/// How the line of [`describe_phases`] starts.
+const READY_IN: &str = "ready in ";
+
 /// Where the time of a switch went, for the log and the health check:
 /// "ready in 6.2 s, first window after 0.4 s: prepare 12 ms, save 310 ms, ...".
 /// `first_window_ms` counts from the start of the switch. The cleanup wait
@@ -51,7 +54,7 @@ pub fn describe_phases<S: AsRef<str>>(phases: &[(S, u64)], first_window_ms: Opti
         .map(|ms| format!(", first window after {}", time(ms)))
         .unwrap_or_default();
     format!(
-        "ready in {}{first}: {}",
+        "{READY_IN}{}{first}: {}",
         time(
             phases
                 .iter()
@@ -61,6 +64,11 @@ pub fn describe_phases<S: AsRef<str>>(phases: &[(S, u64)], first_window_ms: Opti
         ),
         parts.join(", ")
     )
+}
+
+/// Whether a progress line is the one [`describe_phases`] wrote.
+pub fn is_timing(line: &str) -> bool {
+    line.starts_with(READY_IN)
 }
 
 /// How windows behaved while the engine waited for them (kind `recheck` or

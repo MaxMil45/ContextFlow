@@ -11,7 +11,8 @@ All notable changes to ContextFlow are recorded here. The format follows
 - **Finish a restore without a window that isn't coming**: when nothing is left
   but waiting for missing windows, the app names them and offers **Finish
   without it**. Everything already in place stays, nothing more is started, and
-  the result says what is missing. From the switcher, press its shortcut again.
+  the result says what is missing. When the switch was started from the
+  switcher, a desktop icon or the command line, press the switcher's shortcut.
   The command line has nothing new: it prints what it is waiting for when it
   runs the restore itself, and Ctrl+C does what it did before.
 
@@ -27,6 +28,16 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **A restore from a desktop icon or the command line couldn't be stopped**
+  while the app was running: neither the window nor the switcher's shortcut
+  reached it. Both now cancel it, or finish it without a missing window.
+- **The window ignored a switch it hadn't started**: one from the switcher, a
+  desktop icon or the command line now shows on that workspace's page while it
+  runs, with Cancel and Finish, even if you open the window halfway through.
+- **A cancelled restore said a program was skipped when its windows were
+  already back**: it now says what was put in place and what is missing.
+- **The on-screen card only counted what needs attention**: it now names it.
+- **Long names ran off the bottom of the on-screen card**: they now end in "…".
 - **A second Edge or Chrome window didn't come back without the extension**:
   browsers keep all ordinary windows in one process, so a restore opened only
   one window (or none if one was still open). It now reuses open windows and

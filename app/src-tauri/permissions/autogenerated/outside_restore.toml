@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-outside-restore"
+description = "Enables the outside_restore command without any pre-configured scope."
+commands.allow = ["outside_restore"]
+
+[[permission]]
+identifier = "deny-outside-restore"
+description = "Denies the outside_restore command without any pre-configured scope."
+commands.deny = ["outside_restore"]

@@ -366,6 +366,50 @@ fn cancelling_starts_no_further_copy() {
     assert!(only(&r).message.contains("“Oak”"), "{r:#?}");
 }
 
+/// A restore of `p` cancelled while the windows of the one start, already put
+/// in place, are given time to settle.
+fn cancelled_while_settling(p: &SnapshotPayload, shown: Vec<DiscoveredWindow>) -> RestoreRun {
+    let d = desk(vec![], vec![shown]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let o = RestoreOptions {
+        cancel: Some(cancel.clone()),
+        settle: Duration::from_secs(30),
+        timeout: Duration::from_secs(60),
+        ..fast()
+    };
+    let began = Instant::now();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let r = run(&d, p, &o);
+    stop.join().unwrap();
+    assert!(began.elapsed() < Duration::from_secs(10));
+    r
+}
+
+#[test]
+fn cancelling_still_reports_the_windows_already_in_place() {
+    let p = saved(&[("Fir", LEFT, None)]);
+    let r = cancelled_while_settling(&p, vec![window(1, "Fir", at(50, 50))]);
+    let step = only(&r);
+    assert_eq!(step.status, RestoreStatus::Success, "{r:#?}");
+    assert_eq!(step.message, "1 window(s) arranged");
+    // The restore as a whole still did not run to its end.
+    assert_eq!(r.overall, RestoreStatus::PartialSuccess);
+
+    let p = saved(&[("Fir", LEFT, None), ("Oak", RIGHT, None)]);
+    let r = cancelled_while_settling(&p, vec![window(1, "Fir", at(50, 50))]);
+    let step = only(&r);
+    assert_eq!(step.status, RestoreStatus::PartialSuccess, "{r:#?}");
+    assert!(step.message.contains("arranged 1 of 2"), "{r:#?}");
+    assert!(step.message.contains("“Oak”"), "{r:#?}");
+
+    // Nothing had appeared: nothing to report but the cancel.
+    let r = cancelled_while_settling(&p, vec![]);
+    assert_eq!(only(&r).status, RestoreStatus::Skipped, "{r:#?}");
+}
+
 #[test]
 fn missing_windows_are_told_apart() {
     let p = saved(&[

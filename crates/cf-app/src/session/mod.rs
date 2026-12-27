@@ -29,7 +29,7 @@ pub use locks::{
     acquire_capture_lock, background_capture, capture_running, restore_running, RestoreBusy,
     CAPTURE_LOCK, RESTORE_LOCK,
 };
-pub use restore::{describe_phases, restore_workspace};
+pub use restore::{describe_phases, is_timing, restore_workspace};
 pub use sampling::{running_apps_cached, running_apps_sampled};
 
 pub struct Paths {

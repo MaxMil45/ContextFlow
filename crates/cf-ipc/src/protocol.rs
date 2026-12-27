@@ -217,6 +217,9 @@ pub struct RestoreSummary {
     /// matched windows were already in place).
     #[serde(default)]
     pub moved_windows: u32,
+    /// The user stopped it from the app before it was done.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Outcome of one workspace start or stop command.
@@ -578,6 +581,7 @@ mod tests {
                 }],
                 log: vec!["saving".into()],
                 moved_windows: 2,
+                cancelled: true,
             }),
             ResponseBody::Left(LeaveSummary::default()),
             ResponseBody::Busy,

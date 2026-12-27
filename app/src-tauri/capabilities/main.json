@@ -19,6 +19,7 @@
     "allow-switch-workspace",
     "allow-cancel-restore",
     "allow-finish-restore",
+    "allow-outside-restore",
     "allow-create-shortcut",
     "allow-get-workspace-icon",
     "allow-set-workspace-icon",

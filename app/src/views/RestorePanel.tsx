@@ -155,7 +155,7 @@ export function RestorePanel({ workspace, label, restore, onCancel, onFinish, on
                 {report.layoutNote && <span className="muted"> · {report.layoutNote}</span>}
               </>
             )}
-            {report.cancelled && <span className="muted"> Cancelled: apps not yet started were skipped.</span>}
+            {report.cancelled && <span className="muted"> Cancelled before it finished.</span>}
           </p>
           {report.steps.length === 0 ? (
             <p className="muted">Nothing to restore: no applications in this snapshot.</p>

@@ -459,24 +459,48 @@ impl RestoreReport {
     /// failed save of the workspace that was left. The card says "ready" only
     /// when this is zero.
     pub fn needs_attention(&self) -> usize {
-        let steps = self
-            .steps
-            .iter()
-            .filter(|s| !matches!(s.status, RestoreStatus::Success | RestoreStatus::Skipped))
-            .count();
-        let cleanups = self
-            .cleanups
-            .iter()
-            .flat_map(|c| &c.results)
-            .filter(|r| {
-                matches!(
-                    r.outcome,
-                    super::CleanupOutcome::StillRunning | super::CleanupOutcome::Failed
-                )
-            })
-            .count();
-        let commands = self.commands.iter().filter(|c| !c.ok).count();
-        steps + cleanups + commands + usize::from(self.auto_save_problem)
+        let (failed, other) = self.who_needs_you();
+        failed.len() + other.len()
+    }
+
+    /// The same things by name, short enough for the on-screen card.
+    pub fn what_needs_you_briefly(&self) -> Option<String> {
+        let (failed, other) = self.who_needs_you();
+        let other: Vec<&str> = other.iter().map(String::as_str).collect();
+        cf_app::service::needs_you_briefly(&failed, &other)
+    }
+
+    /// The programs that didn't come back, and everything else that needs the
+    /// user, named as `cf_app::service::summarize` names them.
+    fn who_needs_you(&self) -> (Vec<&str>, Vec<String>) {
+        let steps = |failed: bool| {
+            (self.steps.iter())
+                .filter(|s| !matches!(s.status, RestoreStatus::Success | RestoreStatus::Skipped))
+                .filter(move |s| matches!(s.status, RestoreStatus::Failed) == failed)
+                .map(|s| s.application_id.as_str())
+        };
+        let mut other: Vec<String> = steps(false).map(str::to_owned).collect();
+        other.extend(
+            (self.cleanups.iter())
+                .flat_map(|c| &c.results)
+                .filter(|r| {
+                    matches!(
+                        r.outcome,
+                        super::CleanupOutcome::StillRunning | super::CleanupOutcome::Failed
+                    )
+                })
+                .map(|r| format!("{} (cleanup)", r.process)),
+        );
+        if self.auto_save_problem {
+            let from = self.switched_from.as_deref();
+            other.push(format!("{} (save)", from.unwrap_or("previous workspace")));
+        }
+        other.extend(
+            (self.commands.iter())
+                .filter(|c| !c.ok)
+                .map(|c| c.command.clone()),
+        );
+        (steps(true).collect(), other)
     }
 }
 
@@ -640,6 +664,22 @@ pub struct RestoreProgress {
 pub struct RestoreWaiting {
     pub workspace: String,
     pub windows: Vec<WaitingWindow>,
+}
+
+/// Payload of the `restore://outside` event: a running restore that the main
+/// window didn't start (the switcher, a desktop icon or the command line did).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct OutsideRestore {
+    /// The workspace's id.
+    pub workspace: String,
+    /// The workspace's name.
+    pub label: String,
+    /// Its progress lines so far.
+    pub lines: Vec<String>,
+    /// The windows it is waiting for, once nothing else is left.
+    pub waiting: Vec<WaitingWindow>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

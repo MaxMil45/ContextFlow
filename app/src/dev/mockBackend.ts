@@ -608,6 +608,7 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
     case "cancel_restore":
     case "finish_restore":
       return false;
+    case "outside_restore":
     case "refresh_tray_menu":
     case "delete_snapshot":
     case "plugin:window|set_theme":

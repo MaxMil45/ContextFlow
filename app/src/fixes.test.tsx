@@ -515,6 +515,66 @@ describe("A restore while its page isn't showing", () => {
   });
 });
 
+describe("A restore started outside the window", () => {
+  const at = async (lines: string[], ...waiting: string[]) => {
+    const spider = await workspaceNamed("Spider");
+    return {
+      workspace: spider.id,
+      label: "Spider",
+      lines,
+      waiting: waiting.map((windows) => ({ applicationId: "notes", windows })),
+    };
+  };
+  const tell = (now: Awaited<ReturnType<typeof at>> | null) => act(() => emit("restore://outside", now));
+  const openSpider = async () => {
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    await user.click(await screen.findByText("Spider", { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: /^Spider/ });
+    return user;
+  };
+
+  it("shows its progress with Finish and Cancel, and goes when it ends", async () => {
+    const cancel = vi.spyOn(api, "cancelRestore");
+    const finish = vi.spyOn(api, "finishRestore");
+    const user = await openSpider();
+    await tell(await at([]));
+    expect(screen.getByRole("heading", { name: /^Switching to · Spider/ })).toBeInTheDocument();
+    await tell(await at(["starting code"]));
+    expect(screen.getByText("starting code")).toBeInTheDocument();
+
+    await tell(await at(["starting code"], "“Oak”"));
+    await user.click(screen.getByRole("button", { name: "Finish without it" }));
+    expect(finish).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await tell(await at(["starting code", "one more line"], "“Oak”"));
+    expect(screen.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
+
+    await tell(null);
+    expect(screen.queryByRole("heading", { name: /^Switching to/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Restore Ctrl/ })).toBeEnabled();
+  });
+
+  it("is there when the window only opens halfway through", async () => {
+    vi.spyOn(api, "outsideRestore").mockResolvedValue(await at(["starting code"], "“Oak”"));
+    await openSpider();
+    expect(await screen.findByRole("button", { name: "Finish without it" })).toBeEnabled();
+  });
+
+  it("leaves a finished report alone when none is running", async () => {
+    const user = await openSpider();
+    await user.click(screen.getByRole("button", { name: /^Restore Ctrl/ }));
+    expect(await screen.findByRole("heading", { name: /^Restore finished/ })).toBeInTheDocument();
+    await tell(null);
+    expect(screen.getByRole("heading", { name: /^Restore finished/ })).toBeInTheDocument();
+  });
+});
+
 describe("Closing the window for the first time", () => {
   it.each([
     ["Keep running", true],

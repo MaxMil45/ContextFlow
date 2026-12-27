@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, toCommandError, type CommandError, type RestoreReport } from "./ipc/client";
+import { api, toCommandError, type CommandError, type OutsideRestore, type RestoreReport } from "./ipc/client";
 import type { WaitingWindow } from "./bindings/WaitingWindow";
 
 /** What to run: a restore, a switch, a preview, or a report to show. */
@@ -30,6 +30,8 @@ export type Restore = RestoreRun & {
   waiting: WaitingWindow[];
   /** Asked to finish without them. */
   finishing: boolean;
+  /** Started from the switcher, a desktop icon or the command line, and shown only while it runs. */
+  outside?: boolean;
 };
 
 export const isRunning = (r: Restore) => !r.report && !r.error;
@@ -62,6 +64,27 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
     return next;
   };
 
+  const outsideKey = useRef(0);
+  /** Show the restore running outside this window as it is now; `null` when there is none (any more). */
+  const showOutside = (at: OutsideRestore | null) => {
+    for (const [id, run] of Object.entries(now.current)) {
+      if (run.outside && isRunning(run) && id !== at?.workspace) put(id, undefined);
+    }
+    if (!at) return;
+    const { workspace: id, label, lines, waiting } = at;
+    const run = now.current[id];
+    if (run?.outside && isRunning(run)) {
+      const same = JSON.stringify(waiting) === JSON.stringify(run.waiting);
+      change(id, run.key, () => ({ lines, waiting, finishing: run.finishing && same }));
+    } else {
+      // Counted down, so it is never the key of a run started here.
+      const key = --outsideKey.current;
+      put(id, {
+        dryRun: false, mode: "switch", key, label, lines, waiting, cancelling: false, finishing: false, outside: true,
+      });
+    }
+  };
+
   // One listener for as long as the app is open, so no line is missed.
   useEffect(() => {
     let disposed = false;
@@ -70,10 +93,23 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
       const run = now.current[id];
       if (!disposed && run && isRunning(run)) change(id, run.key, to);
     };
-    for (const listening of [
+    let heard = false;
+    const listeners = [
       api.onRestoreProgress((p) => update(p.workspace, (r) => ({ lines: [...r.lines, p.message] }))),
       api.onRestoreWaiting((w) => update(w.workspace, () => ({ waiting: w.windows, finishing: false }))),
-    ]) {
+      api.onOutsideRestore((at) => {
+        heard = true;
+        if (!disposed) showOutside(at);
+      }),
+    ];
+    // This window may open halfway through one. What an event says is newer.
+    void listeners[2]!
+      .then(() => api.outsideRestore())
+      .then((at) => {
+        if (!disposed && !heard) showOutside(at);
+      })
+      .catch(() => {});
+    for (const listening of listeners) {
       listening
         .then((fn) => {
           if (disposed) fn();

@@ -175,10 +175,10 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
 }
 
 /// Show the picker, or hide it if it is already visible (the shortcut toggles).
-/// While a switch from the picker is running, the shortcut cancels it instead,
-/// or, once it is only waiting for missing windows, finishes without them.
+/// While a switch that reports on the card is running (from the picker, a
+/// desktop icon or the command line), the shortcut cancels it instead, or, once it is only waiting for missing windows, finishes without them.
 pub fn toggle(app: &AppHandle) {
-    if SWITCHING.load(Ordering::SeqCst) {
+    if SWITCHING.load(Ordering::SeqCst) || crate::pipe::restoring() {
         let state = app.state::<AppState>();
         // Waiting only for windows that haven't come: finish, don't cancel.
         if crate::commands::finish_waiting(&state).unwrap_or(false) {
@@ -317,10 +317,11 @@ pub fn start_switch(app: &AppHandle, target: String, note: Option<String>) {
             Ok(report) => {
                 let secs = report.duration_ms as f64 / 1000.0;
                 let problems = report.needs_attention();
-                let mut body = format!("{} apps · {secs:.1} s", report.steps.len());
-                if problems > 0 {
-                    body.push_str(&format!(" · {problems} need attention"));
-                }
+                let mut body = crate::pipe::card_body(
+                    report.what_needs_you_briefly(),
+                    report.steps.len(),
+                    secs,
+                );
                 if let Some(v) = report.auto_saved_version {
                     body.push_str(&format!(
                         " · saved “{}” v{v}",

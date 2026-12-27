@@ -205,7 +205,7 @@ pub(crate) fn do_capture(
 }
 
 /// Clears the in-app cancel slot when the restore ends, however it ends.
-struct CancelSlotGuard<'a>(&'a AppState);
+pub(crate) struct CancelSlotGuard<'a>(&'a AppState);
 
 impl Drop for CancelSlotGuard<'_> {
     fn drop(&mut self) {
@@ -216,6 +216,23 @@ impl Drop for CancelSlotGuard<'_> {
             slot.take();
         }
     }
+}
+
+/// Make `cancel` the flag that stops the running restore. `None` if another
+/// one is running; the slot is free again when the guard is dropped.
+pub(crate) fn claim_restore(
+    state: &AppState,
+    cancel: Arc<AtomicBool>,
+) -> CmdResult<Option<CancelSlotGuard<'_>>> {
+    let mut slot = state
+        .restore_cancel
+        .lock()
+        .map_err(|_| CommandError::new(ErrorCode::Internal, "restore state poisoned"))?;
+    if slot.is_some() {
+        return Ok(None);
+    }
+    *slot = Some(cancel);
+    Ok(Some(CancelSlotGuard(state)))
 }
 
 /// Restore a workspace. Progress lines are emitted as `restore://progress`;
@@ -329,37 +346,27 @@ pub(crate) async fn run_restore(
         None
     } else {
         crate::display_watch::cancel_pending();
-        let mut slot = state
-            .restore_cancel
-            .lock()
-            .map_err(|_| CommandError::new(ErrorCode::Internal, "restore state poisoned"))?;
-        if slot.is_some() {
-            return Err(CommandError::new(
-                ErrorCode::RestoreBusy,
-                "a restore is already running",
-            ));
+        match claim_restore(state, cancel.clone())? {
+            Some(guard) => Some(guard),
+            None => {
+                return Err(CommandError::new(
+                    ErrorCode::RestoreBusy,
+                    "a restore is already running",
+                ))
+            }
         }
-        *slot = Some(cancel.clone());
-        Some(CancelSlotGuard(state))
     };
+    // Dropped before the slot above is free, so it never ends a later one.
+    let _outside = (feedback == Feedback::Card)
+        .then(|| crate::outside::begin(&app, &request.workspace))
+        .flatten();
     let finish_early = (!dry_run).then(|| {
+        if feedback == Feedback::Card {
+            return finish_from_card(&app, state);
+        }
         let app = app.clone();
         let workspace = request.workspace.clone();
-        let shortcut = cfg.app.switcher_hotkey.trim().to_string();
         Arc::new(FinishEarly::new(move |waiting: &[WaitingFor]| {
-            // The switcher's card has no buttons: the shortcut finishes.
-            if feedback == Feedback::Card && !waiting.is_empty() && !shortcut.is_empty() {
-                let windows: Vec<&str> = waiting.iter().map(|w| w.windows.as_str()).collect();
-                crate::overlay::show(
-                    &app,
-                    "saving",
-                    "Still waiting",
-                    &format!(
-                        "For {}. Press {shortcut} to finish without it.",
-                        windows.join(", ")
-                    ),
-                );
-            }
             let _ = app.emit(
                 RESTORE_WAITING,
                 RestoreWaiting {
@@ -370,9 +377,7 @@ pub(crate) async fn run_restore(
         }))
     });
     if let Some(finish) = &finish_early {
-        if let Ok(mut slot) = state.restore_finish.lock() {
-            *slot = Some(finish.clone());
-        }
+        offer_finish(state, finish);
     }
 
     let result = blocking(move || {
@@ -381,6 +386,8 @@ pub(crate) async fn run_restore(
         let mut log = |m: &str| {
             if feedback == Feedback::Card {
                 crate::overlay::show(&app, "saving", "Switching…", m);
+                crate::outside::line(&app, m);
+                return;
             }
             let _ = app.emit(
                 RESTORE_PROGRESS,
@@ -458,6 +465,35 @@ pub(crate) async fn run_restore(
         crate::shell::notify_restore(&notify_app, report);
     }
     result
+}
+
+/// Let [`finish_waiting`] end the claimed restore's wait.
+pub(crate) fn offer_finish(state: &AppState, finish: &Arc<FinishEarly>) {
+    if let Ok(mut slot) = state.restore_finish.lock() {
+        *slot = Some(finish.clone());
+    }
+}
+
+/// For a restore that reports on the on-screen card. The card has no buttons,
+/// so it says that the switcher's shortcut finishes.
+pub(crate) fn finish_from_card(app: &AppHandle, state: &AppState) -> Arc<FinishEarly> {
+    let app = app.clone();
+    let shortcut = state.config().app.switcher_hotkey.trim().to_string();
+    Arc::new(FinishEarly::new(move |waiting: &[WaitingFor]| {
+        if !waiting.is_empty() && !shortcut.is_empty() {
+            let windows: Vec<&str> = waiting.iter().map(|w| w.windows.as_str()).collect();
+            crate::overlay::show(
+                &app,
+                "saving",
+                "Still waiting",
+                &format!(
+                    "For {}. Press {shortcut} to finish without it.",
+                    windows.join(", ")
+                ),
+            );
+        }
+        crate::outside::waiting(&app, waiting);
+    }))
 }
 
 /// Finish the running restore without the windows it is still waiting for.

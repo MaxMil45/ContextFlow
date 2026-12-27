@@ -232,7 +232,7 @@ Use a throwaway database for the first three (see section 2).
 3. Switch back to **A** and straight to **B** again without changing anything: no new Auto version (nothing changed).
 4. Close every program of **B**, then switch to **A**: **B** is *not* saved ("None of its programs were open").
 5. Switch many times: only the newest five Auto versions stay (and the newest for each display setup), and versions you captured yourself are never removed by them.
-6. Press **Ctrl+Alt+W** again while a switch is running: it cancels before the next app starts.
+6. Press **Ctrl+Alt+W** again while a switch is running: it cancels before the next app starts. Do the same during a switch started from a desktop icon. **Expect** the main window to show either one on the workspace's page, with **Cancel**, while it runs.
 7. Make a switch partly fail (rename an app's exe): the window opens on the report with **Retry**.
 8. Double-click B's desktop icon while in A, and run `contextflow restore A` while in B: both save the workspace being left. `--no-save` skips it.
 9. **Leave** asks first, shows what its rules close, and saves the workspace before leaving.

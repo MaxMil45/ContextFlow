@@ -53,6 +53,10 @@ fn parse_args() -> Result<Args> {
 }
 
 fn report(summary: &RestoreSummary) -> Option<String> {
+    // Whoever stopped it in the app knows; the app's card says so too.
+    if summary.cancelled {
+        return None;
+    }
     let what = cf_app::service::what_needs_you(summary)?;
     let problems: Vec<String> = summary
         .problems
@@ -158,5 +162,7 @@ mod tests {
              • code: it was not found. Install it again\n\n\
              Then open this shortcut again. Programs that are already open stay as they are."
         );
+        s.cancelled = true;
+        assert_eq!(report(&s), None, "the user stopped it");
     }
 }

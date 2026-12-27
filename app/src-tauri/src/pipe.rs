@@ -5,12 +5,13 @@
 //! A switch handed over this way shows the same on-screen card as one started
 //! from the switcher: what is coming back as it happens, then the result.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cf_app::service::{what_needs_you_briefly, Controls, Service};
 use cf_app::session::Paths;
-use cf_ipc::{RequestBody, ResponseBody, RestoreSummary};
+use cf_ipc::{RequestBody, ResponseBody, RestoreRequest, RestoreSummary};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::AppState;
@@ -29,11 +30,40 @@ pub fn stop(app: &AppHandle) {
     }
 }
 
-struct RestoreCounterGuard(Arc<AtomicUsize>);
-impl Drop for RestoreCounterGuard {
+/// A restore from the pipe is running (the switcher's shortcut then ends it).
+static RESTORING: AtomicBool = AtomicBool::new(false);
+
+pub fn restoring() -> bool {
+    RESTORING.load(Ordering::SeqCst)
+}
+
+struct RestoringGuard;
+impl Drop for RestoringGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        RESTORING.store(false, Ordering::SeqCst);
     }
+}
+
+/// Run a restore someone asked for over the pipe, showing it on the card and
+/// in the main window, where it can be cancelled or finished early.
+fn restore(app: &AppHandle, service: &Service, request: RestoreRequest) -> ResponseBody {
+    let state = app.state::<AppState>();
+    let controls = Controls {
+        cancel: Arc::new(AtomicBool::new(false)),
+        finish_early: crate::commands::finish_from_card(app, &state),
+    };
+    // Taken by a restore of the app itself: the one running keeps its card.
+    let Ok(Some(_slot)) = crate::commands::claim_restore(&state, controls.cancel.clone()) else {
+        return ResponseBody::Busy;
+    };
+    crate::commands::offer_finish(&state, &controls.finish_early);
+    RESTORING.store(true, Ordering::SeqCst);
+    let _restoring = RestoringGuard;
+    let _outside = crate::outside::begin(app, &request.workspace);
+    service.handle_with(RequestBody::Restore(request), Some(&controls), &|m| {
+        crate::overlay::show(app, "saving", "Switching…", m);
+        crate::outside::line(app, m);
+    })
 }
 
 /// Start serving in the background. Not when the app runs on a custom
@@ -56,29 +86,22 @@ pub fn serve(app: &AppHandle, paths: &Paths) {
             }
             let db = crate::state::open_db(&db_path)?;
             tracing::info!("serving the desktop icon and the CLI over the pipe");
-            // Only a switch shows the card; a `leave` or `hello` never clears
-            // an active restore's card.
-            let active_restores = Arc::new(AtomicUsize::new(0));
-            let (card_app, card_on) = (app.clone(), active_restores.clone());
-            let service = cf_app::service::Service::new(config, db).with_progress(move |m| {
-                if card_on.load(Ordering::SeqCst) > 0 {
-                    crate::overlay::show(&card_app, "saving", "Switching…", m);
-                }
-            });
+            let service = Service::new(config, db);
             server.run(move |request: RequestBody| {
-                let restore = matches!(request, RequestBody::Restore(_));
                 if matches!(request, RequestBody::Restore(_) | RequestBody::Leave(_)) {
                     crate::display_watch::cancel_pending();
                 }
-                let _guard = restore.then(|| {
-                    active_restores.fetch_add(1, Ordering::SeqCst);
-                    RestoreCounterGuard(active_restores.clone())
-                });
                 let began = Instant::now();
-                let reply = service.handle(request);
-                if restore {
-                    show_result(&app, &reply, began.elapsed());
-                }
+                // Only a switch shows the card; a `leave` or `hello` never
+                // clears an active restore's card.
+                let reply = match request {
+                    RequestBody::Restore(r) => {
+                        let reply = restore(&app, &service, r);
+                        show_result(&app, &reply, began.elapsed());
+                        reply
+                    }
+                    other => service.handle(other),
+                };
                 match &reply {
                     ResponseBody::Restored(s) => {
                         let _ = app.emit(crate::hotkey::EVENT_CAPTURE_SAVED, s.workspace.clone());
@@ -119,22 +142,36 @@ fn show_result(app: &AppHandle, reply: &ResponseBody, took: Duration) {
     }
 }
 
+/// "7 apps · 2.1 s", after `needs_you`: what needs the user comes first, as the
+/// card has room for two lines.
+pub(crate) fn card_body(needs_you: Option<String>, apps: usize, secs: f64) -> String {
+    let plural = if apps == 1 { "" } else { "s" };
+    let done = format!("{apps} app{plural} · {secs:.1} s");
+    match needs_you {
+        Some(what) => format!("{what} · {done}"),
+        None => done,
+    }
+}
+
 /// "“Focus” is ready", "7 apps · 2.1 s · saved “Mail” v12".
 ///
 /// The time is how long it took to be ready, as the app's own switches show
 /// it: waiting for a slow cleanup after that doesn't count.
 fn result_card(s: &RestoreSummary, took: Duration) -> (&'static str, String, String) {
     let took = took.saturating_sub(Duration::from_millis(s.cleanup_wait_ms));
-    let mut body = format!("{} apps · {:.1} s", s.steps.len(), took.as_secs_f64());
-    if !s.problems.is_empty() {
-        body.push_str(&format!(" · {} need attention", s.problems.len()));
-    }
+    let mut body = card_body(what_needs_you_briefly(s), s.steps.len(), took.as_secs_f64());
     if let Some(left) = &s.left {
         if let Some(v) = left.version {
             body.push_str(&format!(" · saved “{}” v{v}", left.workspace));
         }
     }
-    if s.problems.is_empty() {
+    if s.cancelled {
+        (
+            "error",
+            format!("Switch to “{}” cancelled", s.workspace),
+            body,
+        )
+    } else if s.problems.is_empty() {
         ("saved", format!("“{}” is ready", s.workspace), body)
     } else {
         ("error", format!("“{}” needs attention", s.workspace), body)
@@ -185,8 +222,15 @@ mod tests {
             (
                 "error",
                 "“Focus” needs attention",
-                "2 apps · 0.9 s · 1 need attention"
+                "code needs your attention · 2 apps · 0.9 s"
             )
+        );
+
+        s.cancelled = true;
+        let (kind, title, _) = result_card(&s, Duration::from_millis(900));
+        assert_eq!(
+            (kind, title.as_str()),
+            ("error", "Switch to “Focus” cancelled")
         );
     }
 }

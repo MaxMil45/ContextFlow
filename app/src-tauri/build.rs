@@ -17,6 +17,7 @@ fn main() {
         "hide_switcher",
         "cancel_restore",
         "finish_restore",
+        "outside_restore",
         "create_shortcut",
         "get_workspace_icon",
         "set_workspace_icon",

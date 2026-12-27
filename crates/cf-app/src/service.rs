@@ -6,13 +6,15 @@
 //! See `docs/AGENT.md` for the protocol and its security.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 
 use crate::session::{self, CleanupReport, LeaveOutcome, RestoreArgs, RestoreBusy, RestoreOutcome};
 use cf_config::Config;
+use cf_engine::FinishEarly;
 use cf_ipc::{
     CallError, Cleanup, CleanupOutcome, CleanupPhase, CleanupResult, ErrorCode, LeaveRequest,
     LeaveSummary, Problem, RequestBody, ResponseBody, RestoreRequest, RestoreSummary, Saved, Step,
@@ -27,31 +29,40 @@ pub const CONNECT_WAIT: Duration = Duration::from_secs(2);
 pub struct Service {
     config_path: PathBuf,
     db: Mutex<Database>,
-    /// Also told each progress line as it happens (the app shows them on screen).
-    on_progress: Option<Box<Progress>>,
 }
 
-/// Something told each progress line of a request as it happens.
-type Progress = dyn Fn(&str) + Send + Sync;
+/// How the app serving a restore can end it before it is done. Whoever asked
+/// for it over the pipe only waits for the reply.
+#[derive(Debug, Clone)]
+pub struct Controls {
+    /// Set to start nothing more.
+    pub cancel: Arc<AtomicBool>,
+    /// Ends the wait for windows that haven't appeared.
+    pub finish_early: Arc<FinishEarly>,
+}
 
 impl Service {
     pub fn new(config_path: PathBuf, db: Database) -> Self {
         Self {
             config_path,
             db: Mutex::new(db),
-            on_progress: None,
         }
     }
 
-    /// Call `f` with each progress line as it happens.
-    pub fn with_progress(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Self {
-        self.on_progress = Some(Box::new(f));
-        self
+    /// Answer one request. Progress lines go to the log file and back in the
+    /// summary (the client cannot watch them live).
+    pub fn handle(&self, request: RequestBody) -> ResponseBody {
+        self.handle_with(request, None, &|_| {})
     }
 
-    /// Answer one request. Progress lines go to the log file, to the progress
-    /// callback, and back in the summary (the client cannot watch them live).
-    pub fn handle(&self, request: RequestBody) -> ResponseBody {
+    /// [`Service::handle`], for the app: `controls` can end a restore early,
+    /// and `on_progress` is told each progress line as it happens.
+    pub fn handle_with(
+        &self,
+        request: RequestBody,
+        controls: Option<&Controls>,
+        on_progress: &dyn Fn(&str),
+    ) -> ResponseBody {
         // These must answer at once even while a restore holds the database.
         if matches!(request, RequestBody::Hello { .. } | RequestBody::Shutdown) {
             return answer_without_db(request);
@@ -67,13 +78,12 @@ impl Service {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         };
         let mut lines = Vec::new();
-        let mut reply = handle(&mut db, &self.config_path, request, &mut |m| {
+        let mut log = |m: &str| {
             tracing::info!("{m}");
-            if let Some(f) = &self.on_progress {
-                f(m);
-            }
+            on_progress(m);
             lines.push(m.to_owned());
-        });
+        };
+        let mut reply = answer_with(&mut db, &self.config_path, request, controls, &mut log);
         match &mut reply {
             ResponseBody::Restored(s) => s.log = lines,
             ResponseBody::Left(s) => s.log = lines,
@@ -98,10 +108,20 @@ pub fn handle(
     request: RequestBody,
     log: &mut dyn FnMut(&str),
 ) -> ResponseBody {
+    answer_with(db, config_path, request, None, log)
+}
+
+fn answer_with(
+    db: &mut Database,
+    config_path: &Path,
+    request: RequestBody,
+    controls: Option<&Controls>,
+    log: &mut dyn FnMut(&str),
+) -> ResponseBody {
     match request {
         RequestBody::Hello { .. } | RequestBody::Shutdown => answer_without_db(request),
         RequestBody::Restore(req) => {
-            answer(restore(db, config_path, &req, log).map(ResponseBody::Restored))
+            answer(restore(db, config_path, &req, controls, log).map(ResponseBody::Restored))
         }
         RequestBody::Leave(req) => {
             answer(leave(db, config_path, &req, log).map(ResponseBody::Left))
@@ -136,12 +156,21 @@ fn restore(
     db: &mut Database,
     config_path: &Path,
     req: &RestoreRequest,
+    controls: Option<&Controls>,
     log: &mut dyn FnMut(&str),
 ) -> Result<RestoreSummary> {
     // Read the config each time: the desktop app may have changed it.
     let cfg = Config::load(config_path)?;
-    let outcome = session::restore_workspace(db, &req.workspace, &restore_args(&cfg, req), log)?;
-    Ok(summarize(&outcome))
+    let mut args = restore_args(&cfg, req);
+    if let Some(c) = controls {
+        args.cancel = Some(c.cancel.clone());
+        args.finish_early = Some(c.finish_early.clone());
+    }
+    let outcome = session::restore_workspace(db, &req.workspace, &args, log)?;
+    Ok(RestoreSummary {
+        cancelled: controls.is_some_and(|c| c.cancel.load(Ordering::Relaxed)),
+        ..summarize(&outcome)
+    })
 }
 
 fn leave(
@@ -269,12 +298,25 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
         cleanup_wait_ms: outcome.cleanup_wait_ms,
         log: Vec::new(),
         moved_windows: outcome.run.moved_windows.len() as u32,
+        cancelled: false,
     }
 }
 
 /// What the user has to know first: which programs didn't come back, and what
 /// else needs them. `None` when everything did.
 pub fn what_needs_you(summary: &RestoreSummary) -> Option<String> {
+    let (failed, other) = who_needs_you(summary);
+    needs_you(&failed, &other)
+}
+
+/// [`what_needs_you`] for the on-screen card, which has room for a few names.
+pub fn what_needs_you_briefly(summary: &RestoreSummary) -> Option<String> {
+    let (failed, other) = who_needs_you(summary);
+    needs_you_briefly(&failed, &other)
+}
+
+/// The programs that didn't come back, and everything else that needs the user.
+fn who_needs_you(summary: &RestoreSummary) -> (Vec<&str>, Vec<&str>) {
     let failed: Vec<&str> = (summary.steps.iter())
         .filter(|s| s.status == "failed")
         .map(|s| s.application.as_str())
@@ -283,13 +325,48 @@ pub fn what_needs_you(summary: &RestoreSummary) -> Option<String> {
         .map(|p| p.subject.as_str())
         .filter(|subject| !failed.contains(subject))
         .collect();
+    (failed, other)
+}
+
+/// The most names the card gives of each kind, and the most letters of one.
+const CARD_NAMES: usize = 2;
+const CARD_NAME_LETTERS: usize = 24;
+
+/// [`what_needs_you_briefly`] from the names: "code, chrome and 3 more didn't
+/// come back; docker (cleanup) needs your attention".
+pub fn needs_you_briefly(failed: &[&str], other: &[&str]) -> Option<String> {
+    let brief = |names: &[&str]| -> Vec<String> {
+        let mut out: Vec<String> = (names.iter().take(CARD_NAMES))
+            .map(|n| match n.char_indices().nth(CARD_NAME_LETTERS) {
+                Some((end, _)) => format!("{}…", n[..end].trim_end()),
+                None => n.to_string(),
+            })
+            .collect();
+        if let (Some(last), true) = (out.last_mut(), names.len() > CARD_NAMES) {
+            last.push_str(&format!(" and {} more", names.len() - CARD_NAMES));
+        }
+        out
+    };
+    needs_you_counted(&brief(failed), &brief(other), other.len())
+}
+
+fn needs_you(failed: &[&str], other: &[&str]) -> Option<String> {
+    needs_you_counted(failed, other, other.len())
+}
+
+/// `others` is how many things `other` stands for.
+fn needs_you_counted<S: AsRef<str>>(failed: &[S], other: &[S], others: usize) -> Option<String> {
+    let join = |names: &[S]| {
+        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+        names.join(", ")
+    };
     let mut parts = Vec::new();
     if !failed.is_empty() {
-        parts.push(format!("{} didn't come back", failed.join(", ")));
+        parts.push(format!("{} didn't come back", join(failed)));
     }
     if !other.is_empty() {
-        let need = if other.len() == 1 { "needs" } else { "need" };
-        parts.push(format!("{} {need} your attention", other.join(", ")));
+        let need = if others == 1 { "needs" } else { "need" };
+        parts.push(format!("{} {need} your attention", join(other)));
     }
     (!parts.is_empty()).then(|| parts.join("; "))
 }
@@ -356,6 +433,23 @@ pub fn call_or_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_gives_a_few_names_and_counts_the_rest() {
+        assert_eq!(needs_you_briefly(&[], &[]), None);
+        assert_eq!(
+            needs_you_briefly(&["code"], &["docker (cleanup)"]).unwrap(),
+            "code didn't come back; docker (cleanup) needs your attention"
+        );
+        assert_eq!(
+            needs_you_briefly(&["a", "b", "c", "d"], &[]).unwrap(),
+            "a, b and 2 more didn't come back"
+        );
+        assert_eq!(
+            needs_you_briefly(&[], &["npm run dev -- --port 5173 –é", "x"]).unwrap(),
+            "npm run dev -- --port 51…, x need your attention"
+        );
+    }
 
     #[test]
     fn a_leave_that_could_not_save_says_you_are_still_there() {

@@ -53,6 +53,7 @@ import type { RestoreRunEntry } from "../bindings/RestoreRunEntry";
 import type { WorkspaceUpdate } from "../bindings/WorkspaceUpdate";
 import type { IconUpdate } from "../bindings/IconUpdate";
 import type { RestoreProgress } from "../bindings/RestoreProgress";
+import type { OutsideRestore } from "../bindings/OutsideRestore";
 import type { RestoreWaiting } from "../bindings/RestoreWaiting";
 import type { RestoredBackup } from "../bindings/RestoredBackup";
 import type { RestoreReport } from "../bindings/RestoreReport";
@@ -67,6 +68,7 @@ import type { WorkspaceSummary } from "../bindings/WorkspaceSummary";
 
 export const RESTORE_PROGRESS_EVENT = "restore://progress";
 export const RESTORE_WAITING_EVENT = "restore://waiting";
+export const RESTORE_OUTSIDE_EVENT = "restore://outside";
 export const UI_PENDING_EVENT = "ui://pending";
 export const CLOSE_ASKED_EVENT = "ui://close-asked";
 export const CAPTURE_SAVED_EVENT = "capture://saved";
@@ -122,6 +124,8 @@ export const api = {
   cancelRestore: () => call<boolean>("cancel_restore"),
   /** Keep what is in place and stop waiting for the windows that haven't appeared. */
   finishRestore: () => call<boolean>("finish_restore"),
+  /** The running restore that this window didn't start (the switcher, a desktop icon or the command line did). */
+  outsideRestore: () => call<OutsideRestore | null>("outside_restore"),
 
   /** Desktop icon that restores the workspace; rejects with `already_exists` unless `overwrite`. */
   createShortcut: (workspace: string, overwrite = false) =>
@@ -310,6 +314,10 @@ export const api = {
 
   onRestoreWaiting: (handler: (w: RestoreWaiting) => void): Promise<UnlistenFn> =>
     listen<RestoreWaiting>(RESTORE_WAITING_EVENT, (e) => handler(e.payload)),
+
+  /** Each change to it; `null` once it has ended. */
+  onOutsideRestore: (handler: (r: OutsideRestore | null) => void): Promise<UnlistenFn> =>
+    listen<OutsideRestore | null>(RESTORE_OUTSIDE_EVENT, (e) => handler(e.payload)),
 };
 
 export type {
@@ -355,6 +363,7 @@ export type {
   IconUpdate,
   WorkspaceIcon,
   RestoreProgress,
+  OutsideRestore,
   RestoreWaiting,
   RestoreReport,
   OpenedEntry,

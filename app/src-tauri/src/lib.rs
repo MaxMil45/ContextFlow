@@ -15,6 +15,7 @@ mod error;
 mod flow_commands;
 mod hotkey;
 mod icon_commands;
+mod outside;
 mod overlay;
 mod pipe;
 mod recovery;
@@ -107,6 +108,7 @@ pub fn run() {
             switcher::hide_switcher,
             commands::cancel_restore,
             commands::finish_restore,
+            outside::outside_restore,
             icon_commands::create_shortcut,
             icon_commands::get_workspace_icon,
             icon_commands::set_workspace_icon,

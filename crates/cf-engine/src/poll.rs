@@ -517,7 +517,7 @@ pub(crate) fn place_ready<'a>(
                     .as_ref()
                     .expect_err("indexed_windows is None iff windows_res is Err");
                 if cancelled {
-                    results.push(cancelled_step(p.app), log);
+                    results.push(cancelled_pending(&p), log);
                 } else if timed_out {
                     results.push(
                         StepReport {
@@ -566,7 +566,7 @@ pub(crate) fn place_ready<'a>(
             !starting || (p.shown(new_count) && now.duration_since(p.last_change) >= app_settle);
         // What came back before a further start was cancelled is still reported.
         if cancelled && !ready && !p.again() {
-            results.push(cancelled_step(p.app), log);
+            results.push(cancelled_pending(&p), log);
             continue;
         }
 
@@ -617,6 +617,50 @@ pub(crate) fn place_ready<'a>(
     }
     waiting.apps = still_waiting;
     progressed
+}
+
+/// What a cancelled restore says of an app it had started and was still
+/// watching: windows it had already put in place stay there, so say so.
+fn cancelled_pending(p: &Pending<'_>) -> StepReport {
+    let (status, message) = match &p.arranged {
+        // No saved window to arrange: it was started, and its window came.
+        None if p.placed_early && p.saved.is_empty() => {
+            (RestoreStatus::Success, "started".to_string())
+        }
+        None => return cancelled_step(p.app),
+        Some((placed, status)) => {
+            let missing = p.missing();
+            if missing.is_empty() {
+                (*status, format!("{} window(s) arranged", placed.len()))
+            } else {
+                let status = match status {
+                    RestoreStatus::Success => RestoreStatus::PartialSuccess,
+                    other => *other,
+                };
+                (
+                    status,
+                    format!(
+                        "arranged {} of {} saved window(s); cancelled without {}",
+                        placed.len(),
+                        p.saved.len(),
+                        copies::names(&p.saved, &missing)
+                    ),
+                )
+            }
+        }
+    };
+    let mut message = message;
+    if !p.notes.is_empty() {
+        message = format!("{message}; {}", p.notes.join("; "));
+    }
+    StepReport {
+        application_id: p.app.application_id.clone(),
+        status,
+        // The restore as a whole did not run to its end.
+        code: Some("CANCELLED"),
+        message,
+        duration_ms: p.started.elapsed().as_millis() as u64,
+    }
 }
 
 /// The windows a restore is waiting for, once that is all it is doing: nothing

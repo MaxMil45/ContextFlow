@@ -112,6 +112,14 @@ fn step_line(s: &Step) -> String {
 /// isn't, why, and what to do next. `pinned` is the version that was asked for.
 fn headline(summary: &RestoreSummary, pinned: Option<u32>) -> String {
     let name = &summary.workspace;
+    if summary.cancelled {
+        let mut lines = vec![format!(
+            "Cancelled in the ContextFlow app: '{name}' v{} may be only partly back",
+            summary.version
+        )];
+        lines.extend(summary.steps.iter().filter(|s| needs_you(s)).map(step_line));
+        return lines.join("\n");
+    }
     let Some(what) = cf_app::service::what_needs_you(summary) else {
         return format!("Restored '{name}' v{}", summary.version);
     };
@@ -310,5 +318,14 @@ mod tests {
         assert_eq!(lines.len(), 4, "what went well comes later: {text}");
         // Trying again keeps to the version that was asked for.
         assert!(headline(&s, Some(3)).contains("--version 3 --only"));
+    }
+
+    #[test]
+    fn a_cancelled_restore_is_not_called_restored() {
+        let mut s = summary(&[("notes", "partial_success", "arranged 1 of 2")]);
+        s.cancelled = true;
+        let text = headline(&s, None);
+        assert!(text.starts_with("Cancelled in the ContextFlow app: 'Focus' v3"));
+        assert!(text.contains("arranged 1 of 2"), "{text}");
     }
 }

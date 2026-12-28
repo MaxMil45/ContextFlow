@@ -28,6 +28,10 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **A long workspace name no longer hides its marks in the sidebar**: the name
+  now ends in "..." and the lock and the green dot stay visible. Point at it to
+  read the full name.
+
 - **A restore from a desktop icon or the command line couldn't be stopped**
   while the app was running: neither the window nor the switcher's shortcut
   reached it. Both now cancel it, or finish it without a missing window.

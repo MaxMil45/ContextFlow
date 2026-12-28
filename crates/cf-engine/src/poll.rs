@@ -158,6 +158,18 @@ pub(crate) struct WindowSequence<'a> {
 }
 
 impl<'a> WindowSequence<'a> {
+    /// What happened to a program this restore started.
+    pub(crate) fn report(&self, out_of_time: bool, cancelled: bool) -> StepReport {
+        browser::started_report(
+            &self.app.application_id,
+            self.wording,
+            &self.out,
+            self.began,
+            out_of_time,
+            cancelled,
+        )
+    }
+
     /// Launch the next queued window for this app (skipping any whose launch
     /// itself errors). Returns `true` if a window is now in flight.
     pub(crate) fn start_next(
@@ -446,15 +458,7 @@ pub(crate) fn place_ready<'a>(
             } else if seq.running {
                 finish_running_sequence(seq, waiting);
             } else {
-                let report = browser::started_report(
-                    &seq.app.application_id,
-                    seq.wording,
-                    &seq.out,
-                    seq.began,
-                    budget.expired(),
-                    budget.cancelled(),
-                );
-                results.push(report, log);
+                results.push(seq.report(budget.expired(), budget.cancelled()), log);
             }
         }
         waiting.sequences = still_running;
@@ -734,14 +738,7 @@ pub(crate) fn finish_now<'a>(
         if seq.running {
             finish_running_sequence(seq, waiting);
         } else {
-            let mut report = browser::started_report(
-                &seq.app.application_id,
-                seq.wording,
-                &seq.out,
-                seq.began,
-                budget.expired(),
-                false,
-            );
+            let mut report = seq.report(budget.expired(), false);
             report.code = Some("FINISHED_EARLY");
             results.push(report, log);
         }

@@ -179,15 +179,6 @@ impl Database {
         read_workspace_env(&self.conn, id)
     }
 
-    /// Replace the workspace's local environment variables (checked first).
-    pub fn set_workspace_env(&self, id: ContextId, env: WorkspaceEnv) -> Result<WorkspaceEnv> {
-        let env = env.normalized()?;
-        with_immediate_tx(&self.conn, |conn| {
-            write_workspace_env(conn, id, &env)?;
-            Ok(env)
-        })
-    }
-
     /// Add or update a single environment variable atomically.
     pub fn upsert_workspace_env_var(
         &self,

@@ -55,12 +55,12 @@ export function Sidebar({
       className={`ws-item${ws.id === selected ? " active" : ""}${ws.isArchived ? " archived" : ""}`}
       aria-current={ws.id === selected ? "page" : undefined}
       onClick={() => onSelect(ws.id)}
-      title={n ? `Ctrl+${n}` : undefined}
+      title={n ? `${ws.name} (Ctrl+${n})` : ws.name}
     >
       <WorkspaceDot id={ws.id} name={ws.name} />
       <span className="ws-text">
-        <span className="ws-name">
-          {ws.name}
+        <span className="ws-line">
+          <span className="ws-name">{ws.name}</span>
           {ws.isActive && <span className="live-dot" role="img" aria-label="You are in this workspace" />}
           {ws.saveMode === "fixed" && (
             <Lock size={11} className="faint" aria-label="Always restores as captured" />

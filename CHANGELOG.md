@@ -28,6 +28,10 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **A long workspace name no longer hides its marks in the sidebar**: the name
+  now ends in "..." and the lock and the green dot stay visible. Point at it to
+  read the full name.
+
 - **A restore from a desktop icon or the command line couldn't be stopped**
   while the app was running: neither the window nor the switcher's shortcut
   reached it. Both now cancel it, or finish it without a missing window.
@@ -70,6 +74,12 @@ All notable changes to ContextFlow are recorded here. The format follows
 - **`capture --only` said "not open" about programs that were open**: it now
   says when your settings leave a program out or its windows belong to another
   workspace.
+- **Two databases in one folder shared their automatic backups**: a second one,
+  opened with `CONTEXTFLOW_DB` or `--db`, could stop the first from being backed
+  up that day and remove its older copies. A database that isn't called
+  `contextflow.db` now has its own folder, `backups\automatic-<its name>`.
+- **Updated zbus**, a Linux-only part of two dependencies with a published security
+  notice. The Windows app doesn't contain it.
 - **Importing a workspace whose name is taken** no longer shows a command-line
   option in the app. It says to rename the existing one first.
 

@@ -730,15 +730,7 @@ pub fn restore(
         if seq.start_next(desktop, &budget, log) {
             waiting.sequences.push(seq);
         } else {
-            let report = browser::started_report(
-                &seq.app.application_id,
-                seq.wording,
-                &seq.out,
-                seq.began,
-                budget.expired(),
-                budget.cancelled(),
-            );
-            results.push(report, log);
+            results.push(seq.report(budget.expired(), budget.cancelled()), log);
         }
     }
 

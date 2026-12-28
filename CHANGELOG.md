@@ -70,6 +70,10 @@ All notable changes to ContextFlow are recorded here. The format follows
 - **`capture --only` said "not open" about programs that were open**: it now
   says when your settings leave a program out or its windows belong to another
   workspace.
+- **Two databases in one folder shared their automatic backups**: a second one,
+  opened with `CONTEXTFLOW_DB` or `--db`, could stop the first from being backed
+  up that day and remove its older copies. A database that isn't called
+  `contextflow.db` now has its own folder, `backups\automatic-<its name>`.
 - **Importing a workspace whose name is taken** no longer shows a command-line
   option in the app. It says to rename the existing one first.
 

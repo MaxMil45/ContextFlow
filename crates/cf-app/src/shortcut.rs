@@ -169,6 +169,32 @@ $s.Save()
 // file (a Store app's, or a Control Panel item) has an empty `TargetPath`, which
 // `Split-Path` refuses, so that is checked first.
 
+/// Run one of the scripts below and read the shortcut paths it prints, one per line.
+fn shortcuts_from(
+    mut cmd: Command,
+    workspace_id: &str,
+    folder: Option<&Path>,
+    failed: &str,
+) -> Result<Vec<PathBuf>> {
+    let out = cmd
+        .env("CF_ID", workspace_id)
+        .env(
+            "CF_FOLDER",
+            folder.map(|f| f.as_os_str()).unwrap_or_default(),
+        )
+        .output()
+        .context("could not run PowerShell")?;
+    if !out.status.success() {
+        bail!("{failed}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
 /// Shortcuts that restore workspace `workspace_id`: `.lnk` files in `folder`
 /// (default: the Desktop) that run the ContextFlow launcher with that id.
 ///
@@ -190,26 +216,12 @@ Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
   } catch { }
 }
 "#;
-    let out = powershell(SCRIPT)
-        .env("CF_ID", workspace_id)
-        .env(
-            "CF_FOLDER",
-            folder.map(|f| f.as_os_str()).unwrap_or_default(),
-        )
-        .output()
-        .context("could not run PowerShell")?;
-    if !out.status.success() {
-        bail!(
-            "could not look for the workspace's shortcuts: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(PathBuf::from)
-        .collect())
+    shortcuts_from(
+        powershell(SCRIPT),
+        workspace_id,
+        folder,
+        "could not look for the workspace's shortcuts",
+    )
 }
 
 /// After a workspace is renamed, rename its desktop icons that still carry the
@@ -240,39 +252,6 @@ pub fn rename_for_workspace(
     Ok(out)
 }
 
-/// Send shortcuts to the Recycle Bin, so deleting one is not final.
-pub fn recycle(paths: &[PathBuf]) -> Result<()> {
-    if paths.is_empty() {
-        return Ok(());
-    }
-    const SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName Microsoft.VisualBasic
-foreach ($p in ($env:CF_PATHS -split "`n")) {
-  $p = $p.Trim()
-  if ($p -and (Test-Path -LiteralPath $p)) {
-    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
-  }
-}
-"#;
-    let joined = paths
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let out = powershell(SCRIPT)
-        .env("CF_PATHS", joined)
-        .output()
-        .context("could not run PowerShell")?;
-    if !out.status.success() {
-        bail!(
-            "could not remove the shortcut: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(())
-}
-
 /// Find and send every shortcut for `workspace_id` in `folder` (default: the
 /// Desktop) to the Recycle Bin in a single PowerShell invocation.
 /// Returns the paths that were recycled.
@@ -293,26 +272,12 @@ Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
   }
 }
 "#;
-    let out = powershell(SCRIPT)
-        .env("CF_ID", workspace_id)
-        .env(
-            "CF_FOLDER",
-            folder.map(|f| f.as_os_str()).unwrap_or_default(),
-        )
-        .output()
-        .context("could not run PowerShell")?;
-    if !out.status.success() {
-        bail!(
-            "could not remove the shortcut: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(PathBuf::from)
-        .collect())
+    shortcuts_from(
+        powershell(SCRIPT),
+        workspace_id,
+        folder,
+        "could not remove the shortcut",
+    )
 }
 
 /// Change the icon of every shortcut for `workspace_id` in `folder` (default:
@@ -341,27 +306,14 @@ Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File | ForEach-Object {
   }
 }
 "#;
-    let out = powershell(SCRIPT)
-        .env("CF_ID", workspace_id)
-        .env(
-            "CF_FOLDER",
-            folder.map(|f| f.as_os_str()).unwrap_or_default(),
-        )
-        .env("CF_ICON", icon.map(|p| p.as_os_str()).unwrap_or_default())
-        .output()
-        .context("could not run PowerShell")?;
-    if !out.status.success() {
-        bail!(
-            "could not change the shortcut's icon: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(PathBuf::from)
-        .collect())
+    let mut cmd = powershell(SCRIPT);
+    cmd.env("CF_ICON", icon.map(|p| p.as_os_str()).unwrap_or_default());
+    shortcuts_from(
+        cmd,
+        workspace_id,
+        folder,
+        "could not change the shortcut's icon",
+    )
 }
 
 /// Windows PowerShell by its full path under `%SystemRoot%`, so a `powershell.exe`

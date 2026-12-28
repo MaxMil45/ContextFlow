@@ -5,6 +5,7 @@
 //! folder the user chose, which may be synced to the cloud. Only files with
 //! exactly the name this module gives them are ever removed.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -20,8 +21,19 @@ pub const KEEP: usize = 7;
 const NAME: &str = "contextflow-auto-%Y%m%d-%H%M%S.db";
 
 /// Where the automatic backups of the database at `db` are.
+///
+/// A database with another name than the usual one has a folder of its own, so
+/// two in the same place never count or remove each other's backups.
 pub fn folder(db: &Path) -> PathBuf {
-    db.with_file_name("backups").join("automatic")
+    let own = match db.file_name() {
+        Some(name) if !name.eq_ignore_ascii_case("contextflow.db") => {
+            let mut own = OsString::from("automatic-");
+            own.push(name);
+            own
+        }
+        _ => "automatic".into(),
+    };
+    db.with_file_name("backups").join(own)
 }
 
 /// When the newest automatic backup in `folder` was made, in local time.
@@ -213,6 +225,25 @@ mod tests {
         }
         assert!(manual.exists());
         assert_eq!(desk.files().len(), KEEP + theirs.len() + 1);
+    }
+
+    #[test]
+    fn two_databases_in_one_folder_keep_their_own_backups() {
+        let desk = Desk::new();
+        let other = desk.db.with_file_name("test.db");
+        run(&desk.db, day(0)).unwrap().unwrap();
+        for n in 0..9 {
+            let db = Database::open(&other).unwrap();
+            db.create_context(&format!("T{n}"), None).unwrap();
+            drop(db);
+            // The other one's copy of today must not count as this one's.
+            assert!(run(&other, day(n)).unwrap().is_some(), "day {n}");
+        }
+        assert_eq!(desk.files(), ["contextflow-auto-20260301-093000.db"]);
+        assert_eq!(made(&folder(&other)).len(), KEEP);
+        // Windows does not care about capitals in a file name.
+        let capitals = desk.db.with_file_name("ContextFlow.DB");
+        assert_eq!(folder(&capitals), folder(&desk.db));
     }
 
     #[test]

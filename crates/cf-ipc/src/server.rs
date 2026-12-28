@@ -127,10 +127,6 @@ impl StopHandle {
         s.active += 1;
         Some(InFlight(self))
     }
-
-    pub fn is_stopped(&self) -> bool {
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).stopped
-    }
 }
 
 #[cfg(windows)]

@@ -88,7 +88,7 @@ pub fn run(db_path: &Path, backups: &Path, _cfg: &Config) -> Vec<Check> {
 
     out.push(backups_check(&[
         backups,
-        &crate::auto_backup::folder(db_path),
+        &crate::auto_backup::folder_to_offer(db_path),
     ]));
     out.push(browser_check());
 

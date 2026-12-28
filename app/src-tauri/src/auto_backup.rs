@@ -33,6 +33,10 @@ pub fn start(app: &AppHandle) {
     let (tx, rx) = mpsc::channel();
     *WAKE.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
     let app = app.clone();
+    if let Err(e) = cf_app::auto_backup::take_over_from_0_4_0(&app.state::<AppState>().paths.db) {
+        // They are still offered from where they are.
+        tracing::warn!("the automatic backups of 0.4.0 stay in their folder: {e}");
+    }
     std::thread::spawn(move || {
         let mut wait = FIRST;
         while !matches!(
@@ -87,7 +91,7 @@ fn back_up(app: &AppHandle) {
 /// When the last automatic backup was made, and whether the newest try failed.
 #[tauri::command]
 pub async fn get_auto_backup_status(state: State<'_, AppState>) -> CmdResult<AutoBackupStatus> {
-    let folder = cf_app::auto_backup::folder(&state.paths.db);
+    let folder = cf_app::auto_backup::folder_to_offer(&state.paths.db);
     blocking(move || {
         Ok(AutoBackupStatus {
             last_made: cf_app::auto_backup::last_made(&folder)

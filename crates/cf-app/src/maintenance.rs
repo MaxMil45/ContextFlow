@@ -209,7 +209,9 @@ fn replace_with_backup(
         (Some(file), Some(folder)) => file.starts_with(folder),
         _ => false,
     };
-    let own = within(backups) || within(&crate::auto_backup::folder(live));
+    let own = within(backups)
+        || within(&crate::auto_backup::folder(live))
+        || within(&crate::auto_backup::folder_of_0_4_0(live));
     log("checking the backup");
     let backup = PreparedBackup::read(file)?;
     if !own {
@@ -536,6 +538,22 @@ mod tests {
         assert!(db.is_trusted(work.id).unwrap());
         assert_eq!(desk.names(&done.previous.unwrap()).len(), 2);
         assert!(file.exists());
+    }
+
+    /// 0.4.0 made it in `automatic` for a database of any name.
+    #[test]
+    fn an_automatic_backup_of_0_4_0_keeps_its_approval() {
+        let mut desk = Desk::new();
+        let work = desk.add("Work", 1);
+        let now = Local::now().naive_local();
+        let file = crate::auto_backup::run(&desk.live, now).unwrap().unwrap();
+        desk.live = desk.live.with_file_name("my-desk.db");
+        desk.backups = desk.live.with_file_name("chosen");
+        std::fs::write(&desk.live, "damaged ".repeat(2000)).unwrap();
+
+        assert!(!desk.restore(&file).unwrap().needs_approval);
+        let db = Database::open(&desk.live).unwrap();
+        assert!(db.is_trusted(work.id).unwrap());
     }
 
     /// Unlike an export, a backup carries start and stop commands. Approving

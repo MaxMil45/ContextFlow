@@ -77,7 +77,9 @@ All notable changes to ContextFlow are recorded here. The format follows
 - **Two databases in one folder shared their automatic backups**: a second one,
   opened with `CONTEXTFLOW_DB` or `--db`, could stop the first from being backed
   up that day and remove its older copies. A database that isn't called
-  `contextflow.db` now has its own folder, `backups\automatic-<its name>`.
+  `contextflow.db` now has its own folder, `backups\automatic-<its name>`. The
+  backups 0.4.0 made for it move there, unless another database is beside it;
+  then they stay where they are and can still be restored.
 - **Updated zbus**, a Linux-only part of two dependencies with a published security
   notice. The Windows app doesn't contain it.
 - **Importing a workspace whose name is taken** no longer shows a command-line

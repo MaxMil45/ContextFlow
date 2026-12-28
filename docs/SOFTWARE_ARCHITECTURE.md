@@ -1241,7 +1241,10 @@ the ones it showed.
   environment variables), it writes one through the same checked path to
   `backups\automatic` next to the database, even when another backups folder is
   configured, because that one may be synced. A database with another name than
-  `contextflow.db` gets `backups\automatic-<its name>`. Only then are its own files beyond
+  `contextflow.db` gets `backups\automatic-<its name>`; 0.4.0 used `automatic`
+  for every name, so `take_over_from_0_4_0` renames that folder when no other
+  database is beside it, and otherwise it is still offered and trusted. Only
+  after a new copy is made are its own files beyond
   the newest seven removed, recognised by their exact name. An empty or missing
   database is never backed up. A failure is shown, and tried again an hour later.
 * **Restore a backup** (`maintenance::restore_backup`): the file is read into

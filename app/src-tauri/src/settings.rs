@@ -407,7 +407,7 @@ pub async fn restore_backup(
     let db_path = state.paths.db.clone();
     let dir = state.paths.backups.clone();
     let start = if automatic.unwrap_or(false) {
-        cf_app::auto_backup::folder(&db_path)
+        cf_app::auto_backup::folder_to_offer(&db_path)
     } else {
         dir.clone()
     };

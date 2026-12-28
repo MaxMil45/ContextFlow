@@ -36,6 +36,46 @@ pub fn folder(db: &Path) -> PathBuf {
     db.with_file_name("backups").join(own)
 }
 
+/// Where 0.4.0 kept the automatic backups of every database in that place,
+/// whatever its name.
+pub fn folder_of_0_4_0(db: &Path) -> PathBuf {
+    db.with_file_name("backups").join("automatic")
+}
+
+/// The folder whose automatic backups to show and offer for `db`: its own, or
+/// 0.4.0's while its own has none.
+pub fn folder_to_offer(db: &Path) -> PathBuf {
+    let (own, old) = (folder(db), folder_of_0_4_0(db));
+    if last_made(&own).is_none() && last_made(&old).is_some() {
+        old
+    } else {
+        own
+    }
+}
+
+/// After an update from 0.4.0, make the folder it used this database's own, so
+/// the backups in it stay in the list and count towards the newest [`KEEP`].
+///
+/// With another database beside this one nobody can tell whose they are. Then
+/// they stay where they are, and [`folder_to_offer`] still finds them.
+pub fn take_over_from_0_4_0(db: &Path) -> std::io::Result<()> {
+    let (own, old) = (folder(db), folder_of_0_4_0(db));
+    if own == old || own.exists() || last_made(&old).is_none() {
+        return Ok(());
+    }
+    let is_another = |path: &Path| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("db"))
+            && !(path.file_name().zip(db.file_name()))
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    };
+    let beside = std::fs::read_dir(db.parent().unwrap_or(db))?;
+    if beside.flatten().any(|e| is_another(&e.path())) {
+        return Ok(());
+    }
+    std::fs::rename(old, own)
+}
+
 /// When the newest automatic backup in `folder` was made, in local time.
 pub fn last_made(folder: &Path) -> Option<NaiveDateTime> {
     made(folder).last().map(|(at, _)| *at)
@@ -244,6 +284,43 @@ mod tests {
         // Windows does not care about capitals in a file name.
         let capitals = desk.db.with_file_name("ContextFlow.DB");
         assert_eq!(folder(&capitals), folder(&desk.db));
+    }
+
+    /// 0.4.0 kept them all in `automatic`, whatever the database was called.
+    #[test]
+    fn backups_0_4_0_made_for_a_renamed_database_are_still_there() {
+        let mut desk = Desk::new();
+        let usual = desk.db.clone();
+        for n in 0..KEEP as u64 {
+            desk.change(&format!("W{n}"));
+            run(&usual, day(n)).unwrap().unwrap();
+        }
+        let old = folder_of_0_4_0(&usual);
+        desk.db = usual.with_file_name("my-desk.db");
+        std::fs::copy(&usual, &desk.db).unwrap();
+
+        // Beside another database they could be either's: only offered.
+        take_over_from_0_4_0(&desk.db).unwrap();
+        assert!(!folder(&desk.db).exists());
+        assert_eq!(folder_to_offer(&desk.db), old);
+        assert_eq!(last_made(&old), Some(day(6)));
+
+        // Alone, even when the data itself is damaged, they are its own.
+        std::fs::remove_file(&usual).unwrap();
+        let good = std::fs::read(&desk.db).unwrap();
+        std::fs::write(&desk.db, "damaged").unwrap();
+        take_over_from_0_4_0(&desk.db).unwrap();
+        assert!(!old.exists());
+        assert_eq!(folder_to_offer(&desk.db), folder(&desk.db));
+        assert_eq!(desk.files().len(), KEEP);
+
+        // The next one pushes out the oldest, and nothing is taken over again.
+        std::fs::write(&desk.db, good).unwrap();
+        desk.change("New");
+        run(&desk.db, day(9)).unwrap().unwrap();
+        assert_eq!(made(&folder(&desk.db)).len(), KEEP);
+        take_over_from_0_4_0(&desk.db).unwrap();
+        assert_eq!(last_made(&folder_to_offer(&desk.db)), Some(day(9)));
     }
 
     #[test]

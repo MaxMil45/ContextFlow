@@ -18,6 +18,29 @@ export default function ProductView() {
             See how it works on GitHub <span aria-hidden="true">↗</span>
           </a>
         </div>
+        <figure className="product-screen" id="overview-film">
+          <div className="product-screen-bar" aria-hidden="true">
+            <span><i /><i /><i /></span>
+            <span>ContextFlow / 0.5.0 overview</span>
+            <span className="screen-live">1:35 · 1080p</span>
+          </div>
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            poster="/assets/contextflow-overview-poster.webp"
+            width="1920"
+            height="1080"
+            aria-label="95-second overview of ContextFlow combining motion graphics with real desktop recordings"
+          >
+            <source src="/assets/contextflow-overview.mp4" type="video/mp4" />
+            Your browser does not support embedded video.{" "}
+            <a href="/assets/contextflow-overview.mp4">Download the overview video (MP4).</a>
+          </video>
+          <figcaption>
+            95-second overview · Motion graphics plus real desktop recordings (includes a labeled 0.5.1 preview near the end)
+          </figcaption>
+        </figure>
         <figure className="product-screen">
           <div className="product-screen-bar" aria-hidden="true">
             <span><i /><i /><i /></span>

@@ -1735,13 +1735,19 @@ details[open] .toggle-icon::after {
   font-weight: 500;
 }
 
-.product-screen img {
+.product-screen img,
+.product-screen video {
   display: block;
   width: 100%;
   height: auto;
   border: 1px solid var(--border-strong);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   box-shadow: var(--shadow-lg);
+}
+
+.product-screen video {
+  aspect-ratio: 16 / 9;
+  background: #0d0e12;
 }
 
 .product-screen figcaption {

@@ -7,6 +7,7 @@
 mod auto_backup;
 mod cleanup_commands;
 mod commands;
+mod desk_preview;
 mod diagnostics;
 mod display_watch;
 mod dto;
@@ -100,6 +101,7 @@ pub fn run() {
             commands::create_workspace,
             commands::list_snapshots,
             commands::get_snapshot,
+            desk_preview::get_desk_preview,
             commands::capture_workspace,
             commands::restore_workspace,
             commands::put_windows_back,

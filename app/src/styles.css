@@ -1,3 +1,5 @@
+@import "./deskPreview.css";
+
 /* ContextFlow design system.
    A quiet desktop tool: neutral greys, hairline borders instead of shadows, and one
    accent kept for the main action, the selection and focus. Colour otherwise means

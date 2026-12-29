@@ -1,7 +1,8 @@
 import { Camera, Clock, GitBranch, Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { CaptureReview } from "../components/CaptureReview";
+import { DeskPicture } from "../components/DeskPicture";
 import { AppIcon, Badge, Kbd, Notice, useToast } from "../components/ui";
 import { absoluteTime, captureStatusTone, friendlyAppName, plural, relativeTime } from "../format";
 import { useCommand } from "../hooks";
@@ -19,11 +20,14 @@ export const statusLabel = { complete: "Complete", partial: "Partial", failed: "
 /** "Where you left off": the first thing you see when you open a workspace. */
 export function Overview({
   snapshot,
+  picture,
   canEdit,
   onChoose,
   onRemoveApp,
 }: {
   snapshot: SnapshotDetail;
+  /** How the desk looked ({@link DeskCard}). */
+  picture: ReactNode;
   canEdit: boolean;
   onChoose: () => void;
   onRemoveApp: (applicationId: string) => void;
@@ -55,6 +59,8 @@ export function Overview({
           )}
         </div>
       </section>
+
+      {picture}
 
       <section className="card">
         <header className="card-header">
@@ -97,6 +103,33 @@ export function Overview({
         )}
       </section>
     </>
+  );
+}
+
+/** A drawing of the version Restore would use now: `picked`, else the backend's own choice. */
+export function DeskCard({ workspace, picked }: { workspace: WorkspaceSummary; picked?: number }) {
+  // The list is loaded again on coming back to the window, when other displays may be connected.
+  const desk = useCommand(() => api.getDeskPreview(workspace.id, picked), [workspace, picked]);
+  if (!desk.data && !desk.error) return null;
+  return (
+    <section className="card" aria-label="How it looked">
+      <header className="card-header">
+        <div>
+          <h3>How it looked</h3>
+          {desk.data && (
+            <p className="muted small num">
+              Where the windows were in v{desk.data.version}, the version Restore uses now
+              {desk.data.fitsDisplays && " because it was saved with the displays you have connected"}
+            </p>
+          )}
+        </div>
+      </header>
+      {desk.data ? (
+        <DeskPicture desk={desk.data} />
+      ) : (
+        <p className="muted small">There is no picture: {desk.error!.message}</p>
+      )}
+    </section>
   );
 }
 

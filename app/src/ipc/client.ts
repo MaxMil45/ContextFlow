@@ -20,6 +20,7 @@ import type { CleanupTarget } from "../bindings/CleanupTarget";
 import type { CloseMode } from "../bindings/CloseMode";
 import type { CommandError } from "../bindings/CommandError";
 import type { CompareResult } from "../bindings/CompareResult";
+import type { DeskPreview } from "../bindings/DeskPreview";
 import type { DiffStatus } from "../bindings/DiffStatus";
 import type { FileResult } from "../bindings/FileResult";
 import type { ImportedWorkspace } from "../bindings/ImportedWorkspace";
@@ -108,6 +109,10 @@ export const api = {
 
   getSnapshot: (workspace: string, version?: number) =>
     call<SnapshotDetail>("get_snapshot", { workspace, version: version ?? null }),
+
+  /** Where the windows were in the version a restore would use (`version` only when one is picked). */
+  getDeskPreview: (workspace: string, version?: number) =>
+    call<DeskPreview>("get_desk_preview", { workspace, version: version ?? null }),
 
   capture: (request: CaptureRequest) =>
     call<CaptureReport>("capture_workspace", { request }),
@@ -341,6 +346,7 @@ export type {
   BrowserStatus,
   CaptureDiscovery,
   DiscoveredApp,
+  DeskPreview,
   DiffStatus,
   FileResult,
   ImportedWorkspace,

@@ -36,7 +36,7 @@ static SWITCHING: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// Monotonic counter bumped on every open/dismiss so stale idle evictions are ignored.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-const WIDTH: f64 = 520.0;
+const WIDTH: f64 = 780.0;
 const HEIGHT: f64 = 400.0;
 
 struct EvictRequest {

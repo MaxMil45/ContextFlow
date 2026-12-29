@@ -4,6 +4,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { DeskPreview } from "./bindings/DeskPreview";
+import { drawDesk } from "./deskPreview";
 import { workspaceColor } from "./swatches";
 import { applyTheme, readTheme, watchTheme } from "./themeCore";
 
@@ -23,6 +25,7 @@ const list = document.getElementById("list")!;
 const note = document.getElementById("note") as HTMLInputElement;
 const noteRow = document.getElementById("note-row")!;
 const noteLabel = document.getElementById("note-label")!;
+const desk = document.getElementById("desk")!;
 let all: Workspace[] = [];
 let shown: Workspace[] = [];
 let index = 0;
@@ -92,10 +95,49 @@ function render() {
   announce();
 }
 
+// The picture beside the list. It is asked for only once the selection has
+// rested a moment, after the switcher is on screen, so neither opening it nor
+// holding an arrow key waits for one. Kept until the switcher opens again: by
+// then there may be a newer version, or other displays.
+const REST_MS = 80;
+let pictures = new Map<string, HTMLElement[]>();
+let resting: number | undefined;
+let showing: string | undefined;
+
+const caption = (text: string) => {
+  const el = document.createElement("div");
+  el.className = "desk-caption";
+  el.textContent = text;
+  return el;
+};
+
+function picture() {
+  const w = shown[index];
+  if (w?.id === showing) return;
+  showing = w?.id;
+  clearTimeout(resting);
+  desk.replaceChildren(...((w && pictures.get(w.id)) ?? []));
+  if (!w?.latest || pictures.has(w.id)) return;
+  const kept = pictures;
+  resting = window.setTimeout(async () => {
+    let drawn: HTMLElement[];
+    try {
+      const saved = await invoke<DeskPreview>("get_desk_preview", { workspace: w.id, version: null });
+      drawn = [caption(`How it looked in v${saved.version}`), drawDesk(saved, 232, 108, 2)];
+    } catch {
+      drawn = [caption("No picture for this one")];
+    }
+    kept.set(w.id, drawn);
+    // The selection may have moved on, or the switcher been opened again.
+    if (kept === pictures && showing === w.id) desk.replaceChildren(...drawn);
+  }, REST_MS);
+}
+
 /** Tell a screen reader which row is picked: the focus itself stays in the box. */
 function announce() {
   if (shown.length) q.setAttribute("aria-activedescendant", `option-${index}`);
   else q.removeAttribute("aria-activedescendant");
+  picture();
 }
 
 function mark() {
@@ -127,6 +169,8 @@ let hydratedByEvent = false;
 function hydrate(workspaces: Workspace[]) {
   switching = false;
   applyTheme(readTheme());
+  pictures = new Map();
+  showing = undefined;
   q.value = "";
   all = workspaces.filter((w) => !w.isArchived);
   note.value = "";

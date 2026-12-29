@@ -13,6 +13,7 @@
     "allow-create-workspace",
     "allow-list-snapshots",
     "allow-get-snapshot",
+    "allow-get-desk-preview",
     "allow-capture-workspace",
     "allow-restore-workspace",
     "allow-put-windows-back",

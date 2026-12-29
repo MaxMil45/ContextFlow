@@ -8,6 +8,12 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Added
 
+- **See how a workspace looked before you switch**: the workspace page and the
+  switcher (Ctrl+Alt+W) show a small drawing of the displays and where each
+  window was, in the version a restore would use. Minimized windows, and windows
+  that were off every display, are listed under it. It is drawn from what was
+  already saved: no screenshots are taken, nothing more is saved, and window
+  titles are not shown. The switcher is wider to make room for it.
 - **Leave out single windows when saving**: when a program has several windows
   open, **Choose windows** in the save review lets you untick each one. The
   automatic saves after it leave out what you unticked too, for as long as that

@@ -19,12 +19,15 @@ import { AppIcon, ErrorBanner, Spinner } from "./ui";
 export function CaptureReview({
   workspace,
   label,
+  youAreIn,
   onSaved,
   onClose,
 }: {
   workspace: string;
   /** The workspace name, for the title. */
   label: string;
+  /** Set for a first save made while in another workspace: what is open is that one's. */
+  youAreIn?: string;
   onSaved: (report: CaptureReport) => void;
   onClose: () => void;
 }) {
@@ -87,8 +90,22 @@ export function CaptureReview({
           <p className="muted small">
             Tick what should go into this snapshot. Anything unticked is left out and won't be restored.
           </p>
+          {youAreIn && found.apps.length > 0 && (
+            <div className="banner banner-warn">
+              <span>
+                You are in “{youAreIn}” now, so these may be its windows. Untick what doesn't belong in “{label}”. If
+                nothing here does, cancel, open what you need, then press Capture.
+              </span>
+            </div>
+          )}
           <div className="review-list">
-            {found.apps.length === 0 && <p className="muted">No windows were found to save.</p>}
+            {found.apps.length === 0 && (
+              <p className="muted">
+                {found.otherWindows.length > 0
+                  ? "The windows open now belong to other workspaces."
+                  : "No windows were found to save."}
+              </p>
+            )}
             {found.apps.map((a) => (
               <div className="review-item" key={a.applicationId}>
                 <label className="check">

@@ -28,12 +28,19 @@ is saved for later. Windows only, and everything stays on your computer.
 1. **Download** `ContextFlow_<version>_x64-setup.exe` from the
    [Releases page](../../releases) and run it. It installs for your user only,
    with no admin prompt.
-2. The installer is not code-signed yet, so Windows SmartScreen may say it
-   protected your PC. Click **More info**, then **Run anyway**.
-3. **For browser tabs** (optional, once): the extension isn't in the Chrome or
-   Edge store yet. In ContextFlow open **Settings → Capture → Open extension
-   folder**, then in `chrome://extensions` (or `edge://extensions`) turn on
-   **Developer mode**, click **Load unpacked** and pick that folder.
+2. **The installer is not signed**, so Windows doesn't know who made it and may
+   show a blue box saying **Windows protected your PC**. Click **More info**,
+   then **Run anyway**. Your browser may also ask whether to keep the file. To
+   check the download first, compare it with `SHA256SUMS.txt` on the release.
+3. **The browser extension is installed by hand** (once, and only if you want
+   your tabs back): it isn't in the Chrome or Edge store yet. In ContextFlow
+   open **Settings → Capture → Open extension folder**, then in
+   `chrome://extensions` (or `edge://extensions`) turn on **Developer mode**,
+   click **Load unpacked** and pick that folder.
+
+> **Unsaved work is never restored.** ContextFlow reopens programs, files and
+> tabs; it does not save what you were typing. Save your files before you close
+> a program or shut down.
 
 The installer also puts `contextflow` on your PATH (its `bin` folder, for your
 user only), so it works in any terminal you open afterwards. Uninstall from
@@ -69,7 +76,7 @@ Every download has its SHA-256 in `SHA256SUMS.txt` on the release.
 In the desktop app:
 
 1. Open what you work with, arranged how you like, and press **Save what's open now**.
-2. Set your desk up for something else and save that as a second workspace. You are now in that one, and the first keeps its save.
+2. Open what you use for something else, press **New workspace**, and tick only what belongs in it. You are now in that one, and the first keeps its save.
 3. Press **Ctrl+Alt+W**, type a few letters of a workspace's name, and press **Enter**.
 
 The workspace you leave is saved first, the other one comes back, and a card in
@@ -135,9 +142,8 @@ Everything else, in detail: [Using ContextFlow](docs/USING.md).
 ## Good to know
 
 * Windows 10 and 11 only.
-* For apps not listed above, the window comes back but not what was inside it. Unsaved work is never restored.
+* For apps not listed above, the window comes back but not what was inside it.
 * Store apps such as Teams are started again, but older built-in ones (Calculator, Photos) aren't saved yet.
-* Browser tabs need the extension, which you add by hand for now.
 * Word, Excel and PowerPoint files can reopen too. That is off until you turn it on.
 
 ## Commands

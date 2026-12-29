@@ -5,10 +5,15 @@ const goals = [
   ["Honest results.", "Anything that didn't come back is named, with the reason."],
 ];
 
+const before = [
+  "The installer is not code-signed yet, so Windows may show “Windows protected your PC”. Click More info, then Run anyway.",
+  "The browser extension is not in the Chrome or Edge store yet. You add it by hand, once, and the app shows you how.",
+  "Unsaved work is never restored. Save your files before you switch or close anything.",
+];
+
 const next = [
-  "A code-signed installer, so Windows SmartScreen stops warning.",
+  "A code-signed installer, and the extension in the Chrome and Edge stores.",
   "An updater, which needs signed update files first.",
-  "The browser extension in the Chrome and Edge stores.",
   "Every tab of a File Explorer window. Only the front tab is saved today.",
 ];
 
@@ -48,9 +53,15 @@ export default function ProjectDetails() {
             <li>Chrome and Edge tabs with the companion extension</li>
             <li>VS Code, Visual Studio, JetBrains, Terminal and Explorer context</li>
           </ul>
+          <h3 className="limits-heading">Before you install</h3>
+          <ul>
+            {before.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
           <h3 className="limits-heading">Still in progress</h3>
           <ul>
-            {next.slice(0, 3).map((item) => (
+            {next.map((item) => (
               <li key={item}>{item}</li>
             ))}
           </ul>

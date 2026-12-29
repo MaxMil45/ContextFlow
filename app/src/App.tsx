@@ -5,7 +5,7 @@ import { CloseDialog } from "./components/CloseDialog";
 import { NewWorkspaceDialog } from "./components/dialogs";
 import { Palette, type PaletteCommand } from "./components/Palette";
 import { Empty, ErrorBanner, SkeletonText, ToastProvider, useToast } from "./components/ui";
-import { needsAttention, parkedText } from "./format";
+import { needsAttention, parkedText, plural } from "./format";
 import { useCommand } from "./hooks";
 import type { CommandError } from "./bindings/CommandError";
 import { api, toCommandError, type RestoreReport, type WorkspaceSummary } from "./ipc/client";
@@ -313,10 +313,8 @@ function Shell() {
       workspaces.reload();
       open(ws.id);
       toast.show(
-        `Saved ${report.snapshot.applications.length} programs as “${ws.name}” (F2 renames it). ` +
-          "Next, set your desk up for something else and save that as a second workspace. " +
-          "Then Ctrl+Alt+W switches between them.",
-        { ms: 15000 },
+        `Saved ${plural(report.snapshot.applications.length, "app")} as “${ws.name}”. Press F2 to rename it.`,
+        { ms: 8000 },
       );
     } catch (e) {
       const error = toCommandError(e);
@@ -448,6 +446,7 @@ function Shell() {
             onCloseRestore={() => restores.close(current.id)}
             captureHotkey={settings.data?.app.captureHotkey}
             switcherHotkey={settings.data?.app.switcherHotkey}
+            onNew={() => setCreating(true)}
           />
         ) : (
           <main id="main" tabIndex={-1} className="content">

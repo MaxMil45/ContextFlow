@@ -436,6 +436,7 @@ fn run(app: &AppHandle) -> CmdResult<(String, crate::dto::CaptureReport)> {
             dry_run: false,
             allow_empty: false,
             other_windows: cf_app::put_away::OtherWindows::LeaveOut,
+            without_windows: Vec::new(),
         },
         &capturing,
     )?;

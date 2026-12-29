@@ -164,6 +164,59 @@ fn cycle(
     Ok(())
 }
 
+/// One of two saved folders was renamed. It must not come back as Documents,
+/// must be named as missing, and must still be in the workspace after leaving:
+/// once the folder has its name again, both windows return.
+pub fn gone_folder(b: &Bench) -> Result<(), String> {
+    let p = &PROGRAMS[3];
+    let apps = [&p.app];
+    let exe = PathBuf::from(p.exe[0]);
+    for (i, w) in (0..).zip(open(b, p, &exe)?) {
+        desk::put(w.hwnd, place(b.area, 1, i), State::Normal);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    b.capture(&apps)?;
+    desk::close_windows(&apps)?;
+    let folder = b.root.path().join("files").join("Elm Papers");
+    let away = folder.with_file_name("Fir Papers");
+    std::fs::rename(&folder, &away).map_err(|e| e.to_string())?;
+
+    let text = b.restore()?;
+    std::thread::sleep(Duration::from_millis(1500));
+    b.picture("5-one-folder-gone.png");
+    let titles = |windows: &[Seen]| -> Vec<String> {
+        let mut t: Vec<String> = windows.iter().map(|w| w.title.clone()).collect();
+        t.sort();
+        t
+    };
+    let now = look(&apps);
+    if now.len() != 1 || !now[0].title.contains("Dove Papers") {
+        return Err(format!("opened {:?}:\n{text}", titles(&now)));
+    }
+    if !(text.lines()).any(|l| l.contains("Elm Papers") && l.contains("isn't there any more")) {
+        return Err(format!("the folder is not named as missing:\n{text}"));
+    }
+    // A change, so that leaving has something to save.
+    desk::put(now[0].hwnd, place(b.area, 2, 1), State::Normal);
+    std::thread::sleep(Duration::from_millis(500));
+    let left = b.contextflow(&["leave"])?;
+    desk::close_windows(&apps)?;
+    std::fs::rename(&away, &folder).map_err(|e| e.to_string())?;
+
+    let text = b.restore()?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let back = titles(&look(&apps));
+    desk::close_windows(&apps)?;
+    let both = |name: &str| back.iter().any(|t| t.contains(name));
+    if back.len() == 2 && both("Dove Papers") && both("Elm Papers") {
+        Ok(())
+    } else {
+        Err(format!(
+            "after leaving, {back:?} came back:\n{left}\n{text}"
+        ))
+    }
+}
+
 /// The table for the report, and whether every program passed cleanly.
 pub fn all(b: &Bench, cycles: i32) -> (String, bool) {
     let mut table = String::from(

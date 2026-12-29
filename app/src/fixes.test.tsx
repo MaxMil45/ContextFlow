@@ -193,7 +193,7 @@ describe("Dialogs", () => {
   it("lists windows of another workspace unticked, and saves only the ticked ones", async () => {
     const other = (key: string, title: string) => ({ key, applicationId: "chrome", title, workspace: "Uni" });
     vi.spyOn(api, "discoverCapture").mockResolvedValue({
-      apps: [{ applicationId: "code", windowCount: 1, windowTitles: ["main.rs"], tabCount: 0, folderCount: 0 }],
+      apps: [{ applicationId: "code", windowCount: 1, windows: [{ key: "101:1:app", title: "main.rs" }], tabCount: 0, folderCount: 0 }],
       otherWindows: [other("1:10:chrome", "Essay"), other("2:10:chrome", "Library")],
       repositories: [],
       monitorCount: 1,
@@ -215,6 +215,55 @@ describe("Dialogs", () => {
     );
   });
 
+  it("leaves out one of a program's windows, and goes with the program's own box", async () => {
+    const window = (n: number, title: string) => ({ key: `${n}:9:explorer`, title });
+    vi.spyOn(api, "discoverCapture").mockResolvedValue({
+      apps: [
+        { applicationId: "explorer", windowCount: 2, windows: [window(1, "Work"), window(2, "Private")], tabCount: 0, folderCount: 2 },
+        { applicationId: "code", windowCount: 1, windows: [{ key: "3:8:code", title: "main.rs" }], tabCount: 0, folderCount: 0 },
+      ],
+      otherWindows: [],
+      repositories: [],
+      monitorCount: 1,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+    });
+    const capture = vi.spyOn(api, "capture").mockRejectedValue({ code: "conflict", message: "stop here" });
+    const user = userEvent.setup();
+    render(<CaptureReview workspace="w" label="Spider" onSaved={() => {}} onClose={() => {}} />);
+    const explorer = await screen.findByRole("checkbox", { name: /Explorer/ });
+    await user.click(screen.getByText("Choose windows"));
+    // A program with one window has just its own box.
+    expect(screen.queryByRole("checkbox", { name: "main.rs" })).not.toBeInTheDocument();
+    const work = screen.getByRole("checkbox", { name: "Work" });
+    const secret = screen.getByRole("checkbox", { name: "Private" });
+    const save = async () => {
+      await user.click(screen.getByRole("button", { name: "Save snapshot" }));
+      return capture.mock.lastCall![0];
+    };
+    expect(await save()).toMatchObject({ only: ["explorer", "code"], withoutWindows: [] });
+
+    await user.click(secret);
+    expect(explorer).toBeChecked();
+    expect(explorer).toBePartiallyChecked();
+    expect(await save()).toMatchObject({ only: ["explorer", "code"], withoutWindows: ["2:9:explorer"] });
+
+    await user.click(work);
+    expect(explorer).not.toBeChecked();
+    expect(await save()).toMatchObject({ only: ["code"], withoutWindows: ["1:9:explorer", "2:9:explorer"] });
+
+    await user.click(work);
+    expect(secret).not.toBeChecked();
+    expect(await save()).toMatchObject({ only: ["code", "explorer"], withoutWindows: ["2:9:explorer"] });
+
+    await user.click(explorer);
+    await user.click(explorer);
+    expect(work).toBeChecked();
+    expect(secret).toBeChecked();
+    expect(await save()).toMatchObject({ withoutWindows: [] });
+  });
+
   it("says so when every open window belongs to another workspace", async () => {
     vi.spyOn(api, "discoverCapture").mockResolvedValue({
       apps: [],
@@ -232,7 +281,7 @@ describe("Dialogs", () => {
 
   it("says when a save put you in the workspace", async () => {
     vi.spyOn(api, "discoverCapture").mockResolvedValue({
-      apps: [{ applicationId: "code", windowCount: 1, windowTitles: [], tabCount: 0, folderCount: 0 }],
+      apps: [{ applicationId: "code", windowCount: 1, windows: [], tabCount: 0, folderCount: 0 }],
       otherWindows: [],
       repositories: [],
       monitorCount: 1,
@@ -579,6 +628,27 @@ describe("A restore started outside the window", () => {
     vi.spyOn(api, "outsideRestore").mockResolvedValue(await at(["starting code"], "“Oak”"));
     await openSpider();
     expect(await screen.findByRole("button", { name: "Finish without it" })).toBeEnabled();
+  });
+
+  it("takes the place of the result of the workspace you are leaving", async () => {
+    const user = await openSpider();
+    await user.click(screen.getByRole("button", { name: /^Restore Ctrl/ }));
+    await screen.findByRole("heading", { name: /^Restore finished/ });
+    const uni = await workspaceNamed("Uni");
+    await tell({ workspace: uni.id, label: "Uni", lines: ["starting code"], waiting: [] });
+    expect(await screen.findByRole("heading", { level: 1, name: /^Uni/ })).toBeInTheDocument();
+    expect(screen.getByText("starting code")).toBeInTheDocument();
+    await tell(null);
+    await user.click(screen.getByText("Spider", { selector: ".ws-name" }));
+    await screen.findByRole("heading", { level: 1, name: /^Spider/ });
+    expect(screen.queryByRole("heading", { name: /^Restore finished/ })).not.toBeInTheDocument();
+  });
+
+  it("leaves the page you are on alone when it shows no old result", async () => {
+    await openSpider();
+    const uni = await workspaceNamed("Uni");
+    await tell({ workspace: uni.id, label: "Uni", lines: [], waiting: [] });
+    expect(screen.getByRole("heading", { level: 1, name: /^Spider/ })).toBeInTheDocument();
   });
 
   it("leaves a finished report alone when none is running", async () => {

@@ -12,4 +12,8 @@ repos?: Array<string>,
 /**
  * Windows of other workspaces to save too (`OtherWindow.key`). Default: none.
  */
-includeWindows?: Array<string>, };
+includeWindows?: Array<string>, 
+/**
+ * Windows unticked one by one (`DiscoveredWindow.key`). Default: none.
+ */
+withoutWindows?: Array<string>, };

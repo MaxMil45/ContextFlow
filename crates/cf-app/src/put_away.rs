@@ -268,6 +268,8 @@ pub struct Sorted {
     pub others: Vec<Other>,
     /// The windows still in the capture.
     pub kept: Vec<OpenWindow>,
+    /// The ones unticked in the review.
+    pub unticked: Vec<OpenWindow>,
 }
 
 /// Take the windows that belong to another workspace out of a capture for
@@ -278,6 +280,9 @@ pub struct Sorted {
 /// A window belongs to another workspace only if a switch recorded it
 /// ([`settle`]) and that workspace still exists. One that ContextFlow minimized
 /// and you opened again since is in use here, so it is kept.
+///
+/// `without` are the keys of windows unticked one by one in the review: left
+/// out whoever they belong to.
 pub fn leave_out_others(
     db: &Database,
     workspace: ContextId,
@@ -285,6 +290,7 @@ pub fn leave_out_others(
     open: &[Open],
     chosen: &OtherWindows,
     only: Option<&[String]>,
+    without: &[String],
 ) -> Sorted {
     let id = workspace.to_string();
     let ties = ties(db);
@@ -292,8 +298,14 @@ pub fn leave_out_others(
         .map(|(&(hwnd, pid), w)| (hwnd, pid, w.application_id.clone()))
         .collect();
     let mut others = Vec::new();
+    let mut unticked = Vec::new();
     let mut out: HashSet<OpenWindow> = HashSet::new();
     for (i, w) in captured.iter().enumerate() {
+        if without.contains(&key(w)) {
+            out.insert(w.clone());
+            unticked.push(w.clone());
+            continue;
+        }
         let picked = chosen.includes(w);
         let asked_for = only.is_none_or(|o| o.contains(&w.2));
         if !asked_for && !picked {
@@ -343,7 +355,11 @@ pub fn leave_out_others(
         .count();
     let kept: Vec<_> = captured.into_iter().filter(|w| !out.contains(w)).collect();
     result.window_ids = kept.iter().map(|w| (w.0, w.1)).collect();
-    Sorted { others, kept }
+    Sorted {
+        others,
+        kept,
+        unticked,
+    }
 }
 
 /// After a save you asked for into the workspace you are in: the windows it
@@ -351,11 +367,14 @@ pub fn leave_out_others(
 /// them. `first` is set when this save is what made it the active workspace;
 /// every other window open then is not its own. The ones that are clearly those
 /// of the workspace this save `left` are recorded as such, as a switch does
-/// ([`settle`]), but nothing is minimized: a save moves no windows.
+/// ([`settle`]), but nothing is minimized: a save moves no windows. The
+/// `unticked` windows are not its own either, or its next automatic save would
+/// take back what you just left out.
 pub fn adopt(
     db: &Database,
     workspace: ContextId,
     kept: &[OpenWindow],
+    unticked: &[OpenWindow],
     open: &[Open],
     first: bool,
     left: Option<&Left>,
@@ -377,9 +396,11 @@ pub fn adopt(
     let not_its_own = if first {
         Some(open.iter().map(|w| w.id.clone()).collect())
     } else {
-        crate::autosave::open_on_entry(db, workspace)
+        let known = crate::autosave::open_on_entry(db, workspace);
+        known.or_else(|| (!unticked.is_empty()).then(HashSet::new))
     };
     if let Some(mut others) = not_its_own {
+        others.extend(unticked.iter().cloned());
         others.retain(|w| !kept.contains(w));
         let mut others: Vec<_> = others.into_iter().collect();
         others.sort();
@@ -739,7 +760,7 @@ mod tests {
         for on in [true, false] {
             let (db, _, b, desk) = in_b(on);
             let mut r = captured(&desk.0);
-            let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None);
+            let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None, &[]);
             // Steam can't be tied to a workspace, so it is saved as before.
             assert_eq!(hwnds(&s.kept), [9, 3, 4], "setting {on}");
             assert_eq!(s.others.len(), 2);
@@ -755,12 +776,12 @@ mod tests {
         let (db, a, b, mut desk) = in_b(true);
         desk.set(2, false);
         let mut r = captured(&desk.0);
-        let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None);
+        let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None, &[]);
         assert_eq!(hwnds(&s.kept), [2, 9, 3, 4]);
 
         db.delete_context(a).unwrap();
         let mut r = captured(&desk.0);
-        let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None);
+        let s = leave_out_others(&db, b, &mut r, &desk.0, &OtherWindows::LeaveOut, None, &[]);
         assert_eq!(hwnds(&s.kept), [1, 2, 9, 3, 4]);
     }
 
@@ -774,16 +795,65 @@ mod tests {
         windows.push(open(5, "code", "another"));
         let only = ["chrome".to_string(), "word".to_string()];
         let mut r = captured(&windows);
-        let s = leave_out_others(&db, b, &mut r, &windows, &code, Some(&only));
+        let s = leave_out_others(&db, b, &mut r, &windows, &code, Some(&only), &[]);
         assert_eq!(hwnds(&s.kept), [2, 3, 4]);
         assert_eq!(hwnds(&[s.others[0].window.clone()]), [1]);
         let code = &r.payload.windows[0];
         assert_eq!(code.display_state, DisplayState::Normal, "not minimized");
 
-        adopt(&db, b, &s.kept, &windows, false, None);
+        adopt(&db, b, &s.kept, &[], &windows, false, None);
         let foreign = open_on_entry(&db, b).unwrap();
         assert!(!foreign.contains(&id(2, "code")));
         assert!(foreign.contains(&id(1, "chrome")));
+    }
+
+    /// One of two windows of a program is left out of the save, and the next
+    /// automatic save doesn't take it back.
+    #[test]
+    fn a_window_unticked_on_its_own_stays_out() {
+        let db = Database::open_in_memory().unwrap();
+        let a = db.create_context("A", None).unwrap().id;
+        let desk = [
+            open(1, "explorer", "Work"),
+            open(2, "explorer", "Private"),
+            open(3, "code", "main.rs"),
+        ];
+        let folders = |r: &CaptureResult| -> Vec<String> {
+            let explorer = &r.payload.applications[0].adapter_state["windows"];
+            (explorer.as_array().unwrap().iter())
+                .map(|w| w["path"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let capture = || {
+            let mut r = captured(&desk);
+            r.payload.applications[0].adapter_state = serde_json::json!({"windows": [
+                {"window_title": "Work", "path": "C:\\Work"},
+                {"window_title": "Private", "path": "C:\\Private"},
+            ]});
+            r
+        };
+        let mut r = capture();
+        let without = [key(&desk[1].id)];
+        let only = ["explorer".to_string(), "code".to_string()];
+        let chosen = OtherWindows::default();
+        let s = leave_out_others(&db, a, &mut r, &desk, &chosen, Some(&only), &without);
+        assert_eq!(hwnds(&s.kept), [1, 3]);
+        assert_eq!(hwnds(&s.unticked), [2]);
+        assert!(s.others.is_empty());
+        assert_eq!(folders(&r), ["C:\\Work"]);
+
+        for first in [false, true] {
+            adopt(&db, a, &s.kept, &s.unticked, &desk, first, None);
+            let foreign = open_on_entry(&db, a).unwrap();
+            assert_eq!(foreign, HashSet::from([desk[1].id.clone()]));
+            let mut r = capture();
+            crate::autosave::leave_out_foreign(&mut r.payload, &mut r.window_ids, foreign);
+            assert_eq!(folders(&r), ["C:\\Work"]);
+        }
+        // Ticked again in a later save, it is the workspace's own again.
+        let all: Vec<_> = desk.iter().map(|w| w.id.clone()).collect();
+        adopt(&db, a, &all, &[], &desk, false, None);
+        assert!(open_on_entry(&db, a).unwrap().is_empty());
     }
 
     /// Saving A while in B must not make every window of A reopen minimized.
@@ -799,6 +869,7 @@ mod tests {
             &desk.0,
             &OtherWindows::LeaveOut,
             Some(&only),
+            &[],
         );
         let states: Vec<_> = r.payload.windows.iter().map(|w| w.display_state).collect();
         assert_eq!(states[..2], [DisplayState::Maximized, DisplayState::Normal]);
@@ -809,7 +880,7 @@ mod tests {
     fn the_first_save_of_a_workspace_makes_the_rest_not_its_own() {
         let (db, a, _, desk) = in_b(true);
         let c = db.create_context("C", None).unwrap().id;
-        adopt(&db, c, &[id(4, "word")], &desk.0, true, None);
+        adopt(&db, c, &[id(4, "word")], &[], &desk.0, true, None);
         let foreign = open_on_entry(&db, c).unwrap();
         assert_eq!(foreign.len(), 4);
         assert!(!foreign.contains(&id(4, "word")));

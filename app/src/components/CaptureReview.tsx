@@ -7,6 +7,7 @@ import {
   type CaptureDiscovery,
   type CaptureReport,
   type CommandError,
+  type DiscoveredApp,
 } from "../ipc/client";
 import { Modal } from "./dialogs";
 import { AppIcon, ErrorBanner, Spinner } from "./ui";
@@ -37,6 +38,8 @@ export function CaptureReview({
   const [repos, setRepos] = useState<Set<string>>(new Set());
   /** Windows of other workspaces ticked to be saved here too. */
   const [others, setOthers] = useState<Set<string>>(new Set());
+  /** Windows unticked on their own, of programs that have several. */
+  const [without, setWithout] = useState<Set<string>>(new Set());
   const [note, setNote] = useState("");
   const [unminimize, setUnminimize] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -59,6 +62,28 @@ export function CaptureReview({
     setter(next);
   };
 
+  /** The program's own box: all of its windows, or none. */
+  const toggleApp = (a: DiscoveredApp) => {
+    toggle(apps, setApps, a.applicationId);
+    setWithout(new Set([...without].filter((key) => !a.windows.some((w) => w.key === key))));
+  };
+
+  /** One window. The program goes with its last window, and comes back with its first. */
+  const toggleWindow = (a: DiscoveredApp, key: string) => {
+    const ticked = new Set(apps.has(a.applicationId) ? a.windows.map((w) => w.key).filter((k) => !without.has(k)) : []);
+    if (!ticked.delete(key)) ticked.add(key);
+    const nextApps = new Set(apps);
+    const nextWithout = new Set(without);
+    if (ticked.size > 0) nextApps.add(a.applicationId);
+    else nextApps.delete(a.applicationId);
+    for (const w of a.windows) {
+      if (ticked.size > 0 && !ticked.has(w.key)) nextWithout.add(w.key);
+      else nextWithout.delete(w.key);
+    }
+    setApps(nextApps);
+    setWithout(nextWithout);
+  };
+
   async function save() {
     setSaving(true);
     setError(undefined);
@@ -70,6 +95,11 @@ export function CaptureReview({
         only: [...apps],
         repos: [...repos],
         includeWindows: [...others],
+        withoutWindows: [
+          ...without,
+          // Of the programs left out too, or the next automatic save would take them back.
+          ...found!.apps.filter((a) => !apps.has(a.applicationId)).flatMap((a) => a.windows.map((w) => w.key)),
+        ],
       });
       onSaved(report);
       onClose();
@@ -112,7 +142,10 @@ export function CaptureReview({
                   <input
                     type="checkbox"
                     checked={apps.has(a.applicationId)}
-                    onChange={() => toggle(apps, setApps, a.applicationId)}
+                    ref={(box) => {
+                      if (box) box.indeterminate = apps.has(a.applicationId) && a.windows.some((w) => without.has(w.key));
+                    }}
+                    onChange={() => toggleApp(a)}
                     disabled={saving}
                   />
                   <AppIcon applicationId={a.applicationId} />
@@ -127,13 +160,25 @@ export function CaptureReview({
                       .join(" · ")}
                   </span>
                 </label>
-                {a.windowTitles.length > 0 && (
+                {a.windows.length > 0 && (
                   <details className="review-titles">
-                    <summary className="muted small">Windows</summary>
+                    <summary className="muted small">{a.windows.length > 1 ? "Choose windows" : "Windows"}</summary>
                     <ul>
-                      {a.windowTitles.map((t, i) => (
-                        <li key={i} className="small">
-                          {t || <em>(no title)</em>}
+                      {a.windows.map((w) => (
+                        <li key={w.key} className="small">
+                          {a.windows.length > 1 ? (
+                            <label className="check">
+                              <input
+                                type="checkbox"
+                                checked={apps.has(a.applicationId) && !without.has(w.key)}
+                                onChange={() => toggleWindow(a, w.key)}
+                                disabled={saving}
+                              />
+                              <span>{w.title || <em>(no title)</em>}</span>
+                            </label>
+                          ) : (
+                            w.title || <em>(no title)</em>
+                          )}
                         </li>
                       ))}
                     </ul>

@@ -12,6 +12,9 @@
 //!   and repositories, and which retention counts separately from the
 //!   snapshots you saved on purpose.
 //!
+//! What the last restore could not bring back is kept in it ([`crate::missing`]):
+//! it is not open, but nobody closed it.
+//!
 //! A checkpoint (the save every few minutes while you work) can also catch the
 //! desk halfway to something else. One that looks like it ([`half_gone`]) is
 //! kept in the history, but set aside: restoring still gives the version before.
@@ -573,6 +576,8 @@ fn save_inner(
         &mut result.window_ids,
         open_on_entry(db, prev.id).unwrap_or_default(),
     );
+    // What the last restore couldn't bring back, unless it is open by now.
+    let missing = crate::missing::still_missing(db, prev.id, &result.payload, &result.window_ids);
     // After that, because these are the workspace's own tabs.
     capture::keep_unread_tabs(
         &mut result,
@@ -581,7 +586,14 @@ fn save_inner(
         &cfg.capture,
     );
 
+    // Whether anything is open is asked of the desk as it is, without what is
+    // only kept.
+    let nothing_open =
+        decide(previous.as_ref().map(|s| &s.payload), &result.payload) == Decision::NothingOpen;
+    missing.add_to(&mut result, &cfg.capture);
+
     let decision = match decide(previous.as_ref().map(|s| &s.payload), &result.payload) {
+        _ if nothing_open => Decision::NothingOpen,
         Decision::Unchanged if note_changed => Decision::Save,
         d => d,
     };

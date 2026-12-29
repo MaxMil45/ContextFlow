@@ -246,7 +246,7 @@ Use a throwaway database for the first three (see section 2).
 
 ### M. Restart recovery, notes, always-on, display layouts, Explorer
 
-1. While in a workspace, end ContextFlow from Task Manager (or restart Windows). Start it again: it offers to bring that workspace back. Quit from the tray instead: no offer next time.
+1. While in a workspace, end ContextFlow from Task Manager (or restart Windows). Start it again: it offers to bring that workspace back. Quit from the tray instead: no offer next time. Install a newer version while it runs: no offer either.
 2. Press the switcher shortcut, type a note, switch. Come back: the Welcome back card shows the note.
 3. Add `spotify` to Always-on apps. Capture: Spotify isn't in the snapshot. A Focus rule for Spotify never closes it.
 4. Capture docked, undock, capture again, dock again and restore: the docked layout is used (the report says so).
@@ -291,6 +291,9 @@ These were built with tests and small probes only. Each line is one check.
 21. **Making a second workspace.** While in A, set the desk up differently and save it as a new workspace B. **Expect:** the message says you are now in B and which version A keeps, and no window moves. Switch to A: A comes back as it was, and its History has no version with B's desk.
 22. **A workspace's own shortcut.** Press F2 on B, set **Ctrl+Alt+2** and save. From another program, in workspace A, press it. **Expect:** the same card and the same saving of A as with the switcher. Press it again while the switch runs: nothing happens. Give A the same combination: it is refused and names B. Set one that another program already uses: it says so. Quit ContextFlow and start it again: the shortcut still works. Rename B: it still works. Archive B: it stops.
 23. **Automatic backups.** With test data (`CONTEXTFLOW_DB`), start the app and wait a minute. **Expect:** Settings → Your data shows when the last one was made, and `backups\automatic` next to the database has one file. Restart the app: still one. **Restore an automatic backup…** opens that folder, and the restored workspaces need no new approval. Turn the switch off, delete the file and restart: no new one. Put a file called `automatic` in place of that folder and turn the switch on again: a notification and a warning in Settings say that it failed, and everything else works.
+24. **A saved folder that is gone.** Save a workspace with two Explorer folders and close both. Rename one folder and restore. **Expect:** only the other opens (not Documents), and the result names the renamed one as missing. Move the open window and leave the workspace, give the folder its name back and restore: both open. The same with a folder on a USB stick that is unplugged: the result says its drive isn't connected.
+25. **Leaving out one window.** With two Explorer folders open, open **Save what's open now**, then **Choose windows** under File Explorer, and untick one. **Expect:** the new version has only the other one, also after you leave the workspace with both still open.
+26. **After a switch.** Restore A in the app, leave its result on screen and switch to B with Ctrl+Alt+W. **Expect:** the app shows B, and A's page no longer shows the old result.
 
 Three checks start real programs and are skipped in the normal run. Run them by hand when changing that code:
 

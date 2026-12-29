@@ -37,6 +37,9 @@ pub(crate) struct OpenItem {
     /// per saved window, in the same order), to find its position when titles
     /// can't tell the windows apart.
     pub saved_index: usize,
+    /// The File Explorer folder it opens. Checked before it is opened (see
+    /// `folders`); nothing else is.
+    pub folder: Option<String>,
 }
 
 /// What an editor needs reopened.
@@ -136,6 +139,7 @@ pub(crate) fn editor_work(
             dedup_key: is_office.then(|| path.to_lowercase()),
             window_title: w.window_title.clone(),
             saved_index,
+            folder: (editor.adapter_id == cf_detect::EXPLORER).then(|| path.to_string()),
         });
     }
     let saved_windows = state.windows.len();

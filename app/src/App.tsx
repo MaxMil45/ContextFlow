@@ -114,6 +114,11 @@ function Shell() {
     latest.current.reload();
     if (restore.report?.parked) toast.show(parkedText(restore.report.parked));
     if (!restore.dryRun && latest.current.showing !== id) void announce(id, restore);
+  }, (to, dropped) => {
+    // The page was left on the result of the workspace you are leaving: go along.
+    // Not away from something half typed, though.
+    const typing = document.querySelector('[aria-modal="true"]') || document.activeElement?.matches("input, textarea");
+    if (latest.current.showing && dropped.includes(latest.current.showing) && !typing) open(to);
   });
   const { dropPreviews } = restores;
   useEffect(() => {

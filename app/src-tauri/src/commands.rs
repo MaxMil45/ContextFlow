@@ -199,6 +199,7 @@ pub(crate) fn do_capture(
             other_windows: cf_app::put_away::OtherWindows::Include(
                 request.include_windows.unwrap_or_default(),
             ),
+            without_windows: request.without_windows.unwrap_or_default(),
         },
     )?;
     capture_report_from(out)
@@ -873,6 +874,7 @@ mod tests {
                 only: Some(Vec::new()),
                 repos: Some(vec![repo.to_string_lossy().into_owned()]),
                 include_windows: None,
+                without_windows: None,
             },
         )
         .unwrap();

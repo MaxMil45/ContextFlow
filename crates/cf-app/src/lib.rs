@@ -13,6 +13,7 @@ pub mod health;
 pub mod icons;
 pub mod logging;
 pub mod maintenance;
+mod missing;
 pub mod park;
 pub mod put_away;
 pub mod same_windows;

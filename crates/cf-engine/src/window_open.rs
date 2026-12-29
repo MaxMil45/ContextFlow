@@ -157,6 +157,7 @@ pub(crate) fn place_new(
     rechecks: &mut Vec<Recheck>,
 ) -> Result<(), PlaceError> {
     let target = resolved_target(saved, monitors);
+    desktop.came_back(saved, hwnd);
     let placed = desktop.place(hwnd, target, saved.display_state);
     if placed.is_ok() {
         desktop.placed(saved, hwnd);

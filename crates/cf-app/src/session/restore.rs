@@ -102,6 +102,7 @@ fn cancelled_restore_run() -> RestoreRun {
         first_window_ms: None,
         placed_windows: Vec::new(),
         moved_windows: Vec::new(),
+        missing_windows: Vec::new(),
         observations: Vec::new(),
     }
 }
@@ -484,6 +485,15 @@ pub fn restore_workspace(
             let own = crate::put_away::windows_of(db, ctx.id);
             foreign.retain(|w| !own.contains(w));
             crate::autosave::remember_entry(db, ctx.id, &foreign);
+            crate::missing::remember(
+                db,
+                ctx.id,
+                &snapshot.payload,
+                &run,
+                &[],
+                &open_before,
+                &handles,
+            );
             let rules = args
                 .put_away
                 .as_ref()
@@ -560,6 +570,18 @@ pub fn restore_workspace(
         if was_in.is_some() && (entered || left_previous) {
             parked = park_left(db, args);
         }
+        // It failed or was cancelled, but this is the workspace you were in
+        // and still are: its automatic saves go on.
+        if !entered && active == Some(ctx.id) && !left_previous {
+            let open = open_windows();
+            let payload = &snapshot.payload;
+            crate::missing::remember(db, ctx.id, payload, &run, &[], &[], &open);
+        }
+    } else if !args.dry_run && !args.layout_only && active == Some(ctx.id) {
+        // A few programs tried once more.
+        let open = open_windows();
+        let payload = &snapshot.payload;
+        crate::missing::remember(db, ctx.id, payload, &run, &args.only, &[], &open);
     }
     Ok(RestoreOutcome {
         context: ctx,

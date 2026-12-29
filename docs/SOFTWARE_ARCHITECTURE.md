@@ -736,6 +736,15 @@ connected, its tabs are unknown. The auto-save then keeps the tabs of the
 newest snapshot for that browser, as it does for a repository that could not be
 inspected.
 
+**Missing is not closed.** What a restore could not bring back (a folder on an
+unplugged drive, a program that failed to start or was too slow, a window you
+finished without) isn't open when you leave, but you didn't close it. The
+restore records it (`cf_app::missing`, one row of `app_state`), and automatic
+saves add it to what is open, where it was saved. It leaves the record once it
+is open after all, late or opened by hand; closed after that, it is dropped like
+anything else. A save you ask for clears the record, and so does taking the
+program out of the workspace.
+
 **Only a failure is reported.** Every "not saved" case above is expected, so
 leaving a workspace says nothing about it: no warning in the switch report, no
 message after Leave. Only a save that should have happened and failed is shown
@@ -1133,9 +1142,9 @@ extension.
 | Status | Typical codes | Meaning |
 |---|---|---|
 | `success` | — | Started or already running, windows arranged. |
-| `partial_success` | `FEWER_WINDOWS`, `TABS_PARTIAL`, `FOLDERS_PARTIAL` | Came back, but not completely. |
+| `partial_success` | `FEWER_WINDOWS`, `TABS_PARTIAL`, `FOLDERS_PARTIAL`, `FOLDER_MISSING` | Came back, but not completely. |
 | `requires_user_intervention` | `ACCESS_DENIED` | Its windows belong to an elevated program and can't be moved by a normal one. |
-| `failed` | `EXE_NOT_FOUND`, `UNSAFE_PATH`, `LAUNCH_FAILED`, `WINDOW_TIMEOUT`, `OUT_OF_TIME`, `PLACE_FAILED` | Didn't come back; the message says why. |
+| `failed` | `EXE_NOT_FOUND`, `UNSAFE_PATH`, `LAUNCH_FAILED`, `WINDOW_TIMEOUT`, `OUT_OF_TIME`, `PLACE_FAILED`, `FOLDER_MISSING` | Didn't come back; the message says why. |
 | `skipped` | `DRY_RUN`, `CANCELLED`, `UNSUPPORTED_APP` | Deliberately not done. |
 
 The overall result is `failed` only if every app failed, `partial_success`
@@ -1273,7 +1282,7 @@ the ones it showed.
 | What fails | What happens | Why it is safe |
 |---|---|---|
 | ContextFlow crashes during a restore | The OS frees the restore mutex and the pipe. The next restore works. | Kernel-owned objects can't stay locked. |
-| Windows restarts, or the app is killed | On next start the app sees its "session open" mark is still there and offers to bring back the workspace you were in. | A quiet checkpoint every 20 minutes keeps that restore point recent. |
+| Windows restarts, or the app is killed | On next start the app sees its "session open" mark is still there and offers to bring back the workspace you were in. Not when the mark was left by another version: then an installer ended it. | A quiet checkpoint every 20 minutes keeps that restore point recent. |
 | The app isn't running | The icon and CLI do the work themselves. | Same handler, same result. |
 | The app is an older version | It answers "unsupported version" or "unknown operation"; the client does the work itself. | Those replies prove nothing happened. |
 | The connection breaks after a request was sent | The client reports an error and does **not** retry. | The work may be half done; retrying could open things twice. |

@@ -6,6 +6,35 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Leave out single windows when saving**: when a program has several windows
+  open, **Choose windows** in the save review lets you untick each one. The
+  automatic saves after it leave out what you unticked too, for as long as that
+  window stays open.
+
+### Fixed
+
+- **A saved File Explorer folder that is gone no longer turns into Documents**:
+  when the folder was renamed, moved or deleted, Windows opened Documents, the
+  result said "ready", and leaving the workspace saved Documents in its place.
+  Now the folder isn't opened, the result names it as missing, and it stays in
+  the workspace. The same goes for a folder on a drive or network place that
+  isn't connected; checking takes at most two seconds.
+- **Something that failed to come back is no longer dropped from the
+  workspace**: the automatic save when you leave kept only what was open. It now
+  also keeps what the restore couldn't bring back, including after **Finish
+  without it**, until it is open again. What did come back and you then closed
+  is still left out. A save you ask for holds what is open at that moment, as
+  before.
+- **No "didn't close normally" after an upgrade**: installing a new version
+  while ContextFlow was running made it offer to pick up where you left off, as
+  after a crash. It still does after a real crash or a restart of Windows.
+- **An old result no longer stays on screen after a switch**: switching with the
+  switcher, a shortcut or a desktop icon left the previous workspace's result in
+  the app window. It is cleared now, and a window that was showing it goes along
+  to the workspace you switch to.
+
 ## [0.5.0] - 2026-12-29
 
 In short: a restore that can't bring everything back now says what is missing

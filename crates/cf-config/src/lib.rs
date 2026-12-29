@@ -30,13 +30,13 @@ fn normalize_process(p: &str) -> String {
     p.strip_suffix(".exe").map(str::to_string).unwrap_or(p)
 }
 
-// Versions up to 0.2.2 refuse a file with a key they don't know, and then don't
-// start. So a key added since is written only when it isn't at its default: going
-// back to an older version keeps working unless that setting was changed.
 /// Whether pictures of the saved windows are taken before the person has chosen.
 /// This is the only place that says so; `TEMPLATE` must agree (a test checks it).
 pub const WINDOW_PICTURES_BY_DEFAULT: bool = false;
 
+// Versions up to 0.2.2 refuse a file with a key they don't know, and then don't
+// start. So a key added since is written only when it isn't at its default: going
+// back to an older version keeps working unless that setting was changed.
 fn is_window_pictures_default(value: &bool) -> bool {
     *value == WINDOW_PICTURES_BY_DEFAULT
 }

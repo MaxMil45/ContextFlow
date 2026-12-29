@@ -121,6 +121,8 @@ const APP_NAMES: Record<string, string> = {
   docker: "Docker Desktop",
   "github desktop": "GitHub Desktop",
   obs: "OBS",
+  mspaint: "Paint",
+  charmap: "Character Map",
 };
 
 /** A readable program name for an executable's id ("windowsterminal" -> "Windows Terminal"). */

@@ -28,6 +28,8 @@ it.each([
   ["mpc-hc64", "Mpc Hc"],
   ["n64", "N64"],
   ["code", "VS Code"],
+  ["mspaint", "Paint"],
+  ["charmap", "Character Map"],
 ])("calls the program %s %s", (id, name) => {
   expect(friendlyAppName(id)).toBe(name);
 });

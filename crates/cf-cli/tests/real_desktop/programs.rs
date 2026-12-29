@@ -260,7 +260,17 @@ pub fn pictures(b: &Bench) -> Result<(), String> {
     };
     let files = inside(version)?;
     let [file] = files.as_slice() else {
-        return Err(format!("one picture expected: {files:?}\n{said}"));
+        // How many were asked for, and how long that took.
+        let logs = inside(&b.root.path().join("data").join("logs")).unwrap_or_default();
+        let logged: Vec<String> = (logs.iter())
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>())
+            .filter(|line| line.contains("picture"))
+            .collect();
+        return Err(format!(
+            "one picture expected: {files:?}\n{said}\n{}",
+            logged.join("\n")
+        ));
     };
     std::fs::copy(file, b.out.join("6-picture-of-notepad.jpg")).map_err(text)?;
     let picture = image::open(file).map_err(|e| e.to_string())?.to_luma8();

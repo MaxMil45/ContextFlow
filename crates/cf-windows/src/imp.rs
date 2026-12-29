@@ -82,6 +82,10 @@ unsafe fn window_text(hwnd: HWND) -> String {
     from_wide(&buf[..copied.max(0) as usize])
 }
 
+pub fn window_title(hwnd: isize) -> String {
+    unsafe { window_text(hwnd as HWND) }
+}
+
 unsafe fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 256];
     let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);

@@ -48,6 +48,20 @@ fn versions(db: &Database, id: cf_core::ContextId) -> Vec<u32> {
 }
 
 #[test]
+fn the_newest_versions_are_those_of_every_workspace_and_the_pinned_ones() {
+    let (mut db, first) = db_with_versions(5);
+    let second = db.create_context("Other", None).unwrap().id;
+    db.create_snapshot(second, payload(1), CaptureStatus::Complete)
+        .unwrap();
+    db.set_pinned_version(first, Some(1)).unwrap();
+    let id = |context, version| db.get_snapshot(context, Some(version)).unwrap().id;
+    let expected = [id(first, 5), id(first, 4), id(first, 1), id(second, 1)];
+    assert_eq!(db.newest_versions(2).unwrap(), expected.into());
+    db.set_pinned_version(first, None).unwrap();
+    assert_eq!(db.newest_versions(2).unwrap().len(), 3);
+}
+
+#[test]
 fn deleting_the_latest_never_reuses_its_version() {
     let (mut db, id) = db_with_versions(3);
     db.delete_snapshot(id, 3).unwrap();

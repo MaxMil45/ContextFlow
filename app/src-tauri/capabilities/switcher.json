@@ -9,6 +9,7 @@
     "core:event:default",
     "allow-list-workspaces",
     "allow-get-desk-preview",
+    "allow-get-desk-pictures",
     "allow-quick-switch",
     "allow-hide-switcher"
   ]

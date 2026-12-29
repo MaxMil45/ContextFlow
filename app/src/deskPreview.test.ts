@@ -123,6 +123,30 @@ describe("The drawing", () => {
     expect(el.querySelectorAll("a, button, input, [tabindex], title")).toHaveLength(0);
   });
 
+  it("shows a window's picture in its box, cut where the box is, and keeps the rest as it was", () => {
+    const cut = desk([one], [win("chrome", area(-200, 0, 600, 500)), win("code", area(500, 0, 500, 500))]);
+    const url = "data:image/jpeg;base64,/9j/";
+    const el = drawDesk(cut, 1000, 500, 8, { on: true, taken: true, windows: [{ window: 0, url }, { window: 7, url }] });
+    const photos = [...el.querySelectorAll("image")];
+    expect(photos).toHaveLength(1);
+    const at = (e: Element, names: string[]) => names.map((n) => Number(e.getAttribute(n)));
+    // The picture keeps its shape: the part left of the display is clipped, not squeezed in.
+    expect(at(photos[0]!, ["x", "width", "height"])).toEqual([-200, 600, 500]);
+    const clip = el.querySelector("clipPath")!;
+    expect(at(clip.firstElementChild!, ["x", "width"])).toEqual([1.5, 397]);
+    expect(photos[0]!.parentElement).toHaveAttribute("clip-path", `url(#${clip.id})`);
+    expect(el.querySelectorAll(".desk-box")).toHaveLength(2);
+    expect(el).toHaveAttribute("aria-label", describeDesk(cut));
+    // Two drawings on one page never share a clip.
+    const again = drawDesk(cut, 1000, 500, 8, { on: true, taken: true, windows: [{ window: 0, url }] });
+    expect(again.querySelector("clipPath")!.id).not.toBe(clip.id);
+  });
+
+  it("fills the work area with the picture of a maximized window", () => {
+    const at = arrange(desk([display(0, 0, 1000, 500, 40)], [win("chrome", area(9, 9, 90, 90), "maximized")]), 1000, 500);
+    expect(at.windows[0]).toMatchObject({ index: 0, whole: area(0, 0, 1000, 460) });
+  });
+
   it("keeps the description short with many programs", () => {
     const many = Array.from({ length: 30 }, (_, i) => win(`app${i}`, area(i * 30, 0, 30, 30)));
     expect(describeDesk(desk([one], many))).toMatch(/^1 display\. 30 windows\. Open: App0, .*App5 and 24 more programs\.$/);

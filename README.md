@@ -159,7 +159,7 @@ Every command and option is in [docs/COMMANDS.md](docs/COMMANDS.md).
 | `shortcut <ws> [--name N] [--folder DIR] [--force]` | Create a desktop icon that restores the workspace |
 | `leave` | Leave the active workspace: save it, then run its "when leaving" cleanup |
 
-The database lives in `%APPDATA%\ContextFlow\ContextFlow\data\contextflow.db`, and logs and backups sit next to it. Override the location with `--db` or `CONTEXTFLOW_DB`, and the config file with `--config` or `CONTEXTFLOW_CONFIG`.
+The database lives in `%APPDATA%\ContextFlow\ContextFlow\data\contextflow.db`, and logs, backups and pictures of windows (only if you turn those on) sit next to it. Override the location with `--db` or `CONTEXTFLOW_DB`, and the config file with `--config` or `CONTEXTFLOW_CONFIG`.
 
 ## Development
 

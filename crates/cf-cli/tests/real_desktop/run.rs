@@ -23,7 +23,7 @@ type Outcome = Result<(), String>;
 pub struct Bench {
     pub root: tempfile::TempDir,
     /// Where the report and the pictures go.
-    out: PathBuf,
+    pub out: PathBuf,
     pub area: Rect,
     pub tolerance: i32,
 }
@@ -707,7 +707,10 @@ pub fn all() -> i32 {
             report.push_str(&table);
             report.push('\n');
             let outcome = programs::gone_folder(&b);
-            ok & note(&mut report, "a saved folder that was renamed", outcome)
+            let renamed = note(&mut report, "a saved folder that was renamed", outcome);
+            let outcome = programs::pictures(&b);
+            let pictures = note(&mut report, "pictures of the saved windows", outcome);
+            ok & renamed & pictures
         }
         "browsers" => browsers::all(&b, cycles.min(10), &mut report),
         _ => panic!("CONTEXTFLOW_REAL_DESKTOP_PART must be desk, copies, programs or browsers"),

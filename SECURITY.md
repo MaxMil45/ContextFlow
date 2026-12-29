@@ -26,8 +26,10 @@ Examples of what we want to hear about:
   extension, desktop icons, imported workspaces).
 * An imported workspace or config file that runs something without approval.
 * Saved data leaking where it shouldn't: exports, backups, diagnostics
-  reports, logs or error messages carrying environment values, passphrases or
-  private window titles.
+  reports, logs or error messages carrying environment values, passphrases,
+  private window titles or pictures of windows. Also a picture taken while
+  pictures are off, or of a window that is excluded, has a hidden title or
+  blocks being captured.
 * Weaknesses in export encryption (AES-256-GCM, Argon2id).
 
 A program you yourself added to a workspace, or a start command you wrote and

@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { drawDesk } from "../deskPreview";
-import type { DeskPreview } from "../ipc/client";
+import type { DeskPictures, DeskPreview } from "../ipc/client";
 
 const MOST_WIDE = 680;
 const MOST_HIGH = 220;
 
 /** The drawing of a saved desk, as wide as there is room for so its names stay readable. */
-export function DeskPicture({ desk }: { desk: DeskPreview }) {
+export function DeskPicture({ desk, photos }: { desk: DeskPreview; photos?: DeskPictures }) {
   const place = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(MOST_WIDE);
 
@@ -20,8 +20,8 @@ export function DeskPicture({ desk }: { desk: DeskPreview }) {
     return () => watch.disconnect();
   }, []);
   useLayoutEffect(() => {
-    place.current!.replaceChildren(drawDesk(desk, width, MOST_HIGH));
-  }, [desk, width]);
+    place.current!.replaceChildren(drawDesk(desk, width, MOST_HIGH, undefined, photos));
+  }, [desk, width, photos]);
 
   return <div ref={place} />;
 }

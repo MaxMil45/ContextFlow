@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { mockCalls } from "./dev/mockBackend";
+import { PICTURES_PRIVATE_BROWSING, PICTURES_WHY } from "./pictures";
 import { api, type OldVersions, type Settings } from "./ipc/client";
 
 /** Open the app and pick a workspace in the sidebar by name. */
@@ -82,7 +83,8 @@ describe("How it looked", () => {
       const card = within(await screen.findByRole("region", { name: "How it looked" }));
       expect(card.getByText(/^Where the windows were in v2, .* because it was saved with the displays/)).toBeInTheDocument();
       expect(card.getByRole("img", { name: /^2 displays\. 6 windows\. Open: .*Minimized: Spotify\.$/ })).toBeInTheDocument();
-      expect(card.queryAllByRole("button")).toHaveLength(0);
+      // The card under it is about the same version.
+      expect(mockCalls.filter((c) => c.cmd === "get_snapshot").at(-1)?.args.version).toBe(2);
     } finally {
       spy.mockRestore();
     }
@@ -97,6 +99,45 @@ describe("How it looked", () => {
     await user.click(screen.getByRole("tab", { name: "Overview" }));
     expect(await screen.findByText(/^Where the windows were in v2,/)).toBeInTheDocument();
     expect(asked().at(-1)).toBe(2);
+  });
+
+  it("shows real pictures only once they are turned on, after saying why they are off", async () => {
+    const user = await open("Spider");
+    const card = within(await screen.findByRole("region", { name: "How it looked" }));
+    expect(await card.findByText(PICTURES_WHY)).toBeInTheDocument();
+    expect(card.getByText(PICTURES_PRIVATE_BROWSING)).toBeInTheDocument();
+    expect(mockCalls.some((c) => c.cmd === "set_window_pictures")).toBe(false);
+    const spy = vi.spyOn(api, "getDeskPictures").mockResolvedValue({ on: true, taken: false, windows: [] });
+    try {
+      await user.click(card.getByRole("button", { name: "Show real pictures" }));
+      expect(await card.findByText(/^There are no pictures of this version\./)).toBeInTheDocument();
+      expect(mockCalls.find((c) => c.cmd === "set_window_pictures")?.args).toEqual({ on: true });
+      expect(card.queryByText(PICTURES_WHY)).not.toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+      await api.setWindowPictures(false);
+    }
+  });
+
+  it("says in Settings that turning them off deletes them", async () => {
+    await api.setWindowPictures(true);
+    try {
+      const user = await open("Spider");
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      await user.click(await screen.findByRole("button", { name: "Capture" }));
+      const toggle = await screen.findByRole("switch", { name: /Pictures of the saved windows/ });
+      expect(toggle).toBeChecked();
+      expect(screen.queryByText(/deletes every picture/)).not.toBeInTheDocument();
+      await user.click(toggle);
+      expect(screen.getByText(/Saving this change deletes every picture/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^Save/ }));
+      await waitFor(() => {
+        const sent = mockCalls.filter((c) => c.cmd === "save_settings").at(-1);
+        expect((sent?.args as { settings: Settings }).settings.capture.windowPictures).toBe(false);
+      });
+    } finally {
+      await api.setWindowPictures(false);
+    }
   });
 
   it("shows no picture before anything is saved, and says why when there can't be one", async () => {

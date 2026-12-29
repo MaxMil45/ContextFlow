@@ -15,6 +15,7 @@ pub mod logging;
 pub mod maintenance;
 mod missing;
 pub mod park;
+pub mod pictures;
 pub mod put_away;
 pub mod same_windows;
 pub mod seal;

@@ -1,6 +1,8 @@
 //! What a saved workspace looked like, for the small drawing on its page and in
-//! the switcher. Made only from what is already saved.
+//! the switcher. Made only from what is already saved. The pictures of its windows
+//! are asked for apart, so the drawing never waits for them.
 
+use base64::Engine as _;
 use tauri::State;
 
 use cf_app::session::RestoreArgs;
@@ -8,7 +10,9 @@ use cf_core::geometry::select_monitor;
 use cf_core::{DisplayState, MonitorInfo, Rect, SnapshotPayload};
 
 use crate::commands::{blocking, open};
-use crate::dto::{DeskMonitor, DeskPreview, DeskRect, DeskWindow, DeskWindowState};
+use crate::dto::{
+    DeskMonitor, DeskPicture, DeskPictures, DeskPreview, DeskRect, DeskWindow, DeskWindowState,
+};
 use crate::error::CmdResult;
 use crate::state::AppState;
 
@@ -32,6 +36,45 @@ pub async fn get_desk_preview(
         Ok(preview(snapshot.version, fits_displays, &snapshot.payload))
     })
     .await
+}
+
+/// The pictures of the windows in one version, for the drawing made with
+/// [`get_desk_preview`]. The only way a window of the app can read them.
+#[tauri::command]
+pub async fn get_desk_pictures(
+    state: State<'_, AppState>,
+    workspace: String,
+    version: u32,
+) -> CmdResult<DeskPictures> {
+    let path = state.paths.db.clone();
+    let on = state.config().capture.window_pictures;
+    blocking(move || {
+        if !on {
+            return Ok(DeskPictures::default());
+        }
+        let db = open(&path)?;
+        let ctx = db.find_context(&workspace)?;
+        let snapshot = db.get_snapshot(ctx.id, Some(version))?;
+        let taken = cf_app::pictures::read(&path, snapshot.id);
+        Ok(pictures(taken))
+    })
+    .await
+}
+
+fn pictures(taken: Option<Vec<(u32, Vec<u8>)>>) -> DeskPictures {
+    DeskPictures {
+        on: true,
+        taken: taken.is_some(),
+        windows: (taken.unwrap_or_default().into_iter())
+            .map(|(window, jpeg)| DeskPicture {
+                window,
+                url: format!(
+                    "data:image/jpeg;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(jpeg)
+                ),
+            })
+            .collect(),
+    }
 }
 
 fn preview(version: u32, fits_displays: bool, saved: &SnapshotPayload) -> DeskPreview {
@@ -169,6 +212,18 @@ mod tests {
         assert!(preview(1, false, &SnapshotPayload::default())
             .windows
             .is_empty());
+    }
+
+    #[test]
+    fn pictures_none_were_taken_of_differ_from_a_version_without_any() {
+        let none = pictures(None);
+        assert!(none.on && !none.taken && none.windows.is_empty());
+        let empty = pictures(Some(Vec::new()));
+        assert!(empty.taken && empty.windows.is_empty());
+        let one = pictures(Some(vec![(3, vec![0xFF, 0xD8, 0xFF])]));
+        assert_eq!(one.windows[0].window, 3);
+        assert_eq!(one.windows[0].url, "data:image/jpeg;base64,/9j/");
+        assert!(!DeskPictures::default().on);
     }
 
     #[test]

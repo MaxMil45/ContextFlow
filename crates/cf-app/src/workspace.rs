@@ -356,6 +356,7 @@ pub fn capture_and_save_locked(
 
     let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
     crate::same_windows::remember(db, snap.id, &result.window_ids);
+    crate::pictures::take(db, cfg, &snap, &result.window_ids, &result.no_picture);
     crate::missing::forget(db, ctx.id);
     let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);
 
@@ -367,6 +368,7 @@ pub fn capture_and_save_locked(
     } else {
         Vec::new()
     };
+    crate::pictures::tidy(db);
 
     let pinned_version = db.pinned_version(ctx.id)?.filter(|v| *v != snap.version);
 
@@ -512,6 +514,7 @@ pub fn delete_workspace(
 
     db.delete_context(ctx.id)?;
     crate::icons::clear_custom_icon(&crate::icons::icon_dir(db_path), &id);
+    crate::pictures::tidy(db);
 
     let (shortcuts_removed, shortcut_error) = if delete_shortcuts {
         match crate::shortcut::recycle_for_workspace(&id, None) {
@@ -918,6 +921,7 @@ mod tests {
             failed_repos: Vec::new(),
             unread_browsers: Vec::new(),
             unread_profiles: Vec::new(),
+            no_picture: Vec::new(),
         };
         (captured, open)
     }

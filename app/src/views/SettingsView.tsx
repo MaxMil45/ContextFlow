@@ -179,6 +179,7 @@ export function SettingsView({
             {tab === "capture" && (
               <CaptureTab
                 draft={draft}
+                saved={saved}
                 set={set}
                 busy={busy}
                 action={action}

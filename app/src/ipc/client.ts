@@ -20,6 +20,7 @@ import type { CleanupTarget } from "../bindings/CleanupTarget";
 import type { CloseMode } from "../bindings/CloseMode";
 import type { CommandError } from "../bindings/CommandError";
 import type { CompareResult } from "../bindings/CompareResult";
+import type { DeskPictures } from "../bindings/DeskPictures";
 import type { DeskPreview } from "../bindings/DeskPreview";
 import type { DiffStatus } from "../bindings/DiffStatus";
 import type { FileResult } from "../bindings/FileResult";
@@ -113,6 +114,13 @@ export const api = {
   /** Where the windows were in the version a restore would use (`version` only when one is picked). */
   getDeskPreview: (workspace: string, version?: number) =>
     call<DeskPreview>("get_desk_preview", { workspace, version: version ?? null }),
+
+  /** The pictures of a version's windows, if they are turned on. */
+  getDeskPictures: (workspace: string, version: number) =>
+    call<DeskPictures>("get_desk_pictures", { workspace, version }),
+
+  /** Keep a small picture of each saved window from now on, or stop and delete them all. */
+  setWindowPictures: (on: boolean) => call<void>("set_window_pictures", { on }),
 
   capture: (request: CaptureRequest) =>
     call<CaptureReport>("capture_workspace", { request }),
@@ -346,6 +354,7 @@ export type {
   BrowserStatus,
   CaptureDiscovery,
   DiscoveredApp,
+  DeskPictures,
   DeskPreview,
   DiffStatus,
   FileResult,

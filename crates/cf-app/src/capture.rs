@@ -104,6 +104,9 @@ pub struct CaptureResult {
     pub unread_browsers: Vec<String>,
     /// The same for single profiles of a browser that is connected in others.
     pub unread_profiles: Vec<UnreadProfile>,
+    /// Handles (as in `window_ids`) of the browser windows no picture may be
+    /// taken of: a private window, or a tab in front that isn't saved.
+    pub no_picture: Vec<isize>,
 }
 
 /// A browser profile that has windows open, but whose extension isn't
@@ -180,6 +183,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
     let mut failed_repos = Vec::new();
     let mut unread_browsers = Vec::new();
     let mut unread_profiles = Vec::new();
+    let mut no_picture = Vec::new();
     // The system's handle of each window of `payload.windows`, same order.
     // Handles are only good while the windows live, so they are not saved.
     let mut handles: Vec<isize> = Vec::new();
@@ -312,7 +316,8 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                         .map(|(_, &h)| h)
                         .collect();
                     let app_ids = cf_windows::window_app_ids(browser_windows);
-                    (unread_browsers, unread_profiles) = attach_browser_tabs(
+                    let private;
+                    (unread_browsers, unread_profiles, private) = attach_browser_tabs(
                         &mut payload,
                         opts.browser,
                         opts.rules,
@@ -333,6 +338,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
                         &mut warnings,
                         &mut browser_tabs,
                     );
+                    no_picture = private.into_iter().map(|i| handles[i]).collect();
                 }
             }
 
@@ -439,6 +445,7 @@ pub fn capture(opts: CaptureOptions<'_>) -> CaptureResult {
         failed_repos,
         unread_browsers,
         unread_profiles,
+        no_picture,
     }
 }
 
@@ -744,6 +751,10 @@ struct ProfileLookup<'a> {
 /// state kept by the browser extension; without it only the windows are saved,
 /// and the browser, or the profile it isn't connected in, is returned as one
 /// whose tabs are unknown.
+///
+/// Last come the windows (places in `payload.windows`) no picture may be taken
+/// of. The extension says nothing about a private window, so one it should know
+/// and doesn't may be private.
 fn attach_browser_tabs(
     payload: &mut SnapshotPayload,
     cfg: &BrowserConfig,
@@ -752,7 +763,8 @@ fn attach_browser_tabs(
     profiles: &ProfileLookup<'_>,
     warnings: &mut Vec<String>,
     summary: &mut Vec<(String, usize, usize)>,
-) -> (Vec<String>, Vec<UnreadProfile>) {
+) -> (Vec<String>, Vec<UnreadProfile>, Vec<usize>) {
+    let mut private = Vec::new();
     let mut unread = Vec::new();
     let mut unread_profiles = Vec::new();
     for i in 0..payload.applications.len() {
@@ -795,6 +807,13 @@ fn attach_browser_tabs(
                 not_connected.len()
             ));
         }
+        private.extend(maybe_private(
+            payload,
+            &id,
+            profiles,
+            &result,
+            &not_connected,
+        ));
         unread_profiles.extend(not_connected);
         let unknown = result
             .state
@@ -821,7 +840,41 @@ fn attach_browser_tabs(
             app.adapter_state = result.state.to_value();
         }
     }
-    (unread, unread_profiles)
+    (unread, unread_profiles, private)
+}
+
+/// The windows (places in `payload.windows`) of a connected browser that may be
+/// private: those the extension doesn't report, except in a profile where it
+/// isn't connected, and those whose front tab isn't saved. Of two with the same
+/// title of which only one is reported, nobody can tell which it is.
+fn maybe_private(
+    payload: &SnapshotPayload,
+    browser: &str,
+    profiles: &ProfileLookup<'_>,
+    matched: &cf_browser::saved::MatchResult,
+    not_connected: &[UnreadProfile],
+) -> Vec<usize> {
+    let windows: Vec<(usize, &str)> = (payload.windows.iter().enumerate())
+        .filter(|(_, w)| w.application_id == browser)
+        .map(|(i, w)| (i, w.title.as_str()))
+        .collect();
+    let shown: Vec<usize> = (matched.state.windows.iter().zip(&matched.desktop))
+        .filter(|(w, _)| w.active_tab.is_some())
+        .map(|(_, &d)| d)
+        .collect();
+    let elsewhere = |i: usize| {
+        (profiles.of_window)(browser, i)
+            .is_some_and(|f| not_connected.iter().any(|p| p.folder == f))
+    };
+    (windows.iter().enumerate())
+        .filter(|&(d, &(i, title))| {
+            !elsewhere(i)
+                && (!shown.contains(&d)
+                    || (windows.iter().enumerate())
+                        .any(|(o, &(_, t))| t == title && !shown.contains(&o)))
+        })
+        .map(|(_, &(i, _))| i)
+        .collect()
 }
 
 /// The profiles of a browser with a window on the desktop that no connected
@@ -1027,7 +1080,7 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            let (unread_browsers, unread_profiles) = attach_browser_tabs(
+            let (unread_browsers, unread_profiles, _) = attach_browser_tabs(
                 &mut payload,
                 &cfg.browser,
                 &cfg.capture,
@@ -1052,6 +1105,7 @@ mod tests {
                 failed_repos: vec![],
                 unread_browsers,
                 unread_profiles,
+                no_picture: Vec::new(),
             };
             keep_unread_tabs(&mut result, Some(&previous), &cfg.browser, &cfg.capture);
             cf_browser::BrowserAppState::from_value(&result.payload.applications[0].adapter_state)
@@ -1090,6 +1144,17 @@ mod tests {
         open: &[(&str, &str)],
         connected: &[(&str, &[&str])],
     ) -> Vec<(String, String, Option<String>)> {
+        saved_and_private(saved, open, connected).0
+    }
+
+    /// The same, and the places in `open` of the windows that may be private.
+    /// Pages titled "Secret" are excluded.
+    #[allow(clippy::type_complexity)]
+    fn saved_and_private(
+        saved: &[(&str, Option<&str>)],
+        open: &[(&str, &str)],
+        connected: &[(&str, &[&str])],
+    ) -> (Vec<(String, String, Option<String>)>, Vec<usize>) {
         let page = |title: &str| format!("https://{}.example/", title.to_lowercase());
         let shown = |title: &str| format!("{title} - Google Chrome");
         let chrome = |adapter_state| ApplicationState {
@@ -1158,8 +1223,9 @@ mod tests {
             .unwrap();
             cf_browser::state::write_state(live.path(), &state).unwrap();
         }
-        let cfg = cf_config::Config::default();
-        let (unread_browsers, unread_profiles) = attach_browser_tabs(
+        let mut cfg = cf_config::Config::default();
+        cfg.browser.excluded_url_patterns = vec!["secret.example".into()];
+        let (unread_browsers, unread_profiles, private) = attach_browser_tabs(
             &mut payload,
             &cfg.browser,
             &cfg.capture,
@@ -1188,16 +1254,37 @@ mod tests {
             failed_repos: vec![],
             unread_browsers,
             unread_profiles,
+            no_picture: Vec::new(),
         };
         keep_unread_tabs(&mut result, Some(&previous), &cfg.browser, &cfg.capture);
-        cf_browser::BrowserAppState::from_value(&result.payload.applications[0].adapter_state)
-            .map_or(Vec::new(), |s| s.windows)
-            .into_iter()
+        let state = &result.payload.applications[0].adapter_state;
+        let kept = (cf_browser::BrowserAppState::from_value(state).into_iter())
+            .flat_map(|s| s.windows)
             .map(|w| {
                 let title = w.window_title.replace(" - Google Chrome", "");
                 (title, w.tabs[0].url.clone(), w.profile)
             })
-            .collect()
+            .collect();
+        (kept, private)
+    }
+
+    #[test]
+    fn windows_the_extension_does_not_vouch_for_get_no_picture() {
+        let private = |open: &[(&str, &str)], reported: &[&str]| {
+            saved_and_private(&[], open, &[("home-id", reported)]).1
+        };
+        let home = |t: &'static str| (t, "Default");
+        assert!(private(&[home("Home")], &["Home"]).is_empty());
+        // An incognito window: the extension says nothing about it.
+        assert_eq!(private(&[home("Home"), home("Bank")], &["Home"]), [1]);
+        // Two that look the same, of which one is not reported.
+        assert_eq!(private(&[home("Home"), home("Home")], &["Home"]), [0, 1]);
+        // The page in front is one that is never saved.
+        let front = [home("Home"), home("Secret")];
+        assert_eq!(private(&front, &["Home", "Secret"]), [1]);
+        // Nothing can be said about a profile without the extension.
+        let other = [home("Home"), ("Work", "Profile 2")];
+        assert!(private(&other, &["Home"]).is_empty());
     }
 
     fn entry(title: &str, page: &str, profile: Option<&str>) -> (String, String, Option<String>) {

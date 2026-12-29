@@ -30,6 +30,7 @@ import {
   toCommandError,
   type CleanupReport,
   type CommandError,
+  type DeskPreview,
   type WorkspaceSummary,
 } from "../ipc/client";
 import { isRunning, type Restore, type RestoreRun } from "../restores";
@@ -89,7 +90,16 @@ export function WorkspaceView({
   const history = useCommand(() => api.listSnapshots(id), [workspace]);
   const [tab, setTab] = useState<Tab>("overview");
   const [selectedVersion, setSelectedVersion] = useState<number>();
-  const version = selectedVersion ?? workspace.pinnedVersion ?? workspace.latest?.version;
+  // The version Restore would use now: the picked one, else the backend's own choice. The list is loaded again on
+  // coming back to the window, when other displays may be connected.
+  const desk = useCommand<DeskPreview | undefined>(
+    () => (workspace.latest ? api.getDeskPreview(id, selectedVersion) : Promise.resolve(undefined)),
+    [workspace, selectedVersion],
+  );
+  const version =
+    selectedVersion ??
+    desk.data?.version ??
+    (desk.error ? (workspace.pinnedVersion ?? workspace.latest?.version) : undefined);
   const snapshot = useCommand(
     () => (version === undefined ? Promise.resolve(undefined) : api.getSnapshot(id, version)),
     [id, version],
@@ -200,8 +210,8 @@ export function WorkspaceView({
   }
 
   const restoreLabel =
-    version !== undefined && version !== (workspace.pinnedVersion ?? workspace.latest?.version)
-      ? `${mode === "switch" ? "Switch to" : "Restore"} v${version}`
+    selectedVersion !== undefined && selectedVersion !== (workspace.pinnedVersion ?? workspace.latest?.version)
+      ? `${mode === "switch" ? "Switch to" : "Restore"} v${selectedVersion}`
       : mode === "switch"
         ? "Switch to this"
         : "Restore";
@@ -413,19 +423,19 @@ export function WorkspaceView({
               {/* What you came for first: where you left off and what comes
                   back. Saving and the save setting follow. */}
               {snapshot.error && <ErrorBanner error={snapshot.error} />}
-              {snapshot.loading && !snapshot.data && <SkeletonText lines={4} />}
+              {workspace.latest && !snapshot.data && !snapshot.error && <SkeletonText lines={4} />}
               {snapshot.data && others.length === 0 && !workspace.isArchived && <NextStep switcherHotkey={switcherHotkey} onNew={onNew} />}
               {snapshot.data && <BrowserNotice snapshot={snapshot.data} />}
               {snapshot.data ? (
                 <Overview
                   snapshot={snapshot.data}
-                  picture={<DeskCard workspace={workspace} picked={selectedVersion} />}
+                  picture={<DeskCard workspace={id} desk={desk} />}
                   canEdit={!workspace.isArchived && workspace.isTrusted}
                   onChoose={() => setDialog("keep")}
                   onRemoveApp={(appId) => setDialog({ removeApp: { id: appId, version: snapshot.data!.version } })}
                 />
               ) : (
-                !snapshot.loading && (
+                !workspace.latest && (
                   <Empty icon={Camera} title="Nothing saved yet">
                     Open the apps you work in, arrange them how you like, then choose Capture. Next time, one click
                     brings it all back.

@@ -540,6 +540,12 @@ impl Database {
         migrations::latest_version()
     }
 
+    /// The file this database is in; `None` for one in memory.
+    pub fn file(&self) -> Option<std::path::PathBuf> {
+        let path = self.conn.path().filter(|p| !p.is_empty())?;
+        Some(path.into())
+    }
+
     /// Low-level access for diagnostics and tests. Do not use for writes.
     #[doc(hidden)]
     pub fn raw_connection(&self) -> &Connection {
@@ -1110,6 +1116,20 @@ impl Database {
             });
         }
         Ok(out)
+    }
+
+    /// The newest `most` versions of every workspace, and the pinned ones.
+    pub fn newest_versions(&self, most: u32) -> Result<HashSet<SnapshotId>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id FROM (
+                 SELECT id, context_id, version_number, ROW_NUMBER() OVER
+                     (PARTITION BY context_id ORDER BY version_number DESC) AS place
+                 FROM context_snapshots
+             ) s JOIN contexts c ON c.id = s.context_id
+             WHERE s.place <= ?1 OR s.version_number = c.pinned_version",
+        )?;
+        let ids = stmt.query_map([most], |row| Ok(SnapshotId(get_uuid(row, 0)?)))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     fn raw_snapshot(&self, context_id: ContextId, version: Option<u32>) -> Result<RawSnapshot> {

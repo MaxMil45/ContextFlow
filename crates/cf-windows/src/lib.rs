@@ -26,6 +26,8 @@ mod imp;
 #[cfg(windows)]
 mod lock;
 #[cfg(windows)]
+mod picture;
+#[cfg(windows)]
 mod processes;
 #[cfg(windows)]
 mod registry;
@@ -174,6 +176,44 @@ pub struct DiscoveredWindow {
     pub rect: Rect,
     pub display_state: DisplayState,
     pub monitor_id: Option<String>,
+}
+
+/// A picture of one window: rows of red, green and blue bytes, top row first.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WindowPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// A picture of what window `hwnd` of process `pid` shows, at most `max_width`
+/// pixels wide, without anything that lies over it. `None` when it is
+/// minimized, hidden or gone, when its program doesn't answer, and when it
+/// asked Windows not to be captured. Can still block on a program that stops
+/// answering halfway: call it from a thread that may be left behind.
+pub fn window_picture(hwnd: isize, pid: u32, max_width: u32) -> Option<WindowPicture> {
+    #[cfg(windows)]
+    {
+        picture::window_picture(hwnd, pid, max_width)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, pid, max_width);
+        None
+    }
+}
+
+/// The title of a window now; empty when it has none or is gone.
+pub fn window_title(hwnd: isize) -> String {
+    #[cfg(windows)]
+    {
+        imp::window_title(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        String::new()
+    }
 }
 
 /// Opt this process into per-monitor-v2 DPI awareness so that all coordinates

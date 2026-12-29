@@ -23,6 +23,7 @@ pub(crate) fn delete_snapshot(
     db.get_snapshot(ctx.id, Some(version))?; // fail early if it does not exist
     require_yes(yes, &format!("snapshot v{version} of '{}'", ctx.name))?;
     db.delete_snapshot(ctx.id, version)?;
+    cf_app::pictures::tidy(db);
     println!("Deleted '{}' v{version}", ctx.name);
     Ok(())
 }
@@ -66,6 +67,9 @@ pub(crate) fn prune(
         } else {
             println!("{}: would delete {}", ctx.name, fmt_versions(&versions));
         }
+    }
+    if yes {
+        cf_app::pictures::tidy(db);
     }
     if total == 0 {
         println!("Nothing to prune.");

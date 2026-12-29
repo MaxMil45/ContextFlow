@@ -36,7 +36,7 @@ import { isRunning, type Restore, type RestoreRun } from "../restores";
 import { RestorePanel } from "./RestorePanel";
 import { WorkspaceDialogs, type WorkspaceDialog } from "./WorkspaceDialogs";
 import { WorkspaceHistoryTab } from "./WorkspaceHistory";
-import { BrowserNotice, CaptureCard, Overview, SaveModeCard, SwitcherTip } from "./WorkspaceOverview";
+import { BrowserNotice, CaptureCard, NextStep, Overview, SaveModeCard, SwitcherTip } from "./WorkspaceOverview";
 
 type Props = {
   workspace: WorkspaceSummary;
@@ -53,6 +53,8 @@ type Props = {
   others: WorkspaceSummary[];
   captureHotkey?: string;
   switcherHotkey?: string;
+  /** Open the "New workspace" dialog. */
+  onNew: () => void;
   /** This workspace's restore or preview, held by the app until closed. */
   restore?: Restore;
   onRestore: (run: RestoreRun) => void;
@@ -74,6 +76,7 @@ export function WorkspaceView({
   others,
   captureHotkey,
   switcherHotkey,
+  onNew,
   restore,
   onRestore,
   onCancelRestore,
@@ -411,6 +414,7 @@ export function WorkspaceView({
                   back. Saving and the save setting follow. */}
               {snapshot.error && <ErrorBanner error={snapshot.error} />}
               {snapshot.loading && !snapshot.data && <SkeletonText lines={4} />}
+              {snapshot.data && others.length === 0 && !workspace.isArchived && <NextStep switcherHotkey={switcherHotkey} onNew={onNew} />}
               {snapshot.data && <BrowserNotice snapshot={snapshot.data} />}
               {snapshot.data ? (
                 <Overview
@@ -432,6 +436,7 @@ export function WorkspaceView({
                 label={name}
                 disabled={workspace.isArchived || !workspace.isTrusted}
                 first={!workspace.latest}
+                youAreIn={others.find((w) => w.isActive)?.name}
                 captureHotkey={captureHotkey}
                 openKey={captureKey}
                 onOpenKeyHandled={() => setCaptureKey(undefined)}
@@ -442,7 +447,8 @@ export function WorkspaceView({
               />
               {/* Only meaningful once something is saved. */}
               {snapshot.data && <SaveModeCard workspace={workspace} onChanged={onChanged} />}
-              <SwitcherTip switcherHotkey={switcherHotkey} />
+              {/* With nothing to switch to, the switcher is no use yet. */}
+              {others.length > 0 && <SwitcherTip switcherHotkey={switcherHotkey} />}
             </>
           )}
 

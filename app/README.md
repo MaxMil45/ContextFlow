@@ -160,4 +160,4 @@ The full list is in [docs/ROADMAP.md](../docs/ROADMAP.md). For the app itself:
 * A clean-VM install and uninstall run of the installer.
 * Programs are told apart by executable name, so Focus rules show which files a
   rule matches and warn when one name matches several programs.
-* `app-icon.png` is a placeholder; replace it and run `npx tauri icon app-icon.png`.
+* To change the app's icon, replace `app-icon.png` and run `npx tauri icon app-icon.png`.

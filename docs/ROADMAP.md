@@ -19,10 +19,8 @@ How the project is built is in [ARCHITECTURE.md](ARCHITECTURE.md) (short) and
   extension's tests.
 * Distribution is through GitHub for now: an unsigned installer attached to a
   Release, and a browser extension installed with Developer mode.
-* Version in the code is `0.1.0`. `v0.1.0` was tagged on 9 December 2026 and
-  published as a **pre-release** ("preview"), because the real-desk pass
-  (section 2, task 1) has not been done. The first full release comes after it,
-  as the next version.
+* Version in the code is `0.5.0`. The newest release is on the Releases page;
+  releases have not been marked pre-release since `v0.2.0`.
 
 **The honest evaluation.**
 

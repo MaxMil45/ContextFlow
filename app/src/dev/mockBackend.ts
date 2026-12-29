@@ -310,6 +310,19 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       if (!versions(w.id).length) throw mockErr("not_found", "this workspace has no snapshots yet");
       return detail(w.id, (args.version as number | null) ?? undefined);
     }
+    case "discover_capture":
+      return {
+        apps: [
+          { applicationId: "code", windowCount: 1, windowTitles: ["fetch.rs"], tabCount: 0, folderCount: 1 },
+          { applicationId: "chrome", windowCount: 1, windowTitles: ["Docs"], tabCount: 4, folderCount: 0 },
+        ],
+        otherWindows: [],
+        repositories: [],
+        monitorCount: 1,
+        warnings: [],
+        excludedWindows: 0,
+        minimizedWindows: 0,
+      };
     case "list_restore_runs":
       return find(args.workspace).id === SPIDER_ID ? runs : [];
     case "get_cleanup_config":

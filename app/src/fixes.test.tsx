@@ -215,6 +215,21 @@ describe("Dialogs", () => {
     );
   });
 
+  it("says so when every open window belongs to another workspace", async () => {
+    vi.spyOn(api, "discoverCapture").mockResolvedValue({
+      apps: [],
+      otherWindows: [{ key: "1:10:chrome", applicationId: "chrome", title: "Essay", workspace: "Uni" }],
+      repositories: [],
+      monitorCount: 1,
+      warnings: [],
+      excludedWindows: 0,
+      minimizedWindows: 0,
+    });
+    render(<CaptureReview workspace="w" label="Spider" onSaved={() => {}} onClose={() => {}} />);
+    expect(await screen.findByText("The windows open now belong to other workspaces.")).toBeInTheDocument();
+    expect(screen.queryByText("No windows were found to save.")).not.toBeInTheDocument();
+  });
+
   it("says when a save put you in the workspace", async () => {
     vi.spyOn(api, "discoverCapture").mockResolvedValue({
       apps: [{ applicationId: "code", windowCount: 1, windowTitles: [], tabCount: 0, folderCount: 0 }],

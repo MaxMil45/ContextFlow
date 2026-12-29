@@ -71,6 +71,79 @@ describe("Overview", () => {
 });
 
 describe("First run", () => {
+  it("keeps saying what to do next until there is a second workspace", async () => {
+    const spider = (await api.listWorkspaces(false)).find((w) => w.name === "Spider")!;
+    const spy = vi.spyOn(api, "listWorkspaces").mockResolvedValue([spider]);
+    try {
+      const user = await open("Spider");
+      const next = within(await screen.findByRole("region", { name: "What to do next" }));
+      // Nothing to switch to yet, so no tip about switching.
+      expect(screen.queryByText(/^Tip: press/)).not.toBeInTheDocument();
+      await user.click(next.getByRole("button", { name: "New workspace" }));
+      expect(await screen.findByRole("dialog", { name: /New workspace/ })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      await user.click(next.getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByRole("region", { name: "What to do next" })).not.toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+      localStorage.removeItem("contextflow.tip.second");
+    }
+  });
+
+  it("says nothing about a next step once there are two", async () => {
+    await open("Spider");
+    expect(await screen.findByText(/^Tip: press/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "What to do next" })).not.toBeInTheDocument();
+  });
+
+  it("warns that a new workspace's first save may be the desk of the one you are in", async () => {
+    const user = await open("Brand new workspace");
+    await user.click(screen.getByRole("button", { name: "Capture…" }));
+    expect(await screen.findByText(/You are in “Spider” now/)).toHaveTextContent(
+      "Untick what doesn't belong in “Brand new workspace”",
+    );
+  });
+
+  it("doesn't warn when saving the workspace you are in", async () => {
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: "Capture…" }));
+    await screen.findByText(/Tick what should go into this snapshot/);
+    expect(screen.queryByText(/You are in “/)).not.toBeInTheDocument();
+  });
+
+  it("counts one saved app as one", async () => {
+    const list = await api.listWorkspaces(false);
+    const desk = { ...list.find((w) => w.name === "Spider")!, name: "My desk" };
+    const snapshot = await api.getSnapshot(desk.id);
+    let now: (typeof desk)[] = [];
+    const spies = [
+      vi.spyOn(api, "listWorkspaces").mockImplementation(async () => now),
+      vi.spyOn(api, "createWorkspace").mockImplementation(async () => {
+        now = [desk];
+        return desk;
+      }),
+      vi.spyOn(api, "capture").mockResolvedValue({
+        snapshot: { ...snapshot, applications: snapshot.applications.slice(0, 1) },
+        identicalToPrevious: false,
+        warnings: [],
+        excludedWindows: 0,
+        minimizedWindows: 0,
+        leftOutWindows: 0,
+        entered: null,
+        pinnedVersion: null,
+        autoPruned: [],
+      }),
+    ];
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole("button", { name: "Save what's open now" }));
+      expect(await screen.findByText(/^Saved 1 app as “My desk”/)).toBeInTheDocument();
+    } finally {
+      spies.forEach((s) => s.mockRestore());
+    }
+  });
+
   it("still says why the desk wasn't saved once the new workspace is showing", async () => {
     const sample = (await api.listWorkspaces(false)).find((w) => w.latest === null)!;
     const desk = { ...sample, name: "My desk" };

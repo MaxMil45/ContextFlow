@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, History, Keyboard, Lock, Monitor, Moon, Plus, Search, Settings, Sun, Undo2 } from "lucide-react";
 
+import logo from "../../icon-source/contextflow-icon.svg";
 import { Kbd, SkeletonList, WorkspaceDot } from "../components/ui";
 import { relativeTime } from "../format";
 import type { WorkspaceSummary } from "../ipc/client";
@@ -77,12 +78,7 @@ export function Sidebar({
     <aside className="sidebar" aria-label="Sidebar">
       <div className="brand-bar">
         <div className="brand-identity">
-          <span className="brand-mark" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <rect x="2" y="2.5" width="7.5" height="7.5" rx="2" fill="currentColor" opacity="0.95" />
-              <rect x="6.5" y="6" width="7.5" height="7.5" rx="2" fill="currentColor" opacity="0.48" />
-            </svg>
-          </span>
+          <img className="brand-mark" src={logo} alt="" width={22} height={22} />
           <span className="brand-name">ContextFlow</span>
         </div>
         <button
@@ -112,7 +108,7 @@ export function Sidebar({
       <nav className="ws-list" aria-label="Workspaces">
         {loading && !workspaces && <SkeletonList rows={3} />}
         {workspaces && live.length === 0 && archived.length === 0 && (
-          <p className="muted pad">No workspaces yet. Press the + above.</p>
+          <p className="muted pad">No workspaces yet.</p>
         )}
         {live.map((ws, i) => row(ws, i < 9 ? i + 1 : undefined))}
         <button

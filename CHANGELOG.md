@@ -6,7 +6,22 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+In short: a restore that can't bring everything back now says what is missing
+and what to do, you can finish it without the missing window, and programs and
+browsers with several windows come back more completely. Your saved workspaces
+carry over from 0.4.0; there is nothing to convert or save again, except for a
+program that was open twice (see below).
+
 ### Added
+
+- **What to do after the first save**: with only one workspace saved, its page
+  now says how to make a second one and has a button for it, until you have two
+  or dismiss it. Before, a message said so for 15 seconds and was gone.
+- **A warning before you save the same desk twice**: the first save of a new
+  workspace says when you are still in another one, so its windows aren't saved
+  into both by mistake.
 
 - **Finish a restore without a window that isn't coming**: when nothing is left
   but waiting for missing windows, the app names them and offers **Finish
@@ -25,6 +40,8 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 - **A restore names the windows that didn't come back**, by their titles,
   instead of only saying how many.
+
+- **The new teal logo** is used inside the app too.
 
 ### Fixed
 
@@ -473,7 +490,8 @@ The first version: everything in the [README](README.md).
   a health check.
 - Per-user Windows installer.
 
-[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.1...v0.2.2

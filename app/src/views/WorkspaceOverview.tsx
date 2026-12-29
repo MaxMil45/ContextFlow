@@ -1,4 +1,4 @@
-import { Camera, Clock, GitBranch, X } from "lucide-react";
+import { Camera, Clock, GitBranch, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { CaptureReview } from "../components/CaptureReview";
@@ -152,6 +152,7 @@ export function CaptureCard({
   label,
   disabled,
   first,
+  youAreIn,
   captureHotkey,
   openKey,
   onOpenKeyHandled,
@@ -162,6 +163,8 @@ export function CaptureCard({
   disabled: boolean;
   /** Nothing is saved yet, so capturing is the main thing to do here. */
   first: boolean;
+  /** The other workspace you are in now, if any. */
+  youAreIn?: string;
   captureHotkey?: string;
   /** Changes to open the review (the tray's "Capture current…"). */
   openKey?: number;
@@ -223,6 +226,7 @@ export function CaptureCard({
         <CaptureReview
           workspace={workspace}
           label={label}
+          youAreIn={first ? youAreIn : undefined}
           onSaved={(r) => {
             setReport(r);
             onCaptured();
@@ -248,6 +252,51 @@ export function BrowserNotice({ snapshot }: { snapshot: SnapshotDetail }) {
       Browser tabs aren't being saved yet: the ContextFlow browser extension isn't connected. Set it up in Settings →
       Capture → Browser tabs. Windows still come back without it.
     </Notice>
+  );
+}
+
+const NEXT_KEY = "contextflow.tip.second";
+
+/**
+ * What to do after the first save. ContextFlow only becomes useful with a second
+ * workspace, so this stays until there is one (or it is dismissed).
+ */
+export function NextStep({ switcherHotkey, onNew }: { switcherHotkey?: string; onNew: () => void }) {
+  const [hidden, setHidden] = useState(() => localStorage.getItem(NEXT_KEY) === "1");
+  if (hidden) return null;
+  return (
+    <section className="card" aria-label="What to do next">
+      <div className="capture">
+        <div>
+          <h3>Next: save a second workspace</h3>
+          <p className="muted small">
+            Open the apps, tabs and folders you use for something else. Then press New workspace and tick only those.
+            {switcherHotkey && (
+              <>
+                {" "}
+                After that, <Kbd>{switcherHotkey}</Kbd> switches between the two.
+              </>
+            )}
+          </p>
+        </div>
+        <div className="next-actions">
+          <button className="primary" onClick={onNew}>
+            <Plus size={15} aria-hidden /> New workspace
+          </button>
+          <button
+            className="ghost icon"
+            aria-label="Dismiss"
+            data-tip="Dismiss"
+            onClick={() => {
+              localStorage.setItem(NEXT_KEY, "1");
+              setHidden(true);
+            }}
+          >
+            <X size={14} aria-hidden />
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 

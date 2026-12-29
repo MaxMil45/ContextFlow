@@ -65,6 +65,7 @@ fn desk(windows: &[W<'_>]) -> CaptureResult {
         failed_repos: Vec::new(),
         unread_browsers: Vec::new(),
         unread_profiles: Vec::new(),
+        no_picture: Vec::new(),
     }
 }
 

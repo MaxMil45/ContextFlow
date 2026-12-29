@@ -808,6 +808,8 @@ What is deliberately **not** stored:
   them, and nothing else could.
 * **Start and stop commands** are stored on the workspace, not in snapshots,
   and are never exported.
+* **Pictures of windows** are off by default, and are files beside the
+  database, never part of a snapshot (see 9.8).
 
 ### 7.2 Canonical JSON and the hash
 
@@ -1169,6 +1171,7 @@ if any app needs attention, else `success`.
 | Logs (daily files) | `…\data\logs\` |
 | Backups | `…\data\backups\` (automatic ones in `automatic\`) |
 | Live browser tabs | `…\data\browser\live\` |
+| Pictures of windows (off by default) | `…\data\pictures\<snapshot id>\<window>.jpg` |
 | Config | `%APPDATA%\ContextFlow\ContextFlow\config\config.toml` |
 
 `contextflow info` prints the real paths. `--db` / `CONTEXTFLOW_DB` and
@@ -1274,6 +1277,37 @@ the ones it showed.
   than producing garbage. Start/stop commands are never exported.
 * **Import**: hashes are checked first; imported workspaces are
   **untrusted** until approved.
+
+### 9.8 Pictures of windows
+
+Off by default (`WINDOW_PICTURES_BY_DEFAULT` in `cf-config`). When on, a save
+takes a small picture of each window it saved, for the "How it looked" drawing
+(`cf-app/src/pictures.rs`).
+
+* **When**: right after the version is stored, before any window is moved or
+  minimized. An automatic save that finds nothing changed takes none, unless
+  the version has none yet.
+* **Which**: only windows saved in that version. Never one that is excluded,
+  unticked or minimized, or whose title is hidden. A private browser window
+  is left out when it can be recognised: Edge and Firefox by their title, or
+  Firefox by its taskbar id, and Chrome when the connected extension doesn't
+  report the window. The title is checked again after the picture is taken.
+* **How** (`cf-windows/src/picture.rs`): `PrintWindow`, so covered windows
+  work too. A window that blocks being captured is not asked. A picture of one
+  plain colour is dropped.
+* **Time**: four workers, 40 ms for a program to answer, 120 ms for all of
+  them. What isn't ready then keeps its box. A failure is logged and never
+  fails the save.
+* **Where**: `pictures\<snapshot id>\<window>.jpg` beside the database, at most
+  640 pixels wide. Written to a `.partial` folder and renamed when complete.
+  Not encrypted, and in no export, backup, log or diagnostics report.
+* **Deleted**: with their version or workspace, when they fall outside the
+  newest five versions and the pinned one, and all at once when the setting is
+  turned off. `tidy` runs at each save and when the app starts, and also
+  removes what a crash left.
+* **Read** only through the `get_desk_pictures` command, which takes a
+  workspace and a version, never a path. It is the only one of the two picture
+  commands that the switcher may call.
 
 ---
 
@@ -1545,6 +1579,8 @@ Requests name a workspace, never a path, program or command line. Details:
 
 * The extension sees tab addresses and titles only; never cookies, history,
   passwords or page content; never private windows.
+* Pictures of windows are off until the user turns them on, and which windows
+  get one is decided before anything is captured (see 9.8).
 * The only thing sent to the extension is a pin request: web addresses
   (`http`/`https` only, at most 100, checked by the helper before passing them
   on) that restore has just reopened. Request files live in the user's own
@@ -1573,6 +1609,7 @@ Requests name a workspace, never a path, program or command line. Details:
 | The database | `crates/cf-storage/migrations/*.sql`, `src/repo.rs` |
 | The pipe | `crates/cf-ipc/src/*`; handler in `crates/cf-app/src/service.rs`; server in `app/src-tauri/src/pipe.rs` |
 | Restart recovery and checkpoints | `app/src-tauri/src/recovery.rs` |
+| Pictures of windows | `crates/cf-app/src/pictures.rs`; one picture: `crates/cf-windows/src/picture.rs` |
 | Automatic backups | `crates/cf-app/src/auto_backup.rs`; timer in `app/src-tauri/src/auto_backup.rs` |
 | Shortcuts and the switcher | `app/src-tauri/src/hotkey.rs`, `switcher.rs`, `overlay.rs` |
 | Configuration and defaults | `crates/cf-config/src/lib.rs` |
@@ -1592,6 +1629,8 @@ Requests name a workspace, never a path, program or command line. Details:
 | Pipe frame limit | 1 MiB | `cf-ipc` |
 | Adapter state limit | 2 MiB per app | `cf-core` |
 | Auto-saves always kept | 5 | `cf-storage` |
+| Newest versions that keep their pictures (plus the pinned one) | 5 | `pictures.rs` |
+| Longest a save waits for its pictures | 120 ms | `pictures.rs` |
 | Restore runs kept per snapshot | 50 | `cf-storage` |
 | Timeline entries kept | 1,000 | `cf-storage` |
 | Checkpoint interval | 20 min | config `app.checkpoint_minutes` |

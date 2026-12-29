@@ -173,7 +173,7 @@ export function DataTab({
         </div>
         <p className="muted small">
           A backup is not encrypted and holds the same private information as ContextFlow itself: window titles, web
-          addresses, folder paths and notes. Environment variables are left out.
+          addresses, folder paths and notes. Environment variables and pictures of windows are left out.
         </p>
         {verify && !verify.ok && (
           <div className="banner banner-bad">

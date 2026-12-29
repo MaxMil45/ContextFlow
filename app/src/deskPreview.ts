@@ -4,6 +4,7 @@
 // the windows were, not a promise of what comes back.
 
 import { appIconName, ICON_SHAPES } from "./appIcons";
+import type { DeskPictures } from "./bindings/DeskPictures";
 import type { DeskPreview } from "./bindings/DeskPreview";
 import type { DeskRect } from "./bindings/DeskRect";
 import { friendlyAppName, plural } from "./format";
@@ -14,6 +15,10 @@ export type DrawnWindow = {
   box: Box;
   /** The largest part of the box that no window above it covers: the label goes here. */
   clear: Box;
+  /** All of the window, also what the box leaves out because it was off the displays: where its picture goes. */
+  whole: Box;
+  /** Its place in the saved windows. */
+  index: number;
 };
 export type Arrangement = {
   width: number;
@@ -94,13 +99,15 @@ export function arrange(desk: DeskPreview, maxWidth: number, maxHeight: number):
   const behind: string[] = [];
   const offScreen: string[] = [];
   const above: Box[] = [];
-  for (const w of desk.windows) {
+  for (const [index, w] of desk.windows.entries()) {
     if (w.state === "minimized") continue;
     const on = w.monitor === null ? undefined : desk.monitors[w.monitor];
     let seen: Box | undefined;
+    let whole = w.rect;
     if (w.state === "maximized" && on) {
       // Its saved rectangle is the one it returns to, not the one it fills.
       seen = overlap(on.workArea, on.rect) ?? on.rect;
+      whole = seen;
     } else {
       const parts = desk.monitors
         .map((m) => overlap(w.rect, m.rect))
@@ -123,7 +130,7 @@ export function arrange(desk: DeskPreview, maxWidth: number, maxHeight: number):
     }
     above.push(box);
     const largest = clear.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
-    windows.unshift({ applicationId: w.applicationId, box, clear: largest });
+    windows.unshift({ applicationId: w.applicationId, box, clear: largest, whole: place(whole), index });
   }
   return {
     width,
@@ -199,6 +206,18 @@ const outline = (b: Box, inset: number, className: string) =>
     className,
   );
 
+let clips = 0;
+
+/** The window's picture, cut off where its box is. */
+const pictureIn = (box: Box, whole: Box, url: string): SVGElement => {
+  const id = `desk-clip-${++clips}`;
+  const clip = svg("clipPath", { id });
+  clip.append(outline(box, 1.5, ""));
+  const g = svg("g", { "clip-path": `url(#${id})` });
+  g.append(clip, svg("image", { ...whole, href: url, preserveAspectRatio: "none" }, "desk-photo"));
+  return g;
+};
+
 const ICON = 14;
 /** Room around the icon in its box. */
 const GAP = 5;
@@ -221,9 +240,18 @@ function row(label: string, ids: string[], most: number): HTMLElement {
 /**
  * The drawing, at most `maxWidth` by `maxHeight`, with a row under it for the
  * windows that have no box (at most `most` programs each). One picture to a
- * screen reader, and nothing in it takes the focus.
+ * screen reader, and nothing in it takes the focus. `photos` are the pictures
+ * of the windows that have one; they lie over the icon and name, which show
+ * again if one can't be read.
  */
-export function drawDesk(desk: DeskPreview, maxWidth: number, maxHeight: number, most = 8): HTMLElement {
+export function drawDesk(
+  desk: DeskPreview,
+  maxWidth: number,
+  maxHeight: number,
+  most = 8,
+  photos?: DeskPictures,
+): HTMLElement {
+  const photo = new Map(photos?.windows.map((p) => [p.window, p.url]));
   const at = arrange(desk, maxWidth, maxHeight);
   const root = html("div", "desk");
   root.setAttribute("role", "img");
@@ -235,7 +263,7 @@ export function drawDesk(desk: DeskPreview, maxWidth: number, maxHeight: number,
   } else {
     const picture = svg("svg", { width: at.width, height: at.height, viewBox: `0 0 ${at.width} ${at.height}` }, "desk-picture");
     picture.append(...at.screens.map((s) => outline(s, 0.5, "desk-screen")));
-    for (const { applicationId, box, clear } of at.windows) {
+    for (const { applicationId, box, clear, whole, index } of at.windows) {
       const g = svg("g", {}, "desk-window");
       g.append(outline(box, 1.5, "desk-box"));
       if (clear.width >= ICON + 2 * GAP && clear.height >= ICON + 2 * GAP) {
@@ -247,6 +275,8 @@ export function drawDesk(desk: DeskPreview, maxWidth: number, maxHeight: number,
           g.append(text);
         }
       }
+      const url = photo.get(index);
+      if (url) g.append(pictureIn(box, whole, url), outline(box, 1.5, "desk-frame"));
       picture.append(g);
     }
     root.append(picture);

@@ -199,7 +199,7 @@ fn other_layouts_without(
     db: &Database,
     base: &cf_core::Snapshot,
     apps: &[Removal],
-) -> Result<Vec<SnapshotPayload>> {
+) -> Result<Vec<(cf_core::Snapshot, SnapshotPayload)>> {
     let mut out = Vec::new();
     // Only the newest layout of each setup is ever picked.
     let newest = db.newest_per_setup(base.context_id)?;
@@ -222,7 +222,8 @@ fn other_layouts_without(
             .cloned()
             .collect();
         if !there.is_empty() {
-            out.push(remove(&s.payload, &there)?);
+            let without = remove(&s.payload, &there)?;
+            out.push((s, without));
         }
     }
     Ok(out)
@@ -249,13 +250,14 @@ pub fn remove_from_workspace(
         .get(base.payload.notes.len()..)
         .unwrap_or_default()
         .join("; ");
-    for layout in other_layouts_without(db, &base, what)? {
-        db.create_snapshot_as(
+    for (from, layout) in other_layouts_without(db, &base, what)? {
+        let saved = db.create_snapshot_as(
             context,
             layout,
             CaptureStatus::Complete,
             SnapshotOrigin::Manual,
         )?;
+        crate::pictures::carry_over(db, &from, &saved);
     }
     let saved = db.create_snapshot_as(
         context,
@@ -263,6 +265,8 @@ pub fn remove_from_workspace(
         CaptureStatus::Complete,
         SnapshotOrigin::Manual,
     )?;
+    crate::pictures::carry_over(db, &base, &saved);
+    crate::pictures::tidy(db);
     crate::missing::removed(db, context, &base.payload, what);
     Ok(Removed {
         version: saved.version,

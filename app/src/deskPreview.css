@@ -4,6 +4,7 @@
 .desk-picture { display: block; max-width: 100%; margin: 0 auto 4px; }
 .desk-screen { fill: var(--surface-subtle); stroke: var(--border-strong); }
 .desk-box { fill: var(--surface); stroke: var(--muted); stroke-opacity: 0.6; }
+.desk-frame { fill: none; stroke: var(--muted); stroke-opacity: 0.6; }
 .desk-icon { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .desk-name { fill: var(--text); font-size: 11px; }
 .desk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; color: var(--muted); font-size: 12px; }
@@ -12,10 +13,11 @@
 .desk-empty { margin: 0; color: var(--muted); font-size: 12px; }
 
 @media (prefers-contrast: more) {
-  .desk-box { stroke: var(--text); stroke-opacity: 1; }
+  .desk-box, .desk-frame { stroke: var(--text); stroke-opacity: 1; }
 }
 @media (forced-colors: active) {
   .desk-screen, .desk-box { fill: Canvas; stroke: CanvasText; stroke-opacity: 1; }
+  .desk-frame { stroke: CanvasText; stroke-opacity: 1; }
   .desk-icon { stroke: CanvasText; }
   .desk-name { fill: CanvasText; }
 }

@@ -3,6 +3,7 @@
 
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 
+import type { DeskPictures } from "./bindings/DeskPictures";
 import type { DeskPreview } from "./bindings/DeskPreview";
 import page from "../switcher.html?raw";
 
@@ -26,9 +27,13 @@ const looked = (applicationId: string): DeskPreview => ({
 });
 
 const preview = vi.fn(async (id: string) => looked({ a: "onenote", b: "steam", c: "excel" }[id]!));
-const invoke = vi.fn(async (command: string, args?: { workspace: string }) =>
-  command === "list_workspaces" ? workspaces.slice(0, 1) : command === "get_desk_preview" ? preview(args!.workspace) : undefined,
-);
+const photos = vi.fn(async (_: string): Promise<DeskPictures> => ({ on: false, taken: false, windows: [] }));
+const invoke = vi.fn(async (command: string, args?: { workspace: string }) => {
+  if (command === "list_workspaces") return workspaces.slice(0, 1);
+  if (command === "get_desk_preview") return preview(args!.workspace);
+  if (command === "get_desk_pictures") return photos(args!.workspace);
+  return undefined;
+});
 let opened: (e: { payload: unknown }) => void;
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -54,7 +59,7 @@ beforeEach(() => {
 });
 
 it("leaves Enter and Escape to an input method while it is composing", () => {
-  const called = () => invoke.mock.calls.map((c) => c[0]).filter((c) => c !== "get_desk_preview");
+  const called = () => invoke.mock.calls.map((c) => c[0]).filter((c) => !c.startsWith("get_desk_"));
 
   // The focus stays in the box, so this is what a screen reader reads out.
   const picked = document.getElementById("q")!.getAttribute("aria-activedescendant");
@@ -116,4 +121,22 @@ it("says so when there is no picture, and still switches", async () => {
   await vi.waitFor(() => expect(document.getElementById("desk")).toHaveTextContent("No picture for this one"));
   press("Enter");
   expect(invoke).toHaveBeenCalledWith("quick_switch", { target: "a", note: null });
+});
+
+it("adds the pictures of the windows once they arrive, and keeps the drawing if they can't be read", async () => {
+  let answer!: (p: DeskPictures) => void;
+  photos.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+  opened({ payload: workspaces });
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("get_desk_pictures", { workspace: "a", version: 3 }));
+  expect(drawing()).toHaveAttribute("aria-label", expect.stringContaining("OneNote"));
+  expect(document.querySelector("#desk image")).toBeNull();
+  answer({ on: true, taken: true, windows: [{ window: 0, url: "data:image/jpeg;base64,/9j/" }] });
+  await vi.waitFor(() => expect(document.querySelector("#desk image")).not.toBeNull());
+
+  photos.mockRejectedValueOnce(new Error("gone"));
+  press("ArrowDown");
+  expect(document.querySelector("#desk image")).toBeNull();
+  await vi.waitFor(() => expect(drawing()).toHaveAttribute("aria-label", expect.stringContaining("Steam")));
+  await vi.waitFor(() => expect(photos).toHaveBeenLastCalledWith("b"));
+  expect(drawing()).not.toBeNull();
 });

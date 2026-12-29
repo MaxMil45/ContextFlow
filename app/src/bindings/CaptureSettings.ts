@@ -24,4 +24,8 @@ hiddenTitlePatterns: Array<string>,
 /**
  * Reopen open Word, Excel and PowerPoint documents via Office's recent-documents list.
  */
-officeDocuments: boolean, };
+officeDocuments: boolean, 
+/**
+ * Keep a small picture of each saved window. Turning it off deletes them all.
+ */
+windowPictures: boolean, };

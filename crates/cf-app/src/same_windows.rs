@@ -107,7 +107,7 @@ pub fn remember_again(
 
 /// `ids` of the windows `captured`, in the order of the `saved` ones. `None`
 /// unless they are the same windows, in any order.
-fn in_order_of(
+pub(crate) fn in_order_of(
     saved: &[WindowState],
     captured: &[WindowState],
     ids: &[(isize, u32)],

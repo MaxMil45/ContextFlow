@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { DeskPictures } from "./bindings/DeskPictures";
 import type { DeskPreview } from "./bindings/DeskPreview";
 import { drawDesk } from "./deskPreview";
 import { workspaceColor } from "./swatches";
@@ -97,8 +98,9 @@ function render() {
 
 // The picture beside the list. It is asked for only once the selection has
 // rested a moment, after the switcher is on screen, so neither opening it nor
-// holding an arrow key waits for one. Kept until the switcher opens again: by
-// then there may be a newer version, or other displays.
+// holding an arrow key waits for one. The pictures of the windows, if there are
+// any, follow once the drawing is there. Kept until the switcher opens again:
+// by then there may be a newer version, or other displays.
 const REST_MS = 80;
 let pictures = new Map<string, HTMLElement[]>();
 let resting: number | undefined;
@@ -120,16 +122,27 @@ function picture() {
   if (!w?.latest || pictures.has(w.id)) return;
   const kept = pictures;
   resting = window.setTimeout(async () => {
-    let drawn: HTMLElement[];
+    const show = (drawn: HTMLElement[]) => {
+      kept.set(w.id, drawn);
+      // The selection may have moved on, or the switcher been opened again.
+      if (kept === pictures && showing === w.id) desk.replaceChildren(...drawn);
+    };
+    let saved: DeskPreview;
     try {
-      const saved = await invoke<DeskPreview>("get_desk_preview", { workspace: w.id, version: null });
-      drawn = [caption(`How it looked in v${saved.version}`), drawDesk(saved, 232, 108, 2)];
+      saved = await invoke<DeskPreview>("get_desk_preview", { workspace: w.id, version: null });
     } catch {
-      drawn = [caption("No picture for this one")];
+      show([caption("No picture for this one")]);
+      return;
     }
-    kept.set(w.id, drawn);
-    // The selection may have moved on, or the switcher been opened again.
-    if (kept === pictures && showing === w.id) desk.replaceChildren(...drawn);
+    const draw = (photos?: DeskPictures) =>
+      show([caption(`How it looked in v${saved.version}`), drawDesk(saved, 232, 108, 2, photos)]);
+    draw();
+    try {
+      const photos = await invoke<DeskPictures>("get_desk_pictures", { workspace: w.id, version: saved.version });
+      if (photos.windows.length) draw(photos);
+    } catch {
+      // The drawing is there without them.
+    }
   }, REST_MS);
 }
 

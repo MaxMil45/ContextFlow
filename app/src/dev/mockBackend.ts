@@ -17,6 +17,7 @@ import type {
   CleanupReport,
   CleanupTarget,
   CommandError,
+  DeskPictures,
   DeskPreview,
   LayoutRestoreReport,
   KeptBecause,
@@ -195,6 +196,7 @@ const settings: Settings = {
     alwaysOn: ["spotify"],
     hiddenTitlePatterns: [],
     officeDocuments: false,
+    windowPictures: false,
   },
   browser: { captureTabs: true, excludedUrlPatterns: [], maxTabsPerWindow: 50 },
   retention: { keepLast: 20, maxAgeDays: null, autoPrune: false },
@@ -367,6 +369,13 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       const version = (args.version as number | null) ?? w.pinnedVersion ?? saved[0]!.version;
       return { version, fitsDisplays: false, ...desks[w.id]! } satisfies DeskPreview;
     }
+    case "get_desk_pictures": {
+      const on = settings.capture.windowPictures;
+      return { on, taken: false, windows: [] } satisfies DeskPictures;
+    }
+    case "set_window_pictures":
+      settings.capture.windowPictures = args.on as boolean;
+      return null;
     case "discover_capture":
       return {
         apps: [

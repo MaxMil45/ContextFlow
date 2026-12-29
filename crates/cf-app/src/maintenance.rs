@@ -191,7 +191,12 @@ pub fn restore_backup(
     let _restore_lock = cf_windows::try_lock_instance(crate::session::RESTORE_LOCK)?
         .ok_or(crate::session::RestoreBusy)?;
     crate::session::wait_for_background_capture(log)?;
-    replace_with_backup(file, live, backups, log)
+    let restored = replace_with_backup(file, live, backups, log)?;
+    match Database::open_existing(live) {
+        Ok(db) => crate::pictures::tidy(&db),
+        Err(e) => tracing::warn!("old pictures of windows were not tidied up: {e}"),
+    }
+    Ok(restored)
 }
 
 /// [`restore_backup`] without the locks, which are shared by the whole computer.
@@ -373,6 +378,9 @@ pub fn prune_reviewed(
                 versions,
             });
         }
+    }
+    if apply {
+        crate::pictures::tidy(db);
     }
     Ok(out)
 }

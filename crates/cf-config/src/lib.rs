@@ -30,9 +30,17 @@ fn normalize_process(p: &str) -> String {
     p.strip_suffix(".exe").map(str::to_string).unwrap_or(p)
 }
 
+/// Whether pictures of the saved windows are taken before the person has chosen.
+/// This is the only place that says so; `TEMPLATE` must agree (a test checks it).
+pub const WINDOW_PICTURES_BY_DEFAULT: bool = false;
+
 // Versions up to 0.2.2 refuse a file with a key they don't know, and then don't
 // start. So a key added since is written only when it isn't at its default: going
 // back to an older version keeps working unless that setting was changed.
+fn is_window_pictures_default(value: &bool) -> bool {
+    *value == WINDOW_PICTURES_BY_DEFAULT
+}
+
 fn is_on(value: &bool) -> bool {
     *value
 }
@@ -136,6 +144,10 @@ pub struct CaptureConfig {
     /// registry. Off by default.
     #[serde(skip_serializing_if = "is_off")]
     pub office_documents: bool,
+    /// Keep a small picture of each saved window, for the drawing of how a
+    /// workspace looked.
+    #[serde(skip_serializing_if = "is_window_pictures_default")]
+    pub window_pictures: bool,
 }
 
 impl Default for CaptureConfig {
@@ -147,6 +159,7 @@ impl Default for CaptureConfig {
             always_on: Vec::new(),
             hidden_title_patterns: Vec::new(),
             office_documents: false,
+            window_pictures: WINDOW_PICTURES_BY_DEFAULT,
         }
     }
 }
@@ -429,6 +442,9 @@ hidden_title_patterns = []
 # Reopen open Word, Excel and PowerPoint documents by matching window titles
 # against Office's recent-documents list in the registry (read-only). Off by default.
 office_documents = false
+# Keep a small picture of each saved window, shown in "How it looked". They can
+# show private things such as emails or messages. They stay on this computer.
+window_pictures = false
 
 [retention]
 # A snapshot is pruned only when it breaks every rule set here.
@@ -507,6 +523,7 @@ mod tests {
             "automatic_backups",
             "restore_layout_on_display_change",
             "office_documents",
+            "window_pictures",
         ];
         let text = Config::default().to_toml().unwrap();
         for key in new {
@@ -518,6 +535,7 @@ mod tests {
         cfg.app.automatic_backups = false;
         cfg.app.restore_layout_on_display_change = true;
         cfg.capture.office_documents = true;
+        cfg.capture.window_pictures = !WINDOW_PICTURES_BY_DEFAULT;
         assert_eq!(Config::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);
     }
 

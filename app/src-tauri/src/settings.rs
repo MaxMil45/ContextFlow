@@ -36,6 +36,7 @@ fn settings_from(cfg: &Config, start_with_windows: bool) -> Settings {
             always_on: cfg.capture.always_on.clone(),
             hidden_title_patterns: cfg.capture.hidden_title_patterns.clone(),
             office_documents: cfg.capture.office_documents,
+            window_pictures: cfg.capture.window_pictures,
         },
         browser: BrowserSettings {
             capture_tabs: cfg.browser.capture_tabs,
@@ -85,6 +86,7 @@ fn apply_settings(base: &Config, s: &Settings) -> Config {
     cfg.capture.always_on = clean(&s.capture.always_on);
     cfg.capture.hidden_title_patterns = clean(&s.capture.hidden_title_patterns);
     cfg.capture.office_documents = s.capture.office_documents;
+    cfg.capture.window_pictures = s.capture.window_pictures;
     cfg.browser.capture_tabs = s.browser.capture_tabs;
     cfg.browser.excluded_url_patterns = clean(&s.browser.excluded_url_patterns);
     cfg.browser.max_tabs_per_window = s.browser.max_tabs_per_window as usize;
@@ -207,7 +209,7 @@ pub async fn save_settings(
             }
         }
 
-        state.save_config(next.clone()).map_err(|e| {
+        save_with_pictures(&app, next.clone()).inspect_err(|_| {
             if hotkey_changed {
                 let _ = crate::hotkey::register(&app, &old.capture_hotkey, &old.switcher_hotkey);
             }
@@ -218,7 +220,6 @@ pub async fn save_settings(
                     manager.disable()
                 };
             }
-            CommandError::from(e)
         })?;
 
         if next.app.close_to_tray != old.close_to_tray {
@@ -236,6 +237,58 @@ pub async fn save_settings(
         ))
     })
     .await
+}
+
+/// Save `next`. If that turns the pictures of windows off, they are deleted
+/// first: when that fails nothing is changed, so it is never off with pictures
+/// left behind.
+fn save_with_pictures(app: &AppHandle, next: Config) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let turned_off = state.config().capture.window_pictures && !next.capture.window_pictures;
+    if turned_off {
+        cf_app::pictures::delete_all(&state.paths.db).map_err(|e| {
+            conflict(format!(
+                "Not all pictures of your windows could be deleted, so they are still turned on: {e}. Try again."
+            ))
+        })?;
+    }
+    state.save_config(next)?;
+    if turned_off {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let state = app.state::<AppState>();
+            cf_app::pictures::delete_late_ones(&state.paths.db, || {
+                !state.config().capture.window_pictures
+            });
+        });
+    }
+    Ok(())
+}
+
+/// Turn the pictures of saved windows on or off, from the "How it looked" card.
+#[tauri::command]
+pub async fn set_window_pictures(app: AppHandle, on: bool) -> CmdResult<()> {
+    blocking(move || {
+        let mut next = app.state::<AppState>().config();
+        next.capture.window_pictures = on;
+        save_with_pictures(&app, next)
+    })
+    .await
+}
+
+/// Call once at start-up: remove what a crash left, and every picture if they
+/// were turned off outside the app.
+pub fn tidy_pictures(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let off = || !state.config().capture.window_pictures;
+        if off() {
+            cf_app::pictures::delete_late_ones(&state.paths.db, off);
+        } else if let Ok(db) = open(&state.paths.db) {
+            cf_app::pictures::tidy(&db);
+        }
+    });
 }
 
 /// There is one of `what` per user, so an app started on a separate data folder

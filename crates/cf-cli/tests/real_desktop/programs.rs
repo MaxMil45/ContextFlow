@@ -217,6 +217,77 @@ pub fn gone_folder(b: &Bench) -> Result<(), String> {
     }
 }
 
+/// With pictures turned on, a saved Notepad window gets one that shows
+/// something, and Paint, which the settings leave out, gets none.
+pub fn pictures(b: &Bench) -> Result<(), String> {
+    let (notepad, paint) = (&PROGRAMS[0], &PROGRAMS[2]);
+    let apps = [&notepad.app, &paint.app];
+    let folder = b.root.path().join("data").join("pictures-cf.db");
+    if folder.exists() {
+        return Err("pictures were taken while they were off".into());
+    }
+    let text = |e: std::io::Error| e.to_string();
+    let note = b.root.path().join("Dove note.txt");
+    std::fs::write(&note, "Buy apples\r\nWater the plants\r\n".repeat(12)).map_err(text)?;
+    let config = b.root.path().join("pictures.toml");
+    let on = "[capture]\nwindow_pictures = true\nexcluded_processes = [\"mspaint\"]\n";
+    std::fs::write(&config, on).map_err(text)?;
+
+    let note = note.display().to_string();
+    desk::start(notepad.exe[0].as_ref(), &[&note])?;
+    desk::start(paint.exe[0].as_ref(), &[])?;
+    desk::wait_until(&apps, |s| s.len() == 2)?;
+    std::thread::sleep(Duration::from_millis(1000));
+    for (i, w) in (0..).zip(look(&apps)) {
+        desk::put(w.hwnd, place(b.area, 1, i), State::Normal);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+
+    b.contextflow(&["workspace", "create", "Pictures"])?;
+    let config = config.display().to_string();
+    let only = format!("{},{}", notepad.app.id, paint.app.id);
+    let said = b.contextflow(&["--config", &config, "capture", "Pictures", "--only", &only])?;
+    desk::close_windows(&apps)?;
+
+    // One folder for the one version, and in it one picture: Notepad's.
+    let inside = |p: &std::path::Path| -> Result<Vec<PathBuf>, String> {
+        let entries = std::fs::read_dir(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        Ok(entries.flatten().map(|e| e.path()).collect())
+    };
+    let versions = inside(&folder)?;
+    let [version] = versions.as_slice() else {
+        return Err(format!("one version with pictures expected: {versions:?}"));
+    };
+    let files = inside(version)?;
+    let [file] = files.as_slice() else {
+        // How many were asked for, and how long that took.
+        let logs = inside(&b.root.path().join("data").join("logs")).unwrap_or_default();
+        let logged: Vec<String> = (logs.iter())
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>())
+            .filter(|line| line.contains("picture"))
+            .collect();
+        return Err(format!(
+            "one picture expected: {files:?}\n{said}\n{}",
+            logged.join("\n")
+        ));
+    };
+    std::fs::copy(file, b.out.join("6-picture-of-notepad.jpg")).map_err(text)?;
+    let picture = image::open(file).map_err(|e| e.to_string())?.to_luma8();
+    let (dark, light) = (picture.pixels()).fold((0, 0), |(dark, light), p| {
+        (
+            dark + usize::from(p.0[0] < 100),
+            light + usize::from(p.0[0] > 200),
+        )
+    });
+    if dark < 50 || light < 50 {
+        return Err(format!(
+            "the picture shows no text: {dark} dark and {light} light pixels"
+        ));
+    }
+    Ok(())
+}
+
 /// The table for the report, and whether every program passed cleanly.
 pub fn all(b: &Bench, cycles: i32) -> (String, bool) {
     let mut table = String::from(

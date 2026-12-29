@@ -92,6 +92,7 @@ pub fn run() {
             recovery::on_start(app.handle());
             recovery::start_checkpoints(app.handle());
             auto_backup::start(app.handle());
+            settings::tidy_pictures(app.handle());
             display_watch::start(app.handle());
             Ok(())
         })
@@ -102,6 +103,8 @@ pub fn run() {
             commands::list_snapshots,
             commands::get_snapshot,
             desk_preview::get_desk_preview,
+            desk_preview::get_desk_pictures,
+            settings::set_window_pictures,
             commands::capture_workspace,
             commands::restore_workspace,
             commands::put_windows_back,

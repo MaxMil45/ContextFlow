@@ -715,6 +715,7 @@ pub async fn delete_snapshot(
         let db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
         db.delete_snapshot(ctx.id, version)?;
+        cf_app::pictures::tidy(&db);
         Ok(())
     })
     .await
@@ -759,7 +760,9 @@ pub async fn delete_old_snapshots(
     blocking(move || {
         let mut db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
-        Ok(db.prune_within(ctx.id, &DELETE_OLDER, Utc::now(), Some(&versions))?)
+        let deleted = db.prune_within(ctx.id, &DELETE_OLDER, Utc::now(), Some(&versions))?;
+        cf_app::pictures::tidy(&db);
+        Ok(deleted)
     })
     .await
 }

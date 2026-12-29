@@ -1,15 +1,17 @@
-import { Camera, Clock, GitBranch, Plus, X } from "lucide-react";
+import { Camera, Clock, GitBranch, Image, Plus, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { CaptureReview } from "../components/CaptureReview";
 import { DeskPicture } from "../components/DeskPicture";
 import { AppIcon, Badge, Kbd, Notice, useToast } from "../components/ui";
+import { PICTURES_PRIVATE_BROWSING, PICTURES_WHY } from "../pictures";
 import { absoluteTime, captureStatusTone, friendlyAppName, plural, relativeTime } from "../format";
-import { useCommand } from "../hooks";
+import { useCommand, type AsyncState } from "../hooks";
 import {
   api,
   toCommandError,
   type CaptureReport,
+  type DeskPreview,
   type SaveMode,
   type SnapshotDetail,
   type WorkspaceSummary,
@@ -106,11 +108,29 @@ export function Overview({
   );
 }
 
-/** A drawing of the version Restore would use now: `picked`, else the backend's own choice. */
-export function DeskCard({ workspace, picked }: { workspace: WorkspaceSummary; picked?: number }) {
-  // The list is loaded again on coming back to the window, when other displays may be connected.
-  const desk = useCommand(() => api.getDeskPreview(workspace.id, picked), [workspace, picked]);
+/** A drawing of `desk`, the version Restore would use now, with the pictures of its windows if there are any. */
+export function DeskCard({ workspace, desk }: { workspace: string; desk: AsyncState<DeskPreview | undefined> }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  // After the drawing, which never waits for them.
+  const photos = useCommand(async () => {
+    if (!desk.data) return undefined;
+    const { version } = desk.data;
+    return { version, ...(await api.getDeskPictures(workspace, version)) };
+  }, [workspace, desk.data]);
   if (!desk.data && !desk.error) return null;
+  const pictures = photos.data?.version === desk.data?.version ? photos.data : undefined;
+  const turnOn = async () => {
+    setBusy(true);
+    try {
+      await api.setWindowPictures(true);
+      photos.reload();
+    } catch (e) {
+      toast.show(toCommandError(e).message, { tone: "bad" });
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <section className="card" aria-label="How it looked">
       <header className="card-header">
@@ -125,9 +145,26 @@ export function DeskCard({ workspace, picked }: { workspace: WorkspaceSummary; p
         </div>
       </header>
       {desk.data ? (
-        <DeskPicture desk={desk.data} />
+        <DeskPicture desk={desk.data} photos={pictures} />
       ) : (
         <p className="muted small">There is no picture: {desk.error!.message}</p>
+      )}
+      {desk.data && pictures && !pictures.on && (
+        <div className="capture gap-top">
+          <div className="muted small">
+            <p>{PICTURES_WHY}</p>
+            <p>{PICTURES_PRIVATE_BROWSING}</p>
+          </div>
+          <button disabled={busy} onClick={() => void turnOn()}>
+            <Image size={15} aria-hidden /> Show real pictures
+          </button>
+        </div>
+      )}
+      {desk.data && pictures?.on && !pictures.taken && (
+        <p className="muted small">
+          There are no pictures of this version. They are taken when ContextFlow saves a workspace, and kept for its
+          newest versions. You can turn them off in Settings → Capture.
+        </p>
       )}
     </section>
   );

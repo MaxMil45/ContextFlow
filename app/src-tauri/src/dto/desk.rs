@@ -60,3 +60,26 @@ pub enum DeskWindowState {
     Maximized,
     Minimized,
 }
+
+/// The small pictures of a version's windows.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct DeskPictures {
+    /// The person has turned them on. If not, there are none.
+    pub on: bool,
+    /// Pictures were taken when this version was saved, also when no window
+    /// gave one.
+    pub taken: bool,
+    pub windows: Vec<DeskPicture>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct DeskPicture {
+    /// The window's place in the `windows` of [`DeskPreview`].
+    pub window: u32,
+    /// The picture itself, as a `data:` address.
+    pub url: String,
+}

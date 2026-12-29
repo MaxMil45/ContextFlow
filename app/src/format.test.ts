@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { formatDuration, versionList } from "./format";
+import { formatDuration, friendlyAppName, versionList } from "./format";
 
 it.each([
   [6200, "6.2 s"],
@@ -20,4 +20,16 @@ it.each([
   [[99, ...Array.from({ length: 97 }, (_, i) => 97 - i)], "v1–v97 and v99"],
 ])("lists the versions %j as %s", (versions, text) => {
   expect(versionList(versions)).toBe(text);
+});
+
+it.each([
+  ["obs64", "OBS"],
+  ["idea64", "IntelliJ IDEA"],
+  ["mpc-hc64", "Mpc Hc"],
+  ["n64", "N64"],
+  ["code", "VS Code"],
+  ["mspaint", "Paint"],
+  ["charmap", "Character Map"],
+])("calls the program %s %s", (id, name) => {
+  expect(friendlyAppName(id)).toBe(name);
 });

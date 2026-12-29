@@ -1,6 +1,7 @@
 import { ListEditor, NumberField, Toggle } from "../../components/settingsControls";
-import { Badge, ErrorBanner, Spinner } from "../../components/ui";
+import { Badge, ErrorBanner, Notice, Spinner } from "../../components/ui";
 import { plural } from "../../format";
+import { PICTURES_PRIVATE_BROWSING, PICTURES_WHY } from "../../pictures";
 import { useCommand } from "../../hooks";
 import { api, toCommandError, type CommandError, type Settings } from "../../ipc/client";
 
@@ -12,12 +13,14 @@ export type SettingsAction = <T>(
 
 export function CaptureTab({
   draft,
+  saved,
   set,
   busy,
   action,
   onError,
 }: {
   draft: Settings;
+  saved: Settings;
   set: (patch: (s: Settings) => Settings) => void;
   busy: string | undefined;
   action: SettingsAction;
@@ -44,6 +47,16 @@ export function CaptureTab({
         >
           Microsoft Office documents (Word, Excel, PowerPoint)
         </Toggle>
+        <Toggle
+          checked={draft.capture.windowPictures}
+          onChange={(v) => set((s) => ({ ...s, capture: { ...s.capture, windowPictures: v } }))}
+          hint={`${PICTURES_WHY} Programs and titles in the lists below never get one. ${PICTURES_PRIVATE_BROWSING}`}
+        >
+          Pictures of the saved windows
+        </Toggle>
+        {saved.capture.windowPictures && !draft.capture.windowPictures && (
+          <Notice tone="warn">Saving this change deletes every picture taken so far. This can't be undone.</Notice>
+        )}
         <ListEditor
           label="Never capture these programs"
           hint="Program names, like discord. Their windows are left out of every snapshot."
@@ -53,9 +66,9 @@ export function CaptureTab({
         />
         <ListEditor
           label="Skip windows whose title contains"
-          hint="Not case-sensitive. Useful for private windows, e.g. “Incognito”."
+          hint="Not case-sensitive. Edge puts “InPrivate” in the title of its private windows; Chrome puts nothing there."
           values={draft.capture.excludedTitlePatterns}
-          placeholder="Incognito"
+          placeholder="InPrivate"
           onChange={(v) => set((s) => ({ ...s, capture: { ...s.capture, excludedTitlePatterns: v } }))}
         />
         <ListEditor

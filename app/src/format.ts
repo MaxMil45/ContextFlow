@@ -92,9 +92,9 @@ const APP_NAMES: Record<string, string> = {
   sublime_text: "Sublime Text",
   "notepad++": "Notepad++",
   devenv: "Visual Studio",
-  idea64: "IntelliJ IDEA",
-  pycharm64: "PyCharm",
-  webstorm64: "WebStorm",
+  idea: "IntelliJ IDEA",
+  pycharm: "PyCharm",
+  webstorm: "WebStorm",
   windowsterminal: "Windows Terminal",
   wt: "Windows Terminal",
   powershell: "PowerShell",
@@ -120,11 +120,15 @@ const APP_NAMES: Record<string, string> = {
   postman: "Postman",
   docker: "Docker Desktop",
   "github desktop": "GitHub Desktop",
+  obs: "OBS",
+  mspaint: "Paint",
+  charmap: "Character Map",
 };
 
 /** A readable program name for an executable's id ("windowsterminal" -> "Windows Terminal"). */
 export function friendlyAppName(applicationId: string): string {
-  const id = applicationId.toLowerCase();
+  // Many programs end the name of their 64-bit file in "64": obs64, idea64.
+  const id = applicationId.toLowerCase().replace(/(?<=[a-z]{2})[-_.]?64$/, "");
   const known = APP_NAMES[id];
   if (known) return known;
   // Store apps are saved as "Family!App": show the app part.

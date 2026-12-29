@@ -619,6 +619,7 @@ fn save_inner(
             if let Some(s) = &previous {
                 let windows = &result.payload.windows;
                 crate::same_windows::remember_again(db, s, windows, &result.window_ids);
+                crate::pictures::take_if_none(db, cfg, s, &result);
             }
             out.note = Some("Nothing had changed since its last save.".into());
         }
@@ -652,6 +653,7 @@ fn save_inner(
                 Ok(snap) => {
                     out.saved_version = Some(snap.version);
                     crate::same_windows::remember(db, snap.id, &result.window_ids);
+                    crate::pictures::take(db, cfg, &snap, &result.window_ids, &result.no_picture);
                     if set_aside {
                         out.note = Some(
                             "Much of it was closed, so this save is only kept in its history."
@@ -670,6 +672,7 @@ fn save_inner(
                     if let Err(e) = db.prune(prev.id, &policy, chrono::Utc::now()) {
                         tracing::warn!("pruning after an auto-save failed: {e}");
                     }
+                    crate::pictures::tidy(db);
                 }
                 Err(e) => {
                     tracing::warn!("auto-save before leaving failed: {e}");
@@ -1066,6 +1069,7 @@ mod tests {
             failed_repos: Vec::new(),
             unread_browsers: Vec::new(),
             unread_profiles: Vec::new(),
+            no_picture: Vec::new(),
         };
 
         let t0 = chrono::Utc::now();
@@ -1127,6 +1131,7 @@ mod tests {
                 failed_repos: Vec::new(),
                 unread_browsers: Vec::new(),
                 unread_profiles: Vec::new(),
+                no_picture: Vec::new(),
             };
 
             let t0 = chrono::Utc::now();
@@ -1190,6 +1195,7 @@ mod tests {
             failed_repos: Vec::new(),
             unread_browsers: Vec::new(),
             unread_profiles: Vec::new(),
+            no_picture: Vec::new(),
         }
     }
 

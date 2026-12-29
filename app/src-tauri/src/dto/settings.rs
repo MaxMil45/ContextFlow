@@ -21,6 +21,8 @@ pub struct CaptureSettings {
     pub hidden_title_patterns: Vec<String>,
     /// Reopen open Word, Excel and PowerPoint documents via Office's recent-documents list.
     pub office_documents: bool,
+    /// Keep a small picture of each saved window. Turning it off deletes them all.
+    pub window_pictures: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

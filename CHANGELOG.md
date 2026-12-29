@@ -12,8 +12,17 @@ All notable changes to ContextFlow are recorded here. The format follows
   switcher (Ctrl+Alt+W) show a small drawing of the displays and where each
   window was, in the version a restore would use. Minimized windows, and windows
   that were off every display, are listed under it. It is drawn from what was
-  already saved: no screenshots are taken, nothing more is saved, and window
-  titles are not shown. The switcher is wider to make room for it.
+  already saved, and window titles are not shown. The switcher is wider to make
+  room for it.
+- **Real pictures in that drawing, if you want them**: **Show real pictures**
+  on the workspace page (or Settings → Capture) keeps a small picture of each
+  window you save, so you recognise a workspace at a glance. This is off until
+  you choose it, because pictures can show private things such as emails or
+  messages: they stay on this computer and are deleted when you turn them off.
+  Only the newest five versions of a workspace and its pinned one keep theirs,
+  and they are in no export or automatic backup. Programs and window titles you
+  exclude or hide get no picture, but a private browser window can't always be
+  recognised (see docs/USING.md).
 - **Leave out single windows when saving**: when a program has several windows
   open, **Choose windows** in the save review lets you untick each one. The
   automatic saves after it leave out what you unticked too, for as long as that
@@ -21,6 +30,10 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **"What comes back" shows the version a restore would use**: on the workspace
+  page it could describe another version than **How it looked** beside it.
+- **OBS is called OBS**, not "Obs64". Other programs whose file name ends in 64
+  lose the number as well.
 - **A saved File Explorer folder that is gone no longer turns into Documents**:
   when the folder was renamed, moved or deleted, Windows opened Documents, the
   result said "ready", and leaving the workspace saved Documents in its place.

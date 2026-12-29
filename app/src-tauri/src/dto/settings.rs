@@ -209,10 +209,20 @@ pub struct RetentionResult {
 pub struct DiscoveredApp {
     pub application_id: String,
     pub window_count: u32,
-    /// Titles of its windows, so you can recognise what you're saving.
-    pub window_titles: Vec<String>,
+    /// Its windows, to recognise what you're saving and leave some out.
+    pub windows: Vec<DiscoveredWindow>,
     pub tab_count: u32,
     pub folder_count: u32,
+}
+
+/// A window of a [`DiscoveredApp`].
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/bindings/")]
+pub struct DiscoveredWindow {
+    /// Names it in `CaptureRequest.withoutWindows`.
+    pub key: String,
+    pub title: String,
 }
 
 /// An open window that belongs to another workspace.

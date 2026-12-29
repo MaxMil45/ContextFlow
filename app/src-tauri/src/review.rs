@@ -63,6 +63,7 @@ pub async fn discover_capture(
             &put_away::open_now(),
             &put_away::OtherWindows::LeaveOut,
             None,
+            &[],
         )
         .others;
         // A repository that can't be inspected now (its warning says why) is
@@ -74,16 +75,18 @@ pub async fn discover_capture(
             .applications
             .iter()
             .map(|a| {
-                let titles: Vec<String> = p
-                    .windows
-                    .iter()
-                    .filter(|w| w.application_id == a.application_id)
-                    .map(|w| w.title.clone())
+                let windows: Vec<DiscoveredWindow> = (p.windows.iter())
+                    .zip(&r.window_ids)
+                    .filter(|(w, _)| w.application_id == a.application_id)
+                    .map(|(w, &(hwnd, pid))| DiscoveredWindow {
+                        key: put_away::key(&(hwnd, pid, w.application_id.clone())),
+                        title: w.title.clone(),
+                    })
                     .collect();
                 DiscoveredApp {
                     application_id: a.application_id.clone(),
-                    window_count: titles.len() as u32,
-                    window_titles: titles,
+                    window_count: windows.len() as u32,
+                    windows,
                     tab_count: cf_browser::BrowserAppState::from_value(&a.adapter_state)
                         .map_or(0, |b| b.tab_count() as u32),
                     folder_count: cf_detect::saved(a.adapter_id.as_deref(), &a.adapter_state)

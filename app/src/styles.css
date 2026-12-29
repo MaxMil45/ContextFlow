@@ -588,6 +588,7 @@ tr:first-child td { border-top: none; }
 .review-item .check { flex-wrap: wrap; gap: var(--s2); }
 .review-titles { margin-left: 26px; margin-top: 2px; }
 .review-titles ul { margin: 4px 0 0; padding-left: 16px; }
+.review-titles li:has(.check) { list-style: none; margin-left: -16px; padding: 3px 0; }
 .check { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .capture { display: flex; gap: var(--s3); align-items: center; flex-wrap: wrap; justify-content: space-between; }
 .capture input:not([type="checkbox"]) { flex: 1; min-width: 240px; }

@@ -255,6 +255,10 @@ pub struct CaptureRequest {
     #[serde(default)]
     #[ts(optional)]
     pub include_windows: Option<Vec<String>>,
+    /// Windows unticked one by one (`DiscoveredWindow.key`). Default: none.
+    #[serde(default)]
+    #[ts(optional)]
+    pub without_windows: Option<Vec<String>>,
 }
 
 /// One thing to take out of a workspace's contents.

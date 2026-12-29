@@ -9,6 +9,10 @@
 //! down and `RunEvent::Exit` arrives, but without the `ExitRequested` that
 //! `app.exit` sends first. Only that one clears the mark (see [`exit_step`]).
 //!
+//! An installer ends the running app too, and the mark stays. So the mark holds
+//! the version that set it: one left by another version means ContextFlow was
+//! upgraded meanwhile, and nothing is offered (see [`ended_abruptly`]).
+//!
 //! To make that restore point worth having, the workspace you're in is saved
 //! quietly every `checkpoint_minutes` while you work. A checkpoint is an
 //! ordinary auto-save: skipped when nothing changed, never for a workspace set
@@ -37,11 +41,26 @@ fn open(app: &AppHandle) -> Option<cf_storage::Database> {
     crate::state::open_db(&app.state::<AppState>().paths.db).ok()
 }
 
+/// The mark of a session of `version` that began at `started`.
+fn session_mark(version: &str, started: &str) -> String {
+    format!("{version} {started}")
+}
+
+/// Whether the mark found at start-up is of a session of this same `version`
+/// that Windows or a crash ended. Up to 0.5.0 the mark was only a time: it was
+/// left by an older version, so this start is the first after an upgrade.
+fn ended_abruptly(mark: Option<&str>, version: &str) -> bool {
+    mark.and_then(|m| m.split_once(' '))
+        .is_some_and(|(of, _)| of == version)
+}
+
 /// Call once at start-up: offer to resume if the last session didn't end with
-/// Quit, then mark this one as open.
+/// Quit or an upgrade, then mark this one as open.
 pub fn on_start(app: &AppHandle) {
     let Some(db) = open(app) else { return };
-    let unclean = db.state_value(SESSION_KEY).ok().flatten().is_some();
+    let version = env!("CARGO_PKG_VERSION");
+    let mark = db.state_value(SESSION_KEY).ok().flatten();
+    let unclean = ended_abruptly(mark.as_deref(), version);
     let cfg = app.state::<AppState>().config();
     if unclean && cfg.app.offer_resume {
         if let Some(id) = resumable(&db) {
@@ -56,8 +75,8 @@ pub fn on_start(app: &AppHandle) {
             );
         }
     }
-    let now = chrono::Utc::now().to_rfc3339();
-    if let Err(e) = db.set_state_value(SESSION_KEY, Some(&now)) {
+    let mark = session_mark(version, &chrono::Utc::now().to_rfc3339());
+    if let Err(e) = db.set_state_value(SESSION_KEY, Some(&mark)) {
         tracing::warn!("could not record the session start: {e}");
     }
 }
@@ -197,6 +216,22 @@ fn checkpoint(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The installer ends the running app without a Quit. The next start, of
+    /// the new version, said ContextFlow "didn't close normally".
+    #[test]
+    fn an_upgrade_is_not_a_crash() {
+        let started = "2026-12-29T10:00:00.123456789+00:00";
+        // 0.5.0 and before wrote only the time.
+        assert!(!ended_abruptly(Some(started), "0.5.1"));
+        let mark = session_mark("0.5.1", started);
+        assert!(!ended_abruptly(Some(&mark), "0.6.0"));
+        assert!(!ended_abruptly(Some(&mark), "0.5.10"));
+        // The same version again: Windows restarted, or it crashed.
+        assert!(ended_abruptly(Some(&mark), "0.5.1"));
+        // It ended with Quit, or never ran.
+        assert!(!ended_abruptly(None, "0.5.1"));
+    }
 
     /// Windows restarting sends only `Exit`. Treating it as Quit cleared the
     /// mark, so the workspace was never offered again after a restart.

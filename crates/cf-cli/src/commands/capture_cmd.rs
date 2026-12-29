@@ -81,6 +81,7 @@ pub(crate) fn capture_cmd(
             } else {
                 OtherWindows::LeaveOut
             },
+            without_windows: Vec::new(),
         },
     ) {
         Ok(out) => out,

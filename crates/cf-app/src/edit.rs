@@ -263,6 +263,7 @@ pub fn remove_from_workspace(
         CaptureStatus::Complete,
         SnapshotOrigin::Manual,
     )?;
+    crate::missing::removed(db, context, &base.payload, what);
     Ok(Removed {
         version: saved.version,
         from_version: base.version,

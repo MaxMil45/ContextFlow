@@ -15,6 +15,7 @@ mod copies;
 mod desktop;
 mod editors;
 mod finish;
+mod folders;
 mod pairing;
 mod plan;
 mod poll;
@@ -35,6 +36,7 @@ use serde::Serialize;
 
 pub use desktop::{Desktop, PlaceError, WindowsDesktop};
 pub use finish::{FinishEarly, WaitingFor};
+pub use folders::FolderState;
 pub use resolve::launcher_from_ancestry;
 
 use plan::{
@@ -158,6 +160,12 @@ pub struct RestoreRun {
     /// (excludes windows that were already in their saved position and state).
     #[serde(skip)]
     pub moved_windows: Vec<isize>,
+    /// The saved windows (index in `SnapshotPayload::windows`) that have no
+    /// window after this restore, of the applications it was asked to bring
+    /// back. Empty for a dry run and a layout-only restore, which bring
+    /// nothing back.
+    #[serde(skip)]
+    pub missing_windows: Vec<usize>,
     /// How windows behaved while being waited for (see [`Observation`]). Kept
     /// with the run's history so the waits can be tuned from real switches.
     #[serde(skip)]
@@ -266,6 +274,7 @@ pub fn restore(
         steps: Vec::new(),
         total: apps.len(),
         quiet: opts.dry_run,
+        missing_folders: Vec::new(),
     };
     let mut waiting = Waiting {
         apps: Vec::new(),
@@ -298,7 +307,7 @@ pub fn restore(
             .filter(|w| window_app_id(w).as_deref() == Some(app.application_id.as_str()))
             .map(|w| w.hwnd)
             .collect();
-        let saved: Vec<&WindowState> = payload
+        let mut saved: Vec<&WindowState> = payload
             .windows
             .iter()
             .filter(|w| w.application_id == app.application_id)
@@ -323,16 +332,38 @@ pub fn restore(
         }
 
         let tabs = browser::tab_state(app);
-        let folders = editors::editor_work(app, desktop, opts);
+        let mut folders = editors::editor_work(app, desktop, opts);
         // The title of an editor or Explorer window says what is open in it, so
         // one that shows something else by now is not the saved one any more.
-        let kept = copies::still_open(
+        let mut kept = copies::still_open(
             payload,
             app,
             &opts.same_windows,
             &baseline_windows,
             folders.is_some(),
         );
+
+        // A saved folder that can't be opened is named, not opened.
+        if let (Some(work), false) = (&mut folders, opts.layout_only) {
+            let open: Vec<&DiscoveredWindow> = (baseline_windows.iter())
+                .filter(|w| existing.contains(&w.hwnd))
+                .collect();
+            let why = folders::take_out_missing(desktop, work, &mut saved, &mut kept, &open);
+            if !why.is_empty() {
+                results
+                    .missing_folders
+                    .push((app.application_id.clone(), why.join("; ")));
+                if saved.is_empty() && work.items.is_empty() {
+                    let (status, code) = if opts.dry_run {
+                        (RestoreStatus::Skipped, "DRY_RUN")
+                    } else {
+                        (RestoreStatus::Failed, poll::FOLDER_MISSING)
+                    };
+                    results.push(step(status, Some(code), String::new()), log);
+                    continue;
+                }
+            }
+        }
 
         // A running app is only repositioned. If it has no window on this
         // desktop but is already open on another virtual desktop, leave it
@@ -811,6 +842,17 @@ pub fn restore(
         (fine, saved_at.unwrap_or(usize::MAX))
     });
     let overall = overall_status(&steps);
+    let missing_windows = if opts.dry_run || opts.layout_only {
+        Vec::new()
+    } else {
+        let back = timed.windows_back();
+        (payload.windows.iter().enumerate())
+            .filter(|(i, w)| {
+                !back.contains(i) && (only.is_empty() || only.contains(&w.application_id))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
     RestoreRun {
         steps,
         overall,
@@ -818,6 +860,7 @@ pub fn restore(
         first_window_ms: timed.first_placed_ms(),
         placed_windows: timed.placed_windows(),
         moved_windows: timed.moved_windows(),
+        missing_windows,
         observations: waiting.observations,
     }
 }
@@ -828,3 +871,5 @@ mod tests;
 mod tests_copies;
 #[cfg(test)]
 mod tests_finish;
+#[cfg(test)]
+mod tests_folders;

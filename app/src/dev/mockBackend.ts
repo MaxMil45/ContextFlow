@@ -313,8 +313,8 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
     case "discover_capture":
       return {
         apps: [
-          { applicationId: "code", windowCount: 1, windowTitles: ["fetch.rs"], tabCount: 0, folderCount: 1 },
-          { applicationId: "chrome", windowCount: 1, windowTitles: ["Docs"], tabCount: 4, folderCount: 0 },
+          { applicationId: "code", windowCount: 1, windows: [{ key: "101:1:app", title: "fetch.rs" }], tabCount: 0, folderCount: 1 },
+          { applicationId: "chrome", windowCount: 1, windows: [{ key: "102:2:app", title: "Docs" }], tabCount: 4, folderCount: 0 },
         ],
         otherWindows: [],
         repositories: [],

@@ -330,6 +330,9 @@ pub(crate) struct Launch<'a> {
     pub(crate) copies: Option<copies::Copies>,
 }
 
+/// The code of a step that left out a saved folder that can't be opened.
+pub(crate) const FOLDER_MISSING: &str = "FOLDER_MISSING";
+
 /// The finished applications, and a progress line as each one finishes
 /// ("code is back (3 of 7)"), so a front end can show the desk filling up.
 pub(crate) struct Results {
@@ -337,10 +340,25 @@ pub(crate) struct Results {
     pub(crate) total: usize,
     /// A dry run says what it would do, not what came back.
     pub(crate) quiet: bool,
+    /// What to say about the saved folders that can't be opened, by application.
+    pub(crate) missing_folders: Vec<(String, String)>,
 }
 
 impl Results {
-    pub(crate) fn push(&mut self, step: StepReport, log: &mut dyn FnMut(&str)) {
+    pub(crate) fn push(&mut self, mut step: StepReport, log: &mut dyn FnMut(&str)) {
+        let missing = (self.missing_folders.iter()).find(|(app, _)| *app == step.application_id);
+        if let Some((_, why)) = missing {
+            step.message = match step.message.as_str() {
+                "" => why.clone(),
+                message => format!("{message}; {why}"),
+            };
+            if step.status == RestoreStatus::Success {
+                step.status = RestoreStatus::PartialSuccess;
+            }
+            if step.status == RestoreStatus::PartialSuccess {
+                step.code = Some(FOLDER_MISSING);
+            }
+        }
         if !self.quiet {
             let what = match step.status {
                 RestoreStatus::Failed => "didn't come back",
@@ -809,6 +827,11 @@ fn finish(
     monitors: &[MonitorInfo],
     opts: &RestoreOptions,
 ) -> StepReport {
+    // The latest look counts: what was taken for a saved window earlier may
+    // have been a splash screen that is gone.
+    for saved in &p.saved {
+        desktop.not_back(saved);
+    }
     let timeout = opts.timeout;
     let app_id = p.app.application_id.clone();
     let started = p.started;
@@ -856,6 +879,7 @@ fn finish(
     let (mut placed, mut denied, mut stuck) = (0usize, 0usize, Vec::new());
     for &(index, open) in &pairs {
         let (saved, win) = (p.saved[index], current[open]);
+        desktop.came_back(saved, win.hwnd);
         let target = window_open::resolved_target(saved, monitors);
         let already_in_place = win.rect == target
             && win.display_state == saved.display_state

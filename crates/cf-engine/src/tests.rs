@@ -82,6 +82,8 @@ pub(crate) struct Fake {
     pub(crate) missing_exes: HashSet<String>,
     /// Document paths that no longer exist on disk (for `Desktop::file_exists`).
     pub(crate) missing_files: HashSet<String>,
+    /// Folders that can't be opened, and why.
+    pub(crate) missing_folders: Vec<(String, FolderState)>,
     /// How many times a saved path was looked at on disk.
     pub(crate) disk_probes: std::cell::Cell<usize>,
     /// Sub-folders by parent folder, for `list_dirs`: (parent path, folder names).
@@ -179,6 +181,13 @@ impl Desktop for Fake {
                 .missing_files
                 .iter()
                 .any(|p| p.eq_ignore_ascii_case(path))
+    }
+    fn folders(&self, paths: &[String]) -> Vec<FolderState> {
+        self.disk_probes.set(self.disk_probes.get() + 1);
+        let state = |p: &String| self.missing_folders.iter().find(|(m, _)| m == p);
+        (paths.iter())
+            .map(|p| state(p).map_or(FolderState::There, |(_, s)| *s))
+            .collect()
     }
     fn list_dirs(&self, dir: &str) -> Vec<String> {
         self.disk_probes.set(self.disk_probes.get() + 1);

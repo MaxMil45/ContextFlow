@@ -41,12 +41,18 @@ export const isRunning = (r: Restore) => !r.report && !r.error;
  * shell, so one keeps running, and keeps its progress and result, while its
  * page isn't showing.
  */
-export function useRestores(onFinished: (workspaceId: string, restore: Restore) => void) {
+export function useRestores(
+  onFinished: (workspaceId: string, restore: Restore) => void,
+  /** A switch to `to` began outside this window, and these workspaces' results went away for it. */
+  onSwitchedAway: (to: string, dropped: string[]) => void,
+) {
   const [runs, setRuns] = useState<Record<string, Restore>>({});
   // Read and written at once, so asking twice (StrictMode) starts only once.
   const now = useRef(runs);
   const finished = useRef(onFinished);
   finished.current = onFinished;
+  const switchedAway = useRef(onSwitchedAway);
+  switchedAway.current = onSwitchedAway;
 
   const put = (id: string, run: Restore | undefined) => {
     const next = { ...now.current };
@@ -62,6 +68,13 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
     const next = { ...run, ...to(run) };
     put(id, next);
     return next;
+  };
+
+  /** You are switching to workspace `to`: what became of the restores before is no longer about this desk. */
+  const dropResults = (to: string) => {
+    const old = Object.keys(now.current).filter((id) => id !== to && !isRunning(now.current[id]!));
+    old.forEach((id) => put(id, undefined));
+    return old;
   };
 
   const outsideKey = useRef(0);
@@ -82,6 +95,7 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
       put(id, {
         dryRun: false, mode: "switch", key, label, lines, waiting, cancelling: false, finishing: false, outside: true,
       });
+      switchedAway.current(id, dropResults(id));
     }
   };
 
@@ -127,6 +141,8 @@ export function useRestores(onFinished: (workspaceId: string, restore: Restore) 
 
   const start = (id: string, label: string, run: RestoreRun) => {
     if (now.current[id]?.key === run.key) return;
+    // Not for a preview, or a second try of a few programs: you stay where you are.
+    if (!run.dryRun && !run.only) dropResults(id);
     put(id, { ...run, label, lines: [], cancelling: false, waiting: [], finishing: false });
     if (run.report) return;
     const { dryRun, mode, version, only, leaveNote, park, key } = run;

@@ -10,7 +10,6 @@ use cf_config::Config;
 use cf_core::{ApplicationState, CleanupConfig, Context, ContextId, Snapshot, SnapshotPayload};
 use cf_storage::{Database, StorageError};
 
-use crate::autosave::OpenWindow;
 use crate::capture::{self, CaptureOptions};
 use crate::put_away::{self, OtherWindows};
 use crate::session;
@@ -133,6 +132,8 @@ pub struct CaptureSaveRequest {
     pub allow_empty: bool,
     /// Windows that belong to another workspace (see [`crate::put_away`]).
     pub other_windows: OtherWindows,
+    /// Windows unticked one by one ([`put_away::key`]): not saved.
+    pub without_windows: Vec<String>,
 }
 
 /// The result of [`capture_and_save`].
@@ -278,6 +279,7 @@ pub fn capture_and_save_locked(
         &open,
         &req.other_windows,
         only_explicit.then_some(only.as_slice()),
+        &req.without_windows,
     );
 
     // Still record monitors on repo-only / no-windows captures when window capture
@@ -354,9 +356,10 @@ pub fn capture_and_save_locked(
 
     let snap = db.create_snapshot(ctx.id, result.payload, result.status)?;
     crate::same_windows::remember(db, snap.id, &result.window_ids);
+    crate::missing::forget(db, ctx.id);
     let identical = previous.as_ref().is_some_and(|p| p.hash == snap.hash);
 
-    let entered = enter_saved(db, &ctx, &snap, &sorted.kept, &open)?;
+    let entered = enter_saved(db, &ctx, &snap, &sorted, &open)?;
 
     let auto_pruned = if cfg.retention.auto_prune {
         let policy = crate::maintenance::retention_policy(cfg).unwrap_or_default();
@@ -398,12 +401,13 @@ fn enter_saved(
     db: &Database,
     ctx: &Context,
     saved: &Snapshot,
-    kept: &[OpenWindow],
+    sorted: &put_away::Sorted,
     open: &[put_away::Open],
 ) -> Result<Option<EnteredBySave>> {
+    let (kept, unticked) = (&sorted.kept, &sorted.unticked);
     let was_in = db.active_context()?;
     if was_in == Some(ctx.id) {
-        put_away::adopt(db, ctx.id, kept, open, false, None);
+        put_away::adopt(db, ctx.id, kept, unticked, open, false, None);
         return Ok(None);
     }
     if was_in.is_some() && saved.payload.applications.is_empty() {
@@ -420,7 +424,7 @@ fn enter_saved(
         saved: s.payload.clone(),
         not_its_own: crate::autosave::open_on_entry(db, s.context_id),
     });
-    put_away::adopt(db, ctx.id, kept, open, true, left_desk.as_ref());
+    put_away::adopt(db, ctx.id, kept, unticked, open, true, left_desk.as_ref());
     // The history of where you were. A failure costs only that.
     let _ = crate::park::resumed(db, ctx.id);
     if was_in.is_some() {
@@ -792,6 +796,7 @@ mod tests {
                 dry_run: false,
                 allow_empty: true,
                 other_windows: OtherWindows::LeaveOut,
+                without_windows: Vec::new(),
             },
         ) {
             Ok(_) => panic!("capture_and_save must fail while RESTORE_LOCK is held"),
@@ -848,6 +853,7 @@ mod tests {
                 dry_run: false,
                 allow_empty: false,
                 other_windows: OtherWindows::LeaveOut,
+                without_windows: Vec::new(),
             },
         ) {
             Ok(out) => out,
@@ -927,11 +933,17 @@ mod tests {
         let all: Vec<_> = windows.iter().chain(unticked).copied().collect();
         let (ticked, _) = desk(windows);
         let (_, open) = desk(&all);
-        let kept: Vec<OpenWindow> = open[..windows.len()].iter().map(|w| w.id.clone()).collect();
+        let kept: Vec<crate::autosave::OpenWindow> =
+            open[..windows.len()].iter().map(|w| w.id.clone()).collect();
         let snap = db
             .create_snapshot(ctx.id, ticked.payload, ticked.status)
             .unwrap();
-        enter_saved(db, ctx, &snap, &kept, &open).unwrap()
+        let sorted = put_away::Sorted {
+            others: Vec::new(),
+            kept,
+            unticked: Vec::new(),
+        };
+        enter_saved(db, ctx, &snap, &sorted, &open).unwrap()
     }
 
     fn programs(db: &Database, ctx: &Context) -> (u32, Vec<String>) {

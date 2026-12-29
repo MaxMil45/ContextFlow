@@ -55,7 +55,7 @@ impl Bench {
     /// Run one ContextFlow command as a new process on the test's own data.
     /// Its output goes through a file: the programs it starts could hold a
     /// pipe open for as long as they run.
-    fn contextflow(&self, args: &[&str]) -> Result<String, String> {
+    pub fn contextflow(&self, args: &[&str]) -> Result<String, String> {
         let path = self.root.path().join("output.txt");
         let out = File::create(&path).map_err(|e| e.to_string())?;
         let status = Command::new(env!("CARGO_BIN_EXE_contextflow"))
@@ -705,7 +705,9 @@ pub fn all() -> i32 {
         "programs" => {
             let (table, ok) = programs::all(&b, cycles.min(5));
             report.push_str(&table);
-            ok
+            report.push('\n');
+            let outcome = programs::gone_folder(&b);
+            ok & note(&mut report, "a saved folder that was renamed", outcome)
         }
         "browsers" => browsers::all(&b, cycles.min(10), &mut report),
         _ => panic!("CONTEXTFLOW_REAL_DESKTOP_PART must be desk, copies, programs or browsers"),

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use cf_core::{DisplayState, MonitorInfo, Rect, WindowState};
 use cf_windows::{DiscoveredWindow, PlatformError};
 
+use crate::folders::{self, FolderState};
+
 #[derive(Debug)]
 pub enum PlaceError {
     /// The window belongs to a more privileged (elevated) process.
@@ -28,6 +30,11 @@ pub trait Desktop {
     /// document files separately.
     fn file_exists(&self, _path: &str) -> bool {
         true
+    }
+    /// Whether each of these saved folders can be opened. Must not wait long
+    /// for one that doesn't answer. Defaults to all there, for scripted fakes.
+    fn folders(&self, paths: &[String]) -> Vec<FolderState> {
+        vec![FolderState::There; paths.len()]
     }
     /// Names of the immediate sub-folders of `dir` (empty if it can't be read).
     fn list_dirs(&self, dir: &str) -> Vec<String>;
@@ -111,6 +118,11 @@ pub trait Desktop {
     /// Told when `saved` (a window of the snapshot being restored) has been
     /// put on `hwnd`, so the stacking order can be rebuilt at the end.
     fn placed(&self, _saved: &WindowState, _hwnd: isize) {}
+    /// Told when `hwnd` is the window of `saved`, whether or not it could be
+    /// put in its place.
+    fn came_back(&self, _saved: &WindowState, _hwnd: isize) {}
+    /// Told when it turns out that `saved` has no window (yet).
+    fn not_back(&self, _saved: &WindowState) {}
     /// Told when `hwnd` actually moved or changed state (not already in place).
     fn moved(&self, _hwnd: isize) {}
 }
@@ -124,6 +136,8 @@ pub(crate) struct Timed<'a> {
     stack_order: &'a [WindowState],
     /// (place in the stack, window) for each window of the snapshot put on one.
     stack: RefCell<Vec<(usize, isize)>>,
+    /// The snapshot's windows (by index) that have a window now, and which.
+    back: RefCell<Vec<(usize, isize)>>,
     /// Every window put in place, minimized ones too, first time first.
     claimed: RefCell<Vec<isize>>,
     /// Subset of `claimed` that actually moved or changed state.
@@ -142,6 +156,7 @@ impl<'a> Timed<'a> {
             inner,
             stack_order,
             stack: RefCell::default(),
+            back: RefCell::default(),
             claimed: RefCell::default(),
             moved_handles: RefCell::default(),
             began: Instant::now(),
@@ -189,6 +204,11 @@ impl<'a> Timed<'a> {
         windows
     }
 
+    /// Which of the snapshot's windows have a window now.
+    pub(crate) fn windows_back(&self) -> Vec<usize> {
+        self.back.borrow().iter().map(|(i, _)| *i).collect()
+    }
+
     /// Milliseconds until the first window was in place, if one was.
     pub(crate) fn first_placed_ms(&self) -> Option<u64> {
         self.first_placed.get().map(|d| d.as_millis() as u64)
@@ -233,6 +253,9 @@ impl Desktop for Timed<'_> {
     }
     fn file_exists(&self, path: &str) -> bool {
         self.inner.file_exists(path)
+    }
+    fn folders(&self, paths: &[String]) -> Vec<FolderState> {
+        self.inner.folders(paths)
     }
     fn list_dirs(&self, dir: &str) -> Vec<String> {
         self.inner.list_dirs(dir)
@@ -328,6 +351,18 @@ impl Desktop for Timed<'_> {
             stack.push((rank, hwnd));
         }
     }
+    fn came_back(&self, saved: &WindowState, hwnd: isize) {
+        let mut back = self.back.borrow_mut();
+        if let Some(at) = (self.stack_order.iter()).position(|w| std::ptr::eq(w, saved)) {
+            back.retain(|&(i, h)| i != at && h != hwnd);
+            back.push((at, hwnd));
+        }
+    }
+    fn not_back(&self, saved: &WindowState) {
+        if let Some(at) = (self.stack_order.iter()).position(|w| std::ptr::eq(w, saved)) {
+            self.back.borrow_mut().retain(|&(i, _)| i != at);
+        }
+    }
     fn moved(&self, hwnd: isize) {
         self.moved_handles.borrow_mut().push(hwnd);
     }
@@ -387,6 +422,10 @@ impl Desktop for WindowsDesktop {
 
     fn file_exists(&self, path: &str) -> bool {
         !cf_detect::is_network_path(path) && Path::new(path).is_file()
+    }
+
+    fn folders(&self, paths: &[String]) -> Vec<FolderState> {
+        folders::look(paths)
     }
 
     fn list_dirs(&self, dir: &str) -> Vec<String> {

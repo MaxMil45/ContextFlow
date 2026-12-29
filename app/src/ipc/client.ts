@@ -11,6 +11,7 @@ import type { CaptureRequest } from "../bindings/CaptureRequest";
 import type { AutoBackupStatus } from "../bindings/AutoBackupStatus";
 import type { BrowserStatus } from "../bindings/BrowserStatus";
 import type { CaptureDiscovery } from "../bindings/CaptureDiscovery";
+import type { DiscoveredApp } from "../bindings/DiscoveredApp";
 import type { CleanupConfig } from "../bindings/CleanupConfig";
 import type { CleanupPhase } from "../bindings/CleanupPhase";
 import type { CleanupPlan } from "../bindings/CleanupPlan";
@@ -339,6 +340,7 @@ export type {
   WorkspaceUpdate,
   BrowserStatus,
   CaptureDiscovery,
+  DiscoveredApp,
   DiffStatus,
   FileResult,
   ImportedWorkspace,

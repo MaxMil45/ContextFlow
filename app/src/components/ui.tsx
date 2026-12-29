@@ -1,15 +1,9 @@
 import {
   AlertTriangle,
-  AppWindow,
   CheckCircle2,
-  Code2,
-  FolderGit2,
-  Globe,
-  MessageSquare,
-  Music2,
-  Terminal,
   X,
   XCircle,
+  createLucideIcon,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -24,6 +18,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { appIconName, ICON_SHAPES, type IconName } from "../appIcons";
 import type { Tone } from "../format";
 import { api, type CommandError } from "../ipc/client";
 import { workspaceColor } from "../swatches";
@@ -207,22 +202,15 @@ export function WorkspaceDot({ id, name }: { id: string; name: string }) {
   );
 }
 
-const APP_ICONS: Array<[RegExp, LucideIcon]> = [
-  [/^(chrome|msedge|firefox|brave|opera|vivaldi|arc)$/, Globe],
-  [/^(code|code - insiders|cursor|windsurf|devenv|idea64|pycharm64|rider64|webstorm64|sublime_text|notepad\+\+|zed)$/, Code2],
-  [/^(windowsterminal|wt|powershell|pwsh|cmd|wezterm|alacritty|warp|conhost)$/, Terminal],
-  [/^(discord|slack|teams|ms-teams|telegram|whatsapp|claude)$/, MessageSquare],
-  [/^(spotify|vlc|musicbee)$/, Music2],
-  [/^(github desktop|githubdesktop|gitkraken|sourcetree)$/, FolderGit2],
-];
-
-export function appIcon(applicationId: string): LucideIcon {
-  const id = applicationId.toLowerCase();
-  return APP_ICONS.find(([re]) => re.test(id))?.[1] ?? AppWindow;
-}
+const ICONS = Object.fromEntries(
+  Object.entries(ICON_SHAPES).map(([name, shapes]) => [
+    name,
+    createLucideIcon(name, shapes.map(([shape, attributes], key) => [shape, { ...attributes, key: String(key) }])),
+  ]),
+) as Record<IconName, LucideIcon>;
 
 export function AppIcon({ applicationId }: { applicationId: string }) {
-  const Icon = appIcon(applicationId);
+  const Icon = ICONS[appIconName(applicationId)];
   return (
     <span className="app-icon" aria-hidden>
       <Icon size={16} />

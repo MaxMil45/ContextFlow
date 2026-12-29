@@ -9,6 +9,7 @@ fn main() {
         "create_workspace",
         "list_snapshots",
         "get_snapshot",
+        "get_desk_preview",
         "capture_workspace",
         "restore_workspace",
         "put_windows_back",

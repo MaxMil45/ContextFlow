@@ -70,6 +70,49 @@ describe("Overview", () => {
   });
 });
 
+describe("How it looked", () => {
+  const asked = () => mockCalls.filter((c) => c.cmd === "get_desk_preview").map((c) => c.args.version);
+
+  it("draws the version the backend would restore, and says which", async () => {
+    // The newest version is 4, but the restore would use 2 with these displays.
+    const real = await api.getDeskPreview("Spider");
+    const spy = vi.spyOn(api, "getDeskPreview").mockResolvedValue({ ...real, version: 2, fitsDisplays: true });
+    try {
+      await open("Spider");
+      const card = within(await screen.findByRole("region", { name: "How it looked" }));
+      expect(card.getByText(/^Where the windows were in v2, .* because it was saved with the displays/)).toBeInTheDocument();
+      expect(card.getByRole("img", { name: /^2 displays\. 6 windows\. Open: .*Minimized: Spotify\.$/ })).toBeInTheDocument();
+      expect(card.queryAllByRole("button")).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("leaves the choice to the backend until a version is picked, like Restore", async () => {
+    const user = await open("Spider");
+    await screen.findByRole("region", { name: "How it looked" });
+    expect(asked().every((v) => v === null)).toBe(true);
+    await user.click(screen.getByRole("tab", { name: /History/ }));
+    await user.click(await screen.findByRole("button", { name: /Version 2/ }));
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(await screen.findByText(/^Where the windows were in v2,/)).toBeInTheDocument();
+    expect(asked().at(-1)).toBe(2);
+  });
+
+  it("shows no picture before anything is saved, and says why when there can't be one", async () => {
+    const user = await open("Brand new workspace");
+    await screen.findByRole("heading", { name: "Nothing saved yet" });
+    expect(screen.queryByRole("region", { name: "How it looked" })).not.toBeInTheDocument();
+    const spy = vi.spyOn(api, "getDeskPreview").mockRejectedValue({ code: "internal", message: "v1 is damaged" });
+    try {
+      await user.click(screen.getByText("Uni", { selector: ".ws-name" }));
+      expect(await screen.findByText("There is no picture: v1 is damaged")).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("First run", () => {
   it("keeps saying what to do next until there is a second workspace", async () => {
     const spider = (await api.listWorkspaces(false)).find((w) => w.name === "Spider")!;

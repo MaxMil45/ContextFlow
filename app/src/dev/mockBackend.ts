@@ -17,6 +17,7 @@ import type {
   CleanupReport,
   CleanupTarget,
   CommandError,
+  DeskPreview,
   LayoutRestoreReport,
   KeptBecause,
   LeaveReport,
@@ -135,6 +136,55 @@ const detail = (id: string, version?: number): SnapshotDetail => {
       ? []
       : [{ path: "C:\\work\\spider", branch: "retry-fix", staged: 1, modified: 3, untracked: 0 }],
   };
+};
+
+const area = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+const display = (x: number, y: number, width: number, height: number) => ({
+  rect: area(x, y, width, height),
+  workArea: area(x, y, width, height - 48),
+});
+type Placed = DeskPreview["windows"][number];
+const placed = (applicationId: string, monitor: number, rect: Placed["rect"], state: Placed["state"] = "normal"): Placed => ({
+  applicationId,
+  monitor,
+  rect,
+  state,
+});
+/** How the sample desks looked: a laptop, a wide pair, and three displays with one on its side and one left of zero. */
+const desks: Record<string, Pick<DeskPreview, "monitors" | "windows">> = {
+  "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90": {
+    monitors: [display(0, 0, 2560, 1440), display(2560, 200, 1920, 1080)],
+    windows: [
+      placed("windowsterminal", 0, area(1500, 780, 1000, 560)),
+      placed("code", 0, area(-8, 0, 1700, 1400)),
+      placed("chrome", 1, area(2700, 300, 1100, 900), "maximized"),
+      placed("code", 0, area(1200, 60, 1300, 1000)),
+      placed("explorer", 1, area(2900, 400, 900, 600)),
+      placed("spotify", 1, area(3000, 400, 900, 600), "minimized"),
+    ],
+  },
+  "a93e17f4-2c5b-4d8e-b061-7c2f9e3d5a18": {
+    monitors: [display(0, 0, 1920, 1080)],
+    windows: [
+      placed("onenote", 0, area(953, 0, 974, 1040)),
+      placed("msedge", 0, area(-7, 0, 974, 1040)),
+      placed("explorer", 0, area(300, 200, 900, 600)),
+      placed("slack", 0, area(200, 100, 900, 600), "minimized"),
+    ],
+  },
+  "1e7b4c90-d6a3-4f25-8b1e-93c0a5f2d764": {
+    monitors: [display(0, 0, 3840, 2160), display(-1200, 100, 1200, 1920), display(3840, 900, 1920, 1080)],
+    windows: [
+      placed("chrome", 0, area(120, 90, 2100, 1700)),
+      placed("obs64", 0, area(1900, 500, 1700, 1300)),
+      placed("discord", 1, area(-1200, 100, 1200, 940)),
+      placed("spotify", 1, area(-1200, 1060, 1200, 900)),
+      placed("notepad", 2, area(3980, 1050, 900, 620)),
+      placed("calculatorapp", 2, area(5100, 1200, 420, 620)),
+      placed("steam", 0, area(300, 300, 1200, 800), "minimized"),
+      placed("explorer", 0, area(9000, 300, 900, 600)),
+    ],
+  },
 };
 
 const settings: Settings = {
@@ -309,6 +359,13 @@ function answer(cmd: string, args: Record<string, unknown>): unknown {
       const w = find(args.workspace);
       if (!versions(w.id).length) throw mockErr("not_found", "this workspace has no snapshots yet");
       return detail(w.id, (args.version as number | null) ?? undefined);
+    }
+    case "get_desk_preview": {
+      const w = find(args.workspace);
+      const saved = versions(w.id);
+      if (!saved.length) throw mockErr("not_found", "this workspace has no snapshots yet");
+      const version = (args.version as number | null) ?? w.pinnedVersion ?? saved[0]!.version;
+      return { version, fitsDisplays: false, ...desks[w.id]! } satisfies DeskPreview;
     }
     case "discover_capture":
       return {

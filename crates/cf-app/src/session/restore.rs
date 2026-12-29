@@ -145,37 +145,18 @@ pub fn restore_workspace(
             name = ctx.name
         );
     }
-    // Which snapshot: an explicit --version, else the pinned one, else the
-    // newest one saved with these screens, else the latest.
-    let mut layout_note = None;
-    let version = match args.version {
-        Some(v) => Some(v),
-        None => match db.pinned_version(ctx.id)? {
-            Some(p) => Some(p),
-            None if args.match_display => {
-                let current = cf_windows::enumerate_monitors().unwrap_or_default();
-                let chosen = crate::display::pick(db, ctx.id, &current)?;
-                if let Some(v) = chosen {
-                    let msg = format!("using v{v}, the newest layout saved with these screens");
-                    log(&msg);
-                    layout_note = Some(msg);
-                }
-                chosen
-            }
-            None => None,
-        },
-    };
-    let snapshot = db.get_snapshot(ctx.id, version)?;
-
-    // Refuse to act on a snapshot that fails its integrity check.
-    let check = db.verify_snapshot(ctx.id, Some(snapshot.version))?;
-    if !check.ok() {
-        anyhow::bail!(
-            "snapshot v{} of '{}' failed its integrity check and was not restored",
-            snapshot.version,
-            ctx.name
-        );
-    }
+    // Which snapshot: the desk preview asks the same function, so what it shows
+    // is what comes back.
+    let (snapshot, fits_displays) =
+        crate::display::snapshot_to_restore(db, &ctx, args.version, args.match_display, || {
+            cf_windows::enumerate_monitors().unwrap_or_default()
+        })?;
+    let layout_note = fits_displays.then(|| {
+        let v = snapshot.version;
+        let msg = format!("using v{v}, the newest layout saved with these screens");
+        log(&msg);
+        msg
+    });
 
     // Only one real restore at a time: a second double-click would otherwise
     // see "not running" and start every app again. The guard is held until this

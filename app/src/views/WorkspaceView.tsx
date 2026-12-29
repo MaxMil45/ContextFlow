@@ -36,7 +36,7 @@ import { isRunning, type Restore, type RestoreRun } from "../restores";
 import { RestorePanel } from "./RestorePanel";
 import { WorkspaceDialogs, type WorkspaceDialog } from "./WorkspaceDialogs";
 import { WorkspaceHistoryTab } from "./WorkspaceHistory";
-import { BrowserNotice, CaptureCard, NextStep, Overview, SaveModeCard, SwitcherTip } from "./WorkspaceOverview";
+import { BrowserNotice, CaptureCard, DeskCard, NextStep, Overview, SaveModeCard, SwitcherTip } from "./WorkspaceOverview";
 
 type Props = {
   workspace: WorkspaceSummary;
@@ -419,6 +419,7 @@ export function WorkspaceView({
               {snapshot.data ? (
                 <Overview
                   snapshot={snapshot.data}
+                  picture={<DeskCard workspace={workspace} picked={selectedVersion} />}
                   canEdit={!workspace.isArchived && workspace.isTrusted}
                   onChoose={() => setDialog("keep")}
                   onRemoveApp={(appId) => setDialog({ removeApp: { id: appId, version: snapshot.data!.version } })}

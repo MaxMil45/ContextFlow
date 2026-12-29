@@ -529,6 +529,40 @@ fn already_cancelled_restore_short_circuits_without_writing_history() {
     );
 }
 
+/// The desk preview draws what `snapshot_to_restore` picks. A restore has to
+/// pick the same version, or the picture would show something else.
+#[test]
+fn a_restore_uses_the_version_the_preview_shows() {
+    let mut db = cf_storage::Database::open_in_memory().unwrap();
+    let ctx = db.create_context("Work", None).unwrap();
+    for _ in 0..3 {
+        // Nothing to start or move: this touches no window.
+        let empty = cf_core::SnapshotPayload::default();
+        db.create_snapshot(ctx.id, empty, cf_core::CaptureStatus::Complete)
+            .unwrap();
+    }
+    let mut both = |version: Option<u32>| {
+        let args = RestoreArgs {
+            dry_run: true,
+            version,
+            ..RestoreArgs::new(&cf_config::Config::default(), None)
+        };
+        let ctx = db.find_context("Work").unwrap();
+        let (shown, _) = crate::display::snapshot_to_restore(
+            &db,
+            &ctx,
+            args.version,
+            args.match_display,
+            Vec::new,
+        )
+        .unwrap();
+        let out = restore_workspace(&mut db, "Work", &args, &mut |_| {}).unwrap();
+        (shown.version, out.snapshot.version)
+    };
+    assert_eq!(both(None), (3, 3));
+    assert_eq!(both(Some(1)), (1, 1));
+}
+
 /// Variables that can't be read (from another Windows account, say) are only
 /// needed by stop commands, and must not trap you in a workspace without any.
 #[test]

@@ -4,9 +4,11 @@
 //! from these structs into `app/src/bindings/` by `cargo test -p contextflow-app`.
 
 mod cleanup;
+mod desk;
 mod settings;
 mod workspace;
 
 pub use cleanup::*;
+pub use desk::*;
 pub use settings::*;
 pub use workspace::*;

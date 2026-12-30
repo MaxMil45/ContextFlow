@@ -52,6 +52,16 @@ export function RestorePanel({ workspace, label, restore, onCancel, onFinish, on
           .filter((s) => s.status === "failed" || s.status === "partial_success")
           .map((s) => s.applicationId)
       : [];
+  const failedCount = report && !dryRun ? report.steps.filter((s) => s.status === "failed").length : 0;
+  const partialCount = report && !dryRun ? report.steps.filter((s) => s.status === "partial_success").length : 0;
+  const skippedCount = report && !dryRun ? report.steps.filter((s) => s.status === "skipped").length : 0;
+  const stepNote = [
+    failedCount > 0 ? `${failedCount} failed` : "",
+    partialCount > 0 ? `${partialCount} partial` : "",
+    skippedCount > 0 ? `${skippedCount} skipped` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   return (
     <section className="card restore-panel" aria-live="polite">
@@ -152,6 +162,7 @@ export function RestorePanel({ workspace, label, restore, onCancel, onFinish, on
               <>
                 <Badge tone={restoreStatusTone[report.overall]}>{restoreStatusLabel[report.overall]}</Badge>
                 <span className="muted num"> Ready in {formatDuration(report.durationMs)}</span>
+                {stepNote && <span className="muted"> · {stepNote}</span>}
                 {report.layoutNote && <span className="muted"> · {report.layoutNote}</span>}
               </>
             )}
@@ -258,6 +269,9 @@ function StepBadge({ step }: { step: RestoreReport["steps"][number] }) {
   if (step.code === "DRY_RUN") {
     const running = step.message.startsWith("already running");
     return <Badge tone="muted">{running ? "Running" : "Will start"}</Badge>;
+  }
+  if (step.code === "DESKTOP_SCAN_FAILED" && step.status === "success") {
+    return <Badge tone="accent">Check for duplicates</Badge>;
   }
   if (step.code === "OTHER_DESKTOP") {
     return <Badge tone="accent">Other desktop</Badge>;

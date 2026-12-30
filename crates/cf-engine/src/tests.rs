@@ -965,6 +965,42 @@ fn windows_saved_on_a_larger_display_keep_their_share_of_a_smaller_one() {
 }
 
 #[test]
+fn unplugged_display_keeps_both_windows_on_the_laptop_across_repeated_restores() {
+    let payload = SnapshotPayload {
+        applications: vec![app("notes")],
+        monitors: vec![
+            monitor("laptop", true, r(0, 0, 1280, 720)),
+            monitor("external", false, r(-2560, 0, 2560, 1440)),
+        ],
+        windows: vec![
+            saved_window("notes", "Left", r(-2560, 0, 1280, 1440), "external"),
+            saved_window("notes", "Right", r(-1280, 0, 1280, 1440), "external"),
+        ],
+        ..Default::default()
+    };
+    let d = Fake {
+        monitors: vec![monitor("laptop", true, r(0, 0, 1280, 720))],
+        open: RefCell::new(vec![
+            open_window(2, "notes", "Right"),
+            open_window(1, "notes", "Left"),
+        ]),
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        d.placed.borrow_mut().clear();
+        run(&d, &payload, &fast());
+        let placed = d.placed.borrow();
+        for (hwnd, x) in [(1, 0), (2, 640)] {
+            assert!(
+                placed.contains(&(hwnd, r(x, 0, 640, 720), DisplayState::Normal)),
+                "{placed:?}"
+            );
+        }
+        d.open.borrow_mut().reverse();
+    }
+}
+
+#[test]
 fn two_windows_with_the_same_title_keep_their_own_places() {
     // Two "Notes" windows saved left and right. They are open already, but the
     // right-hand one is listed first (it is in front), as happens whenever the
@@ -1471,6 +1507,64 @@ fn other_desktop_scan_error_does_not_block_restore() {
     assert_eq!(report.overall, RestoreStatus::Success);
     assert_eq!(notes.status, RestoreStatus::Success);
     assert_eq!(*d.launched.borrow(), ["notes"]);
+    assert_eq!(notes.code, Some("DESKTOP_SCAN_FAILED"));
+    assert!(notes
+        .message
+        .contains("other virtual desktops could not be checked"));
+}
+
+#[test]
+fn desktop_scan_warning_is_only_for_apps_that_started() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop_fails: true,
+        launch_fails: ["code".to_string()].into(),
+        // chrome starts but never shows a window.
+        ..Default::default()
+    };
+    let report = run(&d, &payload(), &fast());
+    let code = step(&report, "code");
+    assert_eq!(code.code, Some("LAUNCH_FAILED"));
+    assert!(!code.message.contains("another copy"), "{}", code.message);
+    let chrome = step(&report, "chrome");
+    assert_eq!(chrome.code, Some("WINDOW_TIMEOUT"));
+    assert!(
+        chrome.message.contains("another copy"),
+        "{}",
+        chrome.message
+    );
+}
+
+#[test]
+fn desktop_scan_warning_preserves_dry_run_and_skips_layout_only() {
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop_fails: true,
+        ..Default::default()
+    };
+    for layout_only in [false, true] {
+        let report = run(
+            &d,
+            &payload(),
+            &RestoreOptions {
+                only: vec!["notes".into()],
+                dry_run: true,
+                layout_only,
+                ..fast()
+            },
+        );
+        let notes = step(&report, "notes");
+        if !layout_only {
+            assert_eq!(notes.code, Some("DRY_RUN"));
+        }
+        assert_eq!(
+            notes
+                .message
+                .contains("other virtual desktops could not be checked"),
+            !layout_only
+        );
+        assert!(d.launched.borrow().is_empty());
+    }
 }
 
 #[test]
@@ -1809,6 +1903,28 @@ fn layout_only_with_no_focus_never_steals_focus_and_tracks_moved_windows() {
     assert_eq!(still.overall, RestoreStatus::Success);
     assert!(d_still.placed.borrow().is_empty());
     assert!(still.moved_windows.is_empty());
+}
+
+#[test]
+fn window_on_other_virtual_desktop_is_not_duplicated() {
+    let p = SnapshotPayload {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        applications: vec![app("notes")],
+        windows: vec![saved_window("notes", "Scratchpad", r(0, 0, 800, 600), "M1")],
+        ..Default::default()
+    };
+    let d = Fake {
+        monitors: vec![monitor("M1", true, r(0, 0, 1920, 1080))],
+        other_desktop: vec![open_window(42, "notes", "Scratchpad")],
+        ..Default::default()
+    };
+    let report = run(&d, &p, &fast());
+    assert!(
+        d.launched.borrow().is_empty(),
+        "must not launch a second copy when open on another virtual desktop"
+    );
+    assert!(!report.steps.is_empty());
+    assert_eq!(report.overall, RestoreStatus::Success);
 }
 
 include!("tests_terminal.rs");

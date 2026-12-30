@@ -247,10 +247,13 @@ pub fn restore(
     });
     // Lazily queried once, only if an app has windows missing from the current
     // desktop.
+    let mut uncertain_apps = std::collections::HashSet::new();
+    let desktop_scan_failed = std::cell::Cell::new(false);
     let mut other_desktop_windows: Option<Vec<DiscoveredWindow>> = None;
     let mut on_other_desktops = |app: &ApplicationState| {
         let others = other_desktop_windows.get_or_insert_with(|| {
             desktop.other_desktop_windows().unwrap_or_else(|e| {
+                desktop_scan_failed.set(true);
                 tracing::debug!(
                     error = %e,
                     "could not check windows on other virtual desktops"
@@ -458,6 +461,13 @@ pub fn restore(
                 },
             }
         };
+
+        let uncertain = desktop_scan_failed.get()
+            && app.application_id != "explorer"
+            && (plan.is_some() || again.is_some());
+        if uncertain {
+            uncertain_apps.insert(app.application_id.as_str());
+        }
 
         if opts.dry_run {
             let msg = if opts.layout_only {
@@ -833,6 +843,15 @@ pub fn restore(
 
     // Report what needs the user first, then in the snapshot's application order.
     let mut steps = results.steps;
+    for step in &mut steps {
+        // A program that never started has no second copy to warn about.
+        if uncertain_apps.contains(step.application_id.as_str())
+            && step.code != Some("LAUNCH_FAILED")
+        {
+            step.code.get_or_insert("DESKTOP_SCAN_FAILED");
+            step.message.push_str("; other virtual desktops could not be checked, so another copy may already be open");
+        }
+    }
     steps.sort_by_key(|s| {
         let fine = matches!(s.status, RestoreStatus::Success | RestoreStatus::Skipped);
         let saved_at = payload

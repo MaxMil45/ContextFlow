@@ -240,3 +240,36 @@ So they are not proposed again without new facts.
 4. Prefer removing and reusing to adding. Check whether the feature already
    exists before building it.
 5. Update the documents in the same change, and tick the item off here.
+
+## Readiness review · 30 December 2026
+
+**8/10** across core usefulness (3/3), reliability evidence (2/3), ease of use (1.5/2) and release readiness (1.5/2).
+
+Automated restore tests cover many cases. Section 3 still needs evidence that switching and undo work on a real desktop.
+
+- [ ] During the owner’s section 3 pass, record expected and actual results for the remaining unverified features in the updated section 3 table. Include a switch back after disconnecting a monitor, using disposable windows.
+- [ ] For each mismatch, save a redacted layout and add a regression test. Repeat the switch and undo three times with no windows stranded off-screen before starting new features.
+
+The automated engine suite now repeats a two-window restore three times after
+removing a left-hand external display and reversing window order. The December
+20 observations in section 3 still stand. Real undo, virtual desktops, environment
+variables and extra editor checks remain separate from this simulation.
+
+## What would earn 10/10
+
+Switching workspaces restores the intended windows and leaves a dependable way back when the desk changes.
+
+- [ ] **Core usefulness (3 points)** — Follow section 3 before new feature work. Record which windows should move, stay put or reopen for each scenario. Use disposable documents so the owner can check unsaved work safely.
+- [ ] **Reliability evidence (3 points)** — Include two similar titles, a closed application, a changed display scale and a missing monitor. Save expected versus actual placements and the undo result without personal titles.
+- [ ] **Ease of use (2 points)** — After the owner pass, address observed confusion first. Check that a partial restore names the affected app, explains what was left alone and offers a clear recovery action.
+- [ ] **Release readiness (2 points)** — Run the installer and extension together on a clean Windows account, then upgrade with saved desks. Verify backup restoration and extension reconnection. Document manual steps and any remaining unsigned-build warnings.
+
+Reassess from 8/10 against the four categories above. Keep credit for existing evidence. For each completed check, record the build, environment, expected and observed result, and a link to the test or anonymised notes. Reserve full marks for demonstrated results with no unresolved critical failures in the supported workflow.
+
+## Critical review · 30 December 2026
+
+The tray already has Resume for parked workspaces (`shell.rs:71`), and `RestorePanel.tsx` already shows per-step results with retry for failed programs. All **163** `cf-engine` tests pass locally.
+
+- **ADD (`partial`, after section 3):** Extend `RestorePanel.tsx` with a clearer summary of skipped/failed apps and reasons.
+- **CUT:** Freeze new editor/Office adapters, auto-switching triggers (Wi-Fi/calendar/time), sound/power plans, DB encryption, and Explorer multi-tab hacks.
+- **Real-world run:** Finish section 3's remaining checks (virtual desktops, environment variables, extra editor adapters), plus additional checks for monitor disconnect, DPI change, and repeated undo, then clean-Windows install and upgrade.

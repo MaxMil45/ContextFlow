@@ -52,7 +52,10 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
 
+      # Every part builds the same program, so one of them saves the cache for all.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ matrix.part == 'desk' }}
 
       - name: Build
         run: cargo test -p cf-cli --test real_desktop --locked --no-run

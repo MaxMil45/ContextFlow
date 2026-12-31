@@ -649,6 +649,16 @@ describe("Leave and Park cleanup confirmation", () => {
     expect(leaveCall?.args.confirmed).toEqual([{ process: "slack", mode: "force" }]);
   });
 
+  it("doesn't promise to save one that always comes back as captured", async () => {
+    const id = "5d0c6a2e-8b1f-4a37-9e2d-1f6b3c4a7e90";
+    await api.setSaveMode(id, "fixed");
+    const user = await open("Spider");
+    await user.click(screen.getByRole("button", { name: /Park/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Park “Spider”/ });
+    expect(dialog).toHaveTextContent("It's put aside, and comes back as you captured it. Resume");
+    expect(dialog).not.toHaveTextContent("It's saved as it is now");
+  });
+
   it("parks a workspace as part of the switch, not before it", async () => {
     const user = await open("Spider");
     await user.click(screen.getByRole("button", { name: /Park/ }));

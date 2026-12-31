@@ -17,6 +17,7 @@ mod missing;
 pub mod park;
 pub mod pictures;
 pub mod put_away;
+pub mod return_note;
 pub mod same_windows;
 pub mod seal;
 pub mod search;

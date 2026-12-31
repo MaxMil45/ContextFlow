@@ -133,7 +133,11 @@ pub async fn get_snapshot(
     blocking(move || {
         let db = open(&path)?;
         let ctx = db.find_context(&workspace)?;
-        Ok(detail(&db.get_snapshot(ctx.id, version)?))
+        let snapshot = db.get_snapshot(ctx.id, version)?;
+        Ok(SnapshotDetail {
+            own_note: cf_app::return_note::to_show(&db, &snapshot, version),
+            ..detail(&snapshot)
+        })
     })
     .await
 }
@@ -337,6 +341,7 @@ pub(crate) async fn run_restore(
     let cfg = state.config();
     let notify_app = app.clone();
     let dry_run = request.dry_run.unwrap_or(false);
+    let retrying = request.only.as_ref().is_some_and(|only| !only.is_empty());
     let started = std::time::Instant::now();
 
     // Register a cancel flag for real restores. The cross-process lock inside
@@ -434,7 +439,7 @@ pub(crate) async fn run_restore(
             version: snap.version,
             dry_run,
             cancelled: cancel.load(Ordering::Relaxed),
-            note: snap.payload.own_note().map(str::to_owned),
+            note: outcome.note,
             overall: run.overall.into(),
             steps: run
                 .steps
@@ -462,7 +467,14 @@ pub(crate) async fn run_restore(
     })
     .await;
     if let (Feedback::Window, Ok(report)) = (feedback, &result) {
-        crate::shell::notify_restore(&notify_app, report);
+        // Coming back to a note (Resume, or a switch from the window) shows it on
+        // the card, in place of the notification.
+        let note = crate::pipe::card_note(report.note.as_deref(), report.cancelled);
+        if note.is_some() && !dry_run && !retrying {
+            crate::switcher::show_result(&notify_app, report);
+        } else {
+            crate::shell::notify_restore(&notify_app, report);
+        }
     }
     result
 }

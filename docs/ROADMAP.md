@@ -19,7 +19,7 @@ How the project is built is in [ARCHITECTURE.md](ARCHITECTURE.md) (short) and
   extension's tests.
 * Distribution is through GitHub for now: an unsigned installer attached to a
   Release, and a browser extension installed with Developer mode.
-* Version in the code is `0.5.0`. The newest release is on the Releases page;
+* Version in the code is `0.5.1`. The newest release is on the Releases page;
   releases have not been marked pre-release since `v0.2.0`.
 
 **The honest evaluation.**
@@ -183,6 +183,11 @@ Each needs a short look before it becomes a plan.
   own desktops and switch both together.
 * **A first-run demo**: a sample workspace that shows a switch before the user
   has saved anything.
+* **Checklists and bullet points in the return note** (asked for by the owner,
+  31 December 2026): the note you leave is plain text today. It could hold
+  bullet points, or a short checklist to tick off when you come back. To work
+  out: how it fits on the small corner card, whether items can be ticked there,
+  and whether unfinished ones carry over to the next note.
 * **Switch timings over time**: `doctor` shows the last switch; a short
   history would show whether a change made things faster or slower.
 * **Share a workspace as a template**: export exists; a template would leave

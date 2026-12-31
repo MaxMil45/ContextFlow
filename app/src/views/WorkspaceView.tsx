@@ -102,7 +102,8 @@ export function WorkspaceView({
     (desk.error ? (workspace.pinnedVersion ?? workspace.latest?.version) : undefined);
   const snapshot = useCommand(
     () => (version === undefined ? Promise.resolve(undefined) : api.getSnapshot(id, version)),
-    [id, version],
+    // The note left for coming back changes without a new version.
+    [workspace, version],
   );
   const [dialog, setDialog] = useState<WorkspaceDialog>();
   const [actionError, setActionError] = useState<CommandError>();

@@ -1,4 +1,5 @@
 import type { HealthCheck } from "../../bindings/HealthCheck";
+import { plural } from "../../format";
 import { api, toCommandError, type AppInfo, type CommandError, type Settings } from "../../ipc/client";
 import type { SettingsAction } from "./CaptureTab";
 
@@ -45,11 +46,16 @@ export function AdvancedTab({
           <button
             disabled={busy === "health"}
             onClick={() =>
-              action("health", api.healthCheck, (r) => {
-                setHealth(r);
-                const issues = r.filter((c) => c.status !== "ok").length;
-                return issues ? `${issues} thing(s) to look at.` : "Everything looks fine.";
-              })
+              action(
+                "health",
+                api.healthCheck,
+                (r) => {
+                  setHealth(r);
+                  const issues = r.filter((c) => c.status !== "ok").length;
+                  return issues ? `${plural(issues, "thing")} to look at.` : "Everything looks fine.";
+                },
+                (r) => r.some((c) => c.status !== "ok"),
+              )
             }
           >
             {busy === "health" ? "Checking…" : health ? "Check again" : "Run health check"}

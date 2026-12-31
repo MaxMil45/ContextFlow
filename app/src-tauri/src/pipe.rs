@@ -132,7 +132,8 @@ fn show_result(app: &AppHandle, reply: &ResponseBody, took: Duration) {
     match reply {
         ResponseBody::Restored(s) => {
             let (kind, title, body) = result_card(s, took);
-            crate::overlay::show(app, kind, &title, &body);
+            let note = card_note(s.note.as_deref(), s.cancelled);
+            crate::overlay::show_with_note(app, kind, &title, note, &body);
         }
         ResponseBody::Error(e) => {
             crate::overlay::show(app, "error", "The switch didn't happen", &e.message);
@@ -150,6 +151,12 @@ pub(crate) fn card_body(needs_you: Option<String>, apps: usize, secs: f64) -> St
         Some(what) => format!("{what} · {done}"),
         None => done,
     }
+}
+
+/// The note to show on the card: what you left for when you came back. Not
+/// after a cancelled switch, which didn't bring you back.
+pub(crate) fn card_note(note: Option<&str>, cancelled: bool) -> Option<&str> {
+    note.map(str::trim).filter(|n| !n.is_empty() && !cancelled)
 }
 
 /// "“Focus” is ready", "7 apps · 2.1 s · saved “Mail” v12".
@@ -181,6 +188,18 @@ fn result_card(s: &RestoreSummary, took: Duration) -> (&'static str, String, Str
 mod tests {
     use super::*;
     use cf_ipc::{Problem, Saved, Step};
+
+    #[test]
+    fn the_card_shows_the_note_you_left() {
+        let note = Some(" reply to the pricing objection ");
+        assert_eq!(
+            card_note(note, false),
+            Some("reply to the pricing objection")
+        );
+        assert_eq!(card_note(note, true), None, "a cancelled switch");
+        assert_eq!(card_note(Some("  "), false), None);
+        assert_eq!(card_note(None, false), None);
+    }
 
     #[test]
     fn the_card_says_what_came_back() {

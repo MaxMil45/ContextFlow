@@ -16,7 +16,9 @@ export function ResumeDialog({
   onResume: () => void;
   onClose: () => void;
 }) {
-  const snapshot = useCommand(() => api.getSnapshot(workspace.id), [workspace.id]);
+  // What "Bring it back" restores: the pinned version, if there is one.
+  const pinned = workspace.pinnedVersion ?? undefined;
+  const snapshot = useCommand(() => api.getSnapshot(workspace.id, pinned), [workspace.id, pinned]);
   const note = snapshot.data?.ownNote;
   return (
     <Modal title="Pick up where you left off?" onClose={onClose}>
@@ -29,7 +31,7 @@ export function ResumeDialog({
         {snapshot.data && (
           <section className="resume-card">
             <span className="eyebrow">
-              <History size={12} aria-hidden /> Its last save
+              <History size={12} aria-hidden /> {pinned === undefined ? "Its last save" : `Its pinned version (v${pinned})`}
             </span>
             <p className="resume-note">{note ?? "No note was saved with it."}</p>
             <div className="resume-meta">

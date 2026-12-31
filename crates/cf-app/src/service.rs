@@ -294,7 +294,7 @@ pub fn summarize(outcome: &RestoreOutcome) -> RestoreSummary {
         }),
         cleanups: outcome.cleanups.iter().map(cleanup_summary).collect(),
         commands: outcome.commands.iter().map(command_summary).collect(),
-        note: outcome.snapshot.payload.own_note().map(str::to_owned),
+        note: outcome.note.clone(),
         cleanup_wait_ms: outcome.cleanup_wait_ms,
         log: Vec::new(),
         moved_windows: outcome.run.moved_windows.len() as u32,

@@ -95,6 +95,10 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Tauri asks to close a running app only after this hook. Ask first, so that
+  ; answering Cancel leaves everything below in place. Its own check then finds
+  ; nothing running and doesn't ask again.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   nsExec::Exec '"$INSTDIR\contextflow.exe" browser uninstall'
   Pop $0
   ; Unregistered first, so the browser can't start it again while files go.

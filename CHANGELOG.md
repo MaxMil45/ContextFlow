@@ -6,8 +6,15 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-31
+
 ### Added
 
+- **Your note is on the card when you switch back**: the card in the corner
+  shows the note you left, above how many apps came back, and stays up longer
+  so you can read it. It does for every way back, **Resume** included. Before,
+  you had to open ContextFlow to see it. The note boxes now ask "What's next?"
+  instead of what you were doing.
 - **See how a workspace looked before you switch**: the workspace page and the
   switcher (Ctrl+Alt+W) show a small drawing of the displays and where each
   window was, in the version a restore would use. Minimized windows, and windows
@@ -30,6 +37,9 @@ All notable changes to ContextFlow are recorded here. The format follows
 
 ### Fixed
 
+- **A note is no longer lost when leaving saves nothing**: in a workspace set to
+  always restore as you captured it, or with none of its programs open, the note
+  you typed as you left was dropped.
 - **"What comes back" shows the version a restore would use**: on the workspace
   page it could describe another version than **How it looked** beside it.
 - **OBS is called OBS**, not "Obs64". Other programs whose file name ends in 64
@@ -47,8 +57,13 @@ All notable changes to ContextFlow are recorded here. The format follows
   is still left out. A save you ask for holds what is open at that moment, as
   before.
 - **No "didn't close normally" after an upgrade**: installing a new version
-  while ContextFlow was running made it offer to pick up where you left off, as
-  after a crash. It still does after a real crash or a restart of Windows.
+  while ContextFlow was running, or the same one again, made it offer to pick up
+  where you left off, as after a crash. It still does after a real crash or a
+  restart of Windows, and then describes the pinned version if there is one, as
+  that is what comes back.
+- **Cancelling an uninstall changes nothing**: when it asked to close
+  ContextFlow and you answered Cancel, the `contextflow` command was already
+  gone.
 - **An old result no longer stays on screen after a switch**: switching with the
   switcher, a shortcut or a desktop icon left the previous workspace's result in
   the app window. It is cleared now, and a window that was showing it goes along
@@ -538,7 +553,8 @@ The first version: everything in the [README](README.md).
   a health check.
 - Per-user Windows installer.
 
-[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/MaxMil45/ContextFlow/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/MaxMil45/ContextFlow/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MaxMil45/ContextFlow/compare/v0.2.2...v0.3.0

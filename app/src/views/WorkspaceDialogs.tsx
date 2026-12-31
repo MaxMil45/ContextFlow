@@ -106,6 +106,7 @@ export function WorkspaceDialogs({
         <LeaveDialog
           workspace={id}
           name={name}
+          saves={workspace.saveMode !== "fixed"}
           onLeft={left}
           onClose={onClose}
         />
@@ -122,6 +123,7 @@ export function WorkspaceDialogs({
         <ParkDialog
           workspace={id}
           name={name}
+          saves={workspace.saveMode !== "fixed"}
           others={others}
           onSwitch={(target, note) => onSwitchTo(target, note, id)}
           onLeft={left}
@@ -241,11 +243,14 @@ function PreviewFailed({ error }: { error: CommandError }) {
 function LeaveDialog({
   workspace,
   name,
+  saves,
   onLeft,
   onClose,
 }: {
   workspace: string;
   name: string;
+  /** Off for one that always comes back as captured. */
+  saves: boolean;
   onLeft: (r: LeaveReport) => void;
   onClose: () => void;
 }) {
@@ -272,14 +277,18 @@ function LeaveDialog({
       }
       onClose={onClose}
     >
-      <p>Its layout is saved first (unless nothing has changed), so you can come back to it later.</p>
+      <p>
+        {saves
+          ? "Its layout is saved first (unless nothing has changed), so you can come back to it later."
+          : "Nothing is saved: it always comes back as you captured it. Your note is kept."}
+      </p>
       <label className="field">
         <span className="field-label">Note for when you come back (optional)</span>
         <input
           className="wide"
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="What were you doing?"
+          placeholder="What's next? e.g. reply to the pricing objection"
           maxLength={500}
         />
       </label>
@@ -310,6 +319,7 @@ function LeaveDialog({
 function ParkDialog({
   workspace,
   name,
+  saves,
   others,
   onSwitch,
   onLeft,
@@ -317,6 +327,8 @@ function ParkDialog({
 }: {
   workspace: string;
   name: string;
+  /** Off for one that always comes back as captured. */
+  saves: boolean;
   others: WorkspaceSummary[];
   onSwitch: (target: string, note: string) => void;
   onLeft: (r: LeaveReport) => void;
@@ -351,16 +363,16 @@ function ParkDialog({
       onClose={onClose}
     >
       <p>
-        It's saved as it is now and put aside. Resume (in the sidebar, the tray or Ctrl+K) brings you straight back,
-        even after several interruptions.
+        {saves ? "It's saved as it is now and put aside." : "It's put aside, and comes back as you captured it."}{" "}
+        Resume (in the sidebar, the tray or Ctrl+K) brings you straight back, even after several interruptions.
       </p>
       <label className="field">
-        <span className="field-label">Where you were (optional)</span>
+        <span className="field-label">Note for when you come back (optional)</span>
         <input
           className="wide"
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="e.g. halfway through the migration test"
+          placeholder="What's next? e.g. finish the migration test"
           maxLength={500}
         />
       </label>

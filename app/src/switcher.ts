@@ -189,7 +189,12 @@ function hydrate(workspaces: Workspace[]) {
   note.value = "";
   const here = all.find((w) => w.isActive);
   noteRow.hidden = !here;
-  if (here) noteLabel.textContent = `Note for “${here.name}” (optional)`;
+  if (here) {
+    noteLabel.textContent = `Note for “${here.name}” (optional)`;
+    // Said outright: WebView2 can keep the name it worked out from the label the
+    // last time, and a screen reader would then read out the wrong workspace.
+    note.setAttribute("aria-label", noteLabel.textContent);
+  }
   filter();
   q.focus();
 }

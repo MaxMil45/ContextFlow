@@ -53,6 +53,9 @@
 }
 
 html, body { margin: 0; background: transparent; overflow: hidden; color: var(--text); }
+/* A card with a note gets a taller window: a short note stays at the corner. */
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; justify-content: flex-end; }
 #toast {
   margin: 6px; padding: 14px 16px; border-radius: 8px; background: var(--surface);
   border: 1px solid var(--border); box-shadow: var(--shadow);
@@ -69,13 +72,19 @@ html, body { margin: 0; background: transparent; overflow: hidden; color: var(--
   content: ""; width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.75s linear infinite;
 }
-/* The card has room for a one-line title and two lines under it: longer text
-   ends in "…", not at the card's edge. */
+/* The card has room for a one-line title, three lines of note and two lines
+   under it: longer text ends in "…", not at the card's edge. */
 #toast > :last-child { min-width: 0; }
 #toast-title {
   font-weight: 600; letter-spacing: -0.01em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+#toast-note {
+  font-size: 14px; margin-top: 2px; white-space: pre-line;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  overflow-wrap: anywhere;
+}
+#toast-note[hidden] { display: none; }
 #toast-body {
   color: var(--muted); font-size: 12px; margin-top: 2px;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;

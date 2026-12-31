@@ -151,6 +151,7 @@ pub fn restore_workspace(
         crate::display::snapshot_to_restore(db, &ctx, args.version, args.match_display, || {
             cf_windows::enumerate_monitors().unwrap_or_default()
         })?;
+    let note = crate::return_note::to_show(db, &snapshot, args.version);
     let layout_note = fits_displays.then(|| {
         let v = snapshot.version;
         let msg = format!("using v{v}, the newest layout saved with these screens");
@@ -194,6 +195,7 @@ pub fn restore_workspace(
         return Ok(RestoreOutcome {
             context: ctx,
             snapshot,
+            note,
             run: cancelled_restore_run(),
             cleanups: Vec::new(),
             left: Default::default(),
@@ -274,6 +276,7 @@ pub fn restore_workspace(
         return Ok(RestoreOutcome {
             context: ctx,
             snapshot,
+            note,
             run: cancelled_restore_run(),
             cleanups: Vec::new(),
             left,
@@ -567,6 +570,7 @@ pub fn restore_workspace(
     Ok(RestoreOutcome {
         context: ctx,
         snapshot,
+        note,
         run,
         cleanups,
         left,

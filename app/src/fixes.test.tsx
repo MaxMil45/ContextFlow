@@ -318,6 +318,14 @@ describe("Dialogs", () => {
     render(<ResumeDialog workspace={spider} onResume={() => {}} onClose={() => {}} />);
     expect(await screen.findByText("1 app")).toBeInTheDocument();
   });
+
+  it("shows the pinned version when offering to resume, as that is what comes back", async () => {
+    const spider = await workspaceNamed("Spider");
+    const get = vi.spyOn(api, "getSnapshot");
+    render(<ResumeDialog workspace={{ ...spider, pinnedVersion: 1 }} onResume={() => {}} onClose={() => {}} />);
+    expect(await screen.findByText("Its pinned version (v1)")).toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith(spider.id, 1);
+  });
 });
 
 describe("Failures and values that were not shown", () => {

@@ -44,7 +44,7 @@ export function Overview({
       <section className="resume-card" aria-label="Where you left off">
         <span className="eyebrow">Where you left off</span>
         <p className="resume-note">
-          {note ?? "No note on this save. Add one when you capture to remember what you were doing."}
+          {note ?? "No note on this save. Add one when you save or switch away to remember what's next."}
         </p>
         <div className="resume-meta">
           <span title={absoluteTime(snapshot.createdAt)}>

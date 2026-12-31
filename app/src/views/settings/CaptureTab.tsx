@@ -9,6 +9,8 @@ export type SettingsAction = <T>(
   name: string,
   run: () => Promise<T>,
   message: (r: NonNullable<T>) => string,
+  /** Whether what it did needs looking at, so it is not shown as a success. */
+  warn?: (r: NonNullable<T>) => boolean,
 ) => Promise<void>;
 
 export function CaptureTab({

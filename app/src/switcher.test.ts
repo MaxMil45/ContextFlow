@@ -140,3 +140,11 @@ it("adds the pictures of the windows once they arrive, and keeps the drawing if 
   await vi.waitFor(() => expect(photos).toHaveBeenLastCalledWith("b"));
   expect(drawing()).not.toBeNull();
 });
+
+it("names the note box after the workspace you're in, each time it opens", () => {
+  const here = (name: string) => opened({ payload: workspaces.map((w) => ({ ...w, isActive: w.name === name })) });
+  here("Uni");
+  expect(document.getElementById("note")).toHaveAttribute("aria-label", "Note for “Uni” (optional)");
+  here("Chess");
+  expect(document.getElementById("note")).toHaveAttribute("aria-label", "Note for “Chess” (optional)");
+});

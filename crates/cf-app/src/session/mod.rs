@@ -190,6 +190,8 @@ impl CleanupReport {
 pub struct RestoreOutcome {
     pub context: Context,
     pub snapshot: Snapshot,
+    /// The note left for coming back to it (see [`crate::return_note`]).
+    pub note: Option<String>,
     pub run: RestoreRun,
     /// Cleanups that ran first: leaving the previous workspace, entering this one.
     pub cleanups: Vec<CleanupReport>,

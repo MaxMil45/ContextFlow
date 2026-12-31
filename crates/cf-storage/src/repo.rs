@@ -426,6 +426,12 @@ fn same_contents(a: &Path, b: &Path) -> bool {
         && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// The [`Database::state_value`] key of the note left for coming back to a
+/// workspace. It is deleted with the workspace.
+pub fn return_note_key(id: ContextId) -> String {
+    format!("return_note.{id}")
+}
+
 impl Database {
     /// Open (creating if necessary) the database at `path` and apply migrations.
     pub fn open(path: &Path) -> Result<Self> {
@@ -1234,6 +1240,7 @@ impl Database {
         if n == 0 {
             return Err(StorageError::NotFound(format!("no workspace with id {id}")));
         }
+        self.set_state_value(&return_note_key(id), None)?;
         tracing::info!(context_id = %id, "workspace deleted");
         Ok(())
     }

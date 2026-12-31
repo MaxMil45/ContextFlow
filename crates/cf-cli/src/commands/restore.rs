@@ -159,7 +159,8 @@ fn print_summary(summary: &RestoreSummary) -> Result<()> {
             cmd.phase, cmd.workspace, cmd.command, cmd.message
         );
     }
-    if let Some(note) = &summary.note {
+    // The note is for coming back, and a cancelled restore didn't.
+    if let Some(note) = summary.note.as_ref().filter(|_| !summary.cancelled) {
         println!("Your note: {note}");
     }
     for s in summary.steps.iter().filter(|s| !needs_you(s)) {

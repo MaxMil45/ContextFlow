@@ -71,6 +71,7 @@ export function SettingsView({
   const { draft, saved, saving = false } = edit;
   const [error, setError] = useState<CommandError>();
   const [notice, setNotice] = useState<string>();
+  const [noticeWarns, setNoticeWarns] = useState(false);
   const [retention, setRetention] = useState<RetentionResult>();
   const [verify, setVerify] = useState<VerifyResult>();
   const [busy, setBusy] = useState<string>();
@@ -126,6 +127,7 @@ export function SettingsView({
       setEdit((e) => ({ ...e, draft: e.draft ? rebase(sent, e.draft, next) : next, saved: next }));
       hotkeys.reload();
       setNotice("Settings saved.");
+      setNoticeWarns(false);
     } catch (e) {
       setError(toCommandError(e));
     } finally {
@@ -134,13 +136,21 @@ export function SettingsView({
   }
 
   /** Run a data action and show what it did. */
-  async function action<T>(name: string, run: () => Promise<T>, message: (r: NonNullable<T>) => string) {
+  async function action<T>(
+    name: string,
+    run: () => Promise<T>,
+    message: (r: NonNullable<T>) => string,
+    warn?: (r: NonNullable<T>) => boolean,
+  ) {
     setBusy(name);
     setError(undefined);
     setNotice(undefined);
     try {
       const r = await run();
-      if (r) setNotice(message(r as NonNullable<T>));
+      if (r) {
+        setNotice(message(r));
+        setNoticeWarns(warn?.(r) ?? false);
+      }
     } catch (e) {
       setError(toCommandError(e));
     } finally {
@@ -156,7 +166,11 @@ export function SettingsView({
         </header>
 
         {error && <ErrorBanner error={error} onDismiss={() => setError(undefined)} />}
-        {notice && <Notice onDismiss={() => setNotice(undefined)}>{notice}</Notice>}
+        {notice && (
+          <Notice tone={noticeWarns ? "warn" : "ok"} onDismiss={() => setNotice(undefined)}>
+            {notice}
+          </Notice>
+        )}
 
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="Settings sections">

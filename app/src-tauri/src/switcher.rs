@@ -17,7 +17,7 @@ use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::commands::{run_restore, summary_from_overview, Feedback};
-use crate::dto::{RestoreRequest, WorkspaceSummary};
+use crate::dto::{RestoreReport, RestoreRequest, WorkspaceSummary};
 use crate::error::CmdResult;
 use crate::hotkey::EVENT_CAPTURE_SAVED;
 use crate::state::AppState;
@@ -276,6 +276,34 @@ pub async fn quick_switch(
     Ok(())
 }
 
+/// The card a finished switch leaves on screen, with the note left for it.
+pub(crate) fn show_result(app: &AppHandle, report: &RestoreReport) {
+    let secs = report.duration_ms as f64 / 1000.0;
+    let problems = report.needs_attention();
+    let mut body =
+        crate::pipe::card_body(report.what_needs_you_briefly(), report.steps.len(), secs);
+    if let Some(v) = report.auto_saved_version {
+        body.push_str(&format!(
+            " · saved “{}” v{v}",
+            report.switched_from.as_deref().unwrap_or("previous")
+        ));
+    }
+    let title = if report.cancelled {
+        format!("Switch to “{}” cancelled", report.workspace)
+    } else if problems > 0 {
+        format!("“{}” needs attention", report.workspace)
+    } else {
+        format!("“{}” is ready", report.workspace)
+    };
+    let kind = if problems > 0 || report.cancelled {
+        "error"
+    } else {
+        "saved"
+    };
+    let note = crate::pipe::card_note(report.note.as_deref(), report.cancelled);
+    crate::overlay::show_with_note(app, kind, &title, note, &body);
+}
+
 /// Switch to the workspace with id `target` in the background and report on the
 /// on-screen card. Does nothing while such a switch is already running.
 pub fn start_switch(app: &AppHandle, target: String, note: Option<String>) {
@@ -316,32 +344,8 @@ pub fn start_switch(app: &AppHandle, target: String, note: Option<String>) {
         drop(_switching_guard);
         match result {
             Ok(report) => {
-                let secs = report.duration_ms as f64 / 1000.0;
+                show_result(&app, &report);
                 let problems = report.needs_attention();
-                let mut body = crate::pipe::card_body(
-                    report.what_needs_you_briefly(),
-                    report.steps.len(),
-                    secs,
-                );
-                if let Some(v) = report.auto_saved_version {
-                    body.push_str(&format!(
-                        " · saved “{}” v{v}",
-                        report.switched_from.as_deref().unwrap_or("previous")
-                    ));
-                }
-                let title = if report.cancelled {
-                    format!("Switch to “{}” cancelled", report.workspace)
-                } else if problems > 0 {
-                    format!("“{}” needs attention", report.workspace)
-                } else {
-                    format!("“{}” is ready", report.workspace)
-                };
-                let kind = if problems > 0 || report.cancelled {
-                    "error"
-                } else {
-                    "saved"
-                };
-                crate::overlay::show(&app, kind, &title, &body);
                 if problems > 0 {
                     // Open the window on the full report, with Retry.
                     crate::ui::send(

@@ -458,8 +458,41 @@ pub fn save_checkpoint_with(
     save_inner(db, cfg, None, None, now, captured_override, true, log)
 }
 
+/// Save the desk, and keep the note for coming back even when no version is
+/// saved (see [`crate::return_note`]).
 #[allow(clippy::too_many_arguments)]
 fn save_inner(
+    db: &mut Database,
+    cfg: &Config,
+    target: Option<ContextId>,
+    leave_note: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    captured_override: Option<capture::CaptureResult>,
+    is_checkpoint: bool,
+    log: &mut dyn FnMut(&str),
+) -> AutoSave {
+    let active = db.active_context().ok().flatten();
+    let note = crate::return_note::tidy(leave_note)
+        .or_else(|| active.and_then(|id| crate::return_note::kept(db, id)));
+    let out = save_desk(
+        db,
+        cfg,
+        target,
+        leave_note,
+        now,
+        captured_override,
+        is_checkpoint,
+        log,
+    );
+    // `from` is set only when this workspace is the one being left.
+    if let (Some(id), Some(note), Some(_)) = (active, note, &out.from) {
+        crate::return_note::keep(db, id, note);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_desk(
     db: &mut Database,
     cfg: &Config,
     target: Option<ContextId>,
@@ -541,13 +574,12 @@ fn save_inner(
     };
     // A note written as you leave wins; otherwise keep the last one, so "where
     // you left off" still says what you were doing.
-    let previous_note = previous
-        .as_ref()
-        .and_then(|s| s.payload.own_note().map(str::to_owned));
-    let new_note = leave_note
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(|n| n.chars().take(500).collect::<String>());
+    let previous_note = crate::return_note::kept(db, prev.id).or_else(|| {
+        previous
+            .as_ref()
+            .and_then(|s| s.payload.own_note().map(str::to_owned))
+    });
+    let new_note = crate::return_note::tidy(leave_note);
     let note_changed = new_note.is_some() && new_note != previous_note;
     let notes: Vec<String> = new_note.or(previous_note).into_iter().collect();
 
@@ -1103,6 +1135,35 @@ mod tests {
         );
         assert_eq!(saved.saved_version, Some(2));
         assert_eq!(db.list_snapshots(ws.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_note_is_kept_when_leaving_saves_nothing() {
+        let mut db = Database::open_in_memory().unwrap();
+        let ws = db.create_context("Chess", None).unwrap();
+        let desk = payload(&["chrome"], vec![window("chrome", 0, "board")]);
+        db.create_snapshot(ws.id, desk, cf_core::CaptureStatus::Complete)
+            .unwrap();
+        db.set_active_context(Some(ws.id)).unwrap();
+        // "Always restore as I captured it".
+        db.set_save_mode(ws.id, SaveMode::Fixed).unwrap();
+        let shown = |db: &Database| {
+            let snap = db.get_snapshot(ws.id, None).unwrap();
+            crate::return_note::to_show(db, &snap, None)
+        };
+        let cfg = Config::default();
+
+        let out = save_active(&mut db, &cfg, None, Some(" Test 1 "), &mut |_| {});
+        assert_eq!(out.saved_version, None);
+        assert_eq!(shown(&db).as_deref(), Some("Test 1"));
+
+        // Left again without a note: the last one stays.
+        save_active(&mut db, &cfg, None, None, &mut |_| {});
+        assert_eq!(shown(&db).as_deref(), Some("Test 1"));
+
+        // Going to the workspace you are in leaves nothing.
+        save_active(&mut db, &cfg, Some(ws.id), Some("no"), &mut |_| {});
+        assert_eq!(shown(&db).as_deref(), Some("Test 1"));
     }
 
     #[test]

@@ -239,7 +239,7 @@ export function CaptureReview({
             className="wide"
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="What are you working on? (saved with the snapshot)"
+            placeholder="What's next? (shown when you come back)"
             aria-label="Progress note"
             disabled={saving}
           />
